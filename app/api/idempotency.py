@@ -33,8 +33,11 @@ class _Entry:
 
 
 class IdempotencyStore:
-    def __init__(self, ttl_s: float, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self, ttl_s: float, clock: Callable[[], float] = time.monotonic, max_entries: int = 5_000
+    ) -> None:
         self._ttl_s = ttl_s
+        self._max_entries = max_entries
         self._clock = clock
         self._entries: dict[str, _Entry] = {}
         self._lock = asyncio.Lock()
@@ -82,3 +85,13 @@ class IdempotencyStore:
         ]
         for key in expired:
             del self._entries[key]
+        # Hard cap: each entry holds a full VerdictResult for up to ttl_s (24 h), and keys are client-chosen.
+        # Drop the oldest finished entries (dicts keep insertion order); in-flight runs are never dropped.
+        overflow = len(self._entries) - self._max_entries
+        if overflow > 0:
+            oldest_done = [k for k, e in self._entries.items() if e.future.done()][:overflow]
+            for key in oldest_done:
+                del self._entries[key]
+
+    def __len__(self) -> int:
+        return len(self._entries)

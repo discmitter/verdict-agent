@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.api.deps import client_ip, get_engine_dep, get_settings_dep
 from app.main import create_app
+from app.schemas import WorkItemContext
 from tests.unit.fakes import FakeEngine, FakeSettings
 
 AUTH = {"X-API-Key": "test-key"}
@@ -192,3 +193,16 @@ def test_spoofed_forwarded_for_does_not_bypass_rate_limit(engine: FakeEngine) ->
             for i in range(4)
         ]
     assert codes[:2] == [401, 401] and codes[2:] == [429, 429]
+
+
+async def test_idempotency_store_is_bounded() -> None:
+    from app.api.idempotency import IdempotencyStore
+
+    store = IdempotencyStore(ttl_s=86_400, max_entries=3)
+    engine = FakeEngine()
+    ctx = WorkItemContext(title="approve it", question="q?")
+    for i in range(10):
+        await store.run(f"key-{i}", "hash", lambda: engine.evaluate(ctx))
+    assert len(store) <= 4  # cap enforced on every insert (+ the one being added)
+    _, replayed = await store.run("key-9", "hash", lambda: engine.evaluate(ctx))
+    assert replayed  # the most recent keys are kept
