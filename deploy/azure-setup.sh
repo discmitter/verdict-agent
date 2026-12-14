@@ -72,6 +72,17 @@ else
     --secrets "${SECRETS[@]}" --env-vars "${ENVS[@]}" -o none \
     || echo "    create reported an error (often a transient 500 right after creation) - verifying..."
 fi
+
+# Multiple-revision mode with traffic pinned to a named revision: deploys are blue/green and PR previews
+# (labelled revisions with 0 % traffic) can never take production traffic.
+LIVE="$(az containerapp show -n "$APP" -g "$RG" --query properties.latestReadyRevisionName -o tsv 2>/dev/null || true)"
+if [ -n "$LIVE" ]; then
+  az containerapp revision set-mode -n "$APP" -g "$RG" --mode multiple -o none
+  PINNED="$(az containerapp ingress traffic show -n "$APP" -g "$RG" \
+    --query "[?weight==\`100\` && !latestRevision].revisionName | [0]" -o tsv)"
+  [ -n "$PINNED" ] || az containerapp ingress traffic set -n "$APP" -g "$RG" --revision-weight "$LIVE=100" -o none
+fi
+
 FQDN=""
 for _ in $(seq 1 12); do
   FQDN="$(az containerapp show -n "$APP" -g "$RG" --query properties.configuration.ingress.fqdn -o tsv 2>/dev/null || true)"
@@ -104,6 +115,10 @@ add_federated_credential() {  # $1 = name, $2 = subject
 add_federated_credential github-main "repo:${GITHUB_REPO}:ref:refs/heads/main"
 add_federated_credential github-main-ids \
   "repo:${GITHUB_REPO%%/*}@${OWNER_ID}/${GITHUB_REPO#*/}@${REPO_ID}:ref:refs/heads/main"
+# PR previews (preview.yml) log in from pull_request events.
+add_federated_credential github-pr "repo:${GITHUB_REPO}:pull_request"
+add_federated_credential github-pr-ids \
+  "repo:${GITHUB_REPO%%/*}@${OWNER_ID}/${GITHUB_REPO#*/}@${REPO_ID}:pull_request"
 az role assignment create --assignee "$CLIENT_ID" --role Contributor \
   --scope "/subscriptions/$SUB_ID/resourceGroups/$RG" -o none 2>/dev/null || true
 
