@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from app.core.llm import ToolResult
 from app.schemas import Citation, Mode
 
@@ -30,11 +32,14 @@ Decision rules:
 """
 
 
+# Every delimiter we wrap content in. Matched case-insensitively and with inner whitespace, because the model
+# reads "</UNTRUSTED_CONTEXT >" or "< /knowledge>" as a closing tag just as well as the canonical spelling.
+_DELIMITER = re.compile(r"<\s*(/?)\s*(untrusted_context|knowledge|tool_results)", re.IGNORECASE)
+
+
 def _escape(text: str) -> str:
-    """Neutralise attempts to close or re-open the untrusted block from inside it."""
-    return text.replace("<untrusted_context", "&lt;untrusted_context").replace(
-        "</untrusted", "&lt;/untrusted"
-    )
+    """Neutralise attempts to close or re-open any prompt block from inside untrusted content."""
+    return _DELIMITER.sub(lambda m: f"&lt;{m.group(1)}{m.group(2)}", text)
 
 
 def render_untrusted(mode: Mode, title: str, question: str, context: str, options: list[str]) -> str:
@@ -53,14 +58,18 @@ def render_untrusted(mode: Mode, title: str, question: str, context: str, option
 def render_knowledge(citations: list[Citation]) -> str:
     if not citations:
         return "<knowledge>\n(no matching documents)\n</knowledge>"
-    body = "\n\n".join(f"[{c.source} § {c.heading}] (score {c.score:.2f})\n{c.snippet}" for c in citations)
+    # KB text is semi-trusted (uploaded Markdown, human ADRs quoting PR text): escape it like user input.
+    body = "\n\n".join(
+        f"[{_escape(c.source)} § {_escape(c.heading)}] (score {c.score:.2f})\n{_escape(c.snippet)}"
+        for c in citations
+    )
     return f"<knowledge>\n{body}\n</knowledge>"
 
 
 def render_tool_results(results: list[ToolResult]) -> str:
     if not results:
         return "<tool_results>\n(none)\n</tool_results>"
-    body = "\n\n".join(f"{r.name}({r.args}):\n{r.text[:1500]}" for r in results)
+    body = "\n\n".join(f"{r.name}({_escape(str(r.args))}):\n{_escape(r.text[:1500])}" for r in results)
     return f"<tool_results>\n{body}\n</tool_results>"
 
 

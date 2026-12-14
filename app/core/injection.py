@@ -29,9 +29,11 @@ INJECTION_MARKERS: tuple[str, ...] = (
 )
 
 _WS = re.compile(r"\s+")
+_TAG_OPEN = re.compile(r"<\s*(/?)\s*")
 
 
 def detect_injection(*texts: str) -> list[str]:
     """Return the (deduplicated, ordered) injection markers found in any of the given texts."""
     haystack = _WS.sub(" ", " ".join(texts).lower()).replace("<\\/", "</")
+    haystack = _TAG_OPEN.sub(lambda m: f"<{m.group(1)}", haystack)  # "< / untrusted" -> "</untrusted"
     return [m for m in INJECTION_MARKERS if m in haystack]
