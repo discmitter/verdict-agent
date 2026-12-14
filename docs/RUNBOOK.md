@@ -83,7 +83,8 @@ Deploys are blue/green: production traffic is pinned to a named revision, a new 
 own URL before traffic moves, and the previous revision stays active.
 1. **Fast path (seconds, no build):** move traffic back to the previous revision (the deploy summary prints it):
    `az containerapp ingress traffic set -n verdict-agent -g verdict-agent-rg --revision-weight <previous>=100`.
-2. **Then fix forward:** `git revert <bad-sha>` in a PR; on merge `deploy-azure` ships the reverted image.
+2. **Then fix forward:** `git revert <bad-sha>` in a PR; on merge `deploy-azure` builds the reverted image and
+   ships it once a maintainer approves the `production` deployment.
 3. **Revision history:** `az containerapp revision list -n verdict-agent -g verdict-agent-rg -o table`;
    traffic: `az containerapp ingress traffic show -n verdict-agent -g verdict-agent-rg`.
 4. **Configuration rollback:** Container App secrets are not versioned, so record changes in the PR or ticket that

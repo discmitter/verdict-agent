@@ -2,9 +2,11 @@ name: Deploy to Azure Container Apps
 
 # GitHub is the source of truth. After CI is green on main:
 #   1. build the image and push it to GHCR, tagged with the commit SHA (free for public repos);
-#   2. if Azure is configured, blue/green: create a new revision with 0 % traffic, smoke-test it on its own
-#      URL, then move 100 % of traffic to it. A failing revision never receives users (zero downtime).
-# Auth to Azure is OIDC (federated credential): no long-lived cloud secret is stored in GitHub.
+#   2. if Azure is configured, wait for a human to approve the `production` environment, then blue/green:
+#      create a new revision with 0 % traffic, smoke-test it on its own URL, then move 100 % of traffic to
+#      it. A failing revision never receives users (zero downtime).
+# Auth to Azure is OIDC (federated credential): no long-lived cloud secret is stored in GitHub. Azure trusts
+# only tokens issued to the `production` environment, so nothing reaches production without that approval.
 # Rollback (seconds): the previous revision stays active -
 #   az containerapp ingress traffic set -n <app> -g <rg> --revision-weight <previous-revision>=100
 on:
@@ -19,27 +21,25 @@ permissions:
   packages: write   # push to ghcr.io/<owner>/<repo>
   id-token: write   # OIDC token for azure/login
 
-concurrency:
-  # Own group: a queued PR preview (even a skipped Dependabot one) must never cancel a pending production
-  # deploy. Concurrent changes to the one app template are retried instead (see retry below).
-  group: aca-production
-  cancel-in-progress: false
+env:
+  AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  ACA_RESOURCE_GROUP: ${{ vars.ACA_RESOURCE_GROUP }}
+  ACA_APP: ${{ vars.ACA_APP }}
 
 jobs:
-  deploy:
+  build:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      ACA_RESOURCE_GROUP: ${{ vars.ACA_RESOURCE_GROUP }}
-      ACA_APP: ${{ vars.ACA_APP }}
+    timeout-minutes: 20
+    outputs:
+      ref: ${{ steps.image.outputs.ref }}
+      azure: ${{ steps.guard.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,18 +75,33 @@ jobs:
           done
           echo "run=true" >> "$GITHUB_OUTPUT"
 
-      - if: steps.guard.outputs.run == 'true'
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+  deploy:
+    needs: build
+    if: needs.build.outputs.azure == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Required reviewer: the job (and its Azure token) waits here until a maintainer approves the run.
+    environment:
+      name: production
+      url: ${{ steps.bluegreen.outputs.url }}
+    # Own group: a queued PR preview (even a skipped Dependabot one) must never cancel a pending production
+    # deploy. Concurrent changes to the one app template are retried instead (see retry below). A newer
+    # approved-or-waiting deploy supersedes an older one that is still waiting.
+    concurrency:
+      group: aca-production
+      cancel-in-progress: false
+    steps:
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
-      - if: steps.guard.outputs.run == 'true'
-        name: Blue/green - new revision, smoke test it, then switch traffic
+      - name: Blue/green - new revision, smoke test it, then switch traffic
+        id: bluegreen
         shell: bash
         env:
-          IMAGE_REF: ${{ steps.image.outputs.ref }}
+          IMAGE_REF: ${{ needs.build.outputs.ref }}
         run: |
           az extension add --name containerapp --upgrade --only-show-errors -y
           A=(-n "$ACA_APP" -g "$ACA_RESOURCE_GROUP")
@@ -128,6 +143,7 @@ jobs:
           FQDN="$(az containerapp show "${A[@]}" --query properties.configuration.ingress.fqdn -o tsv)"
           body="$(curl -fsS --max-time 60 "https://$FQDN/healthz" || true)"
           echo "$body" | grep -q '"status":"ok"' || { echo "::error::public URL unhealthy: $body"; exit 1; }
+          echo "url=https://$FQDN" >> "$GITHUB_OUTPUT"
           {
             echo "### Deployed $NEW to https://$FQDN"
             echo "Rollback: \`az containerapp ingress traffic set -n $ACA_APP -g $ACA_RESOURCE_GROUP --revision-weight $PREV=100\`"

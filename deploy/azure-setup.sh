@@ -112,9 +112,11 @@ add_federated_credential() {  # $1 = name, $2 = subject
     }" -o none
   fi
 }
-add_federated_credential github-main "repo:${GITHUB_REPO}:ref:refs/heads/main"
-add_federated_credential github-main-ids \
-  "repo:${GITHUB_REPO%%/*}@${OWNER_ID}/${GITHUB_REPO#*/}@${REPO_ID}:ref:refs/heads/main"
+# Production deploys log in only from the `production` GitHub environment (required reviewer), not from
+# any workflow on main: an unapproved run never gets an Azure token.
+add_federated_credential github-env-production "repo:${GITHUB_REPO}:environment:production"
+add_federated_credential github-env-production-ids \
+  "repo:${GITHUB_REPO%%/*}@${OWNER_ID}/${GITHUB_REPO#*/}@${REPO_ID}:environment:production"
 # PR previews (preview.yml) log in from pull_request events.
 add_federated_credential github-pr "repo:${GITHUB_REPO}:pull_request"
 add_federated_credential github-pr-ids \
@@ -126,7 +128,14 @@ GH_VARS=("AZURE_CLIENT_ID=$CLIENT_ID" "AZURE_TENANT_ID=$TENANT_ID" "AZURE_SUBSCR
          "ACA_RESOURCE_GROUP=$RG" "ACA_APP=$APP")
 if [ "${SET_GH_VARS:-0}" = "1" ] && command -v gh >/dev/null; then
   for kv in "${GH_VARS[@]}"; do gh variable set "${kv%%=*}" -R "$GITHUB_REPO" -b "${kv#*=}"; done
-  GH_NOTE="GitHub repository variables set with gh."
+  # `production` environment: the repo owner must approve every deploy; only main may deploy.
+  printf '{"reviewers":[{"type":"User","id":%s}],"deployment_branch_policy":%s}' "$OWNER_ID" \
+    '{"protected_branches":false,"custom_branch_policies":true}' \
+    | gh api -X PUT "repos/$GITHUB_REPO/environments/production" --input - >/dev/null
+  gh api "repos/$GITHUB_REPO/environments/production/deployment-branch-policies" --jq '.branch_policies[].name' \
+    | grep -qx main || gh api -X POST "repos/$GITHUB_REPO/environments/production/deployment-branch-policies" \
+      -f name=main -f type=branch >/dev/null
+  GH_NOTE="GitHub repository variables and the 'production' environment (you approve each deploy) set with gh."
 else
   GH_NOTE="Set these GitHub repository variables (not secrets - none of them is sensitive), e.g. from your machine:"
   for kv in "${GH_VARS[@]}"; do GH_NOTE+=$'\n'"  gh variable set ${kv%%=*} -R $GITHUB_REPO -b ${kv#*=}"; done

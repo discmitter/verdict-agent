@@ -1,0 +1,8 @@
+# Review routing. Enforced only together with the main ruleset ("Require review from Code Owners"),
+# which is off while there is a single maintainer (nobody can approve their own PR). Turn it on, with
+# one required approval, as soon as a second person gets write access.
+*                   @ziomyslaw
+/.github/           @ziomyslaw
+/deploy/            @ziomyslaw
+/app/core/          @ziomyslaw
+/app/api/           @ziomyslaw

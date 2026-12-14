@@ -47,7 +47,7 @@ GITHUB_REPO=<owner>/verdict-agent bash azure-setup.sh        # default LOCATION=
 It asks (hidden input) for an Anthropic and/or Gemini key - press Enter to skip and run keyless - and creates:
 resource group `verdict-agent-rg`, a Container Apps environment without Log Analytics, the Container App
 (0.5 vCPU / 1 GiB, scale 0..1, HTTPS ingress on port 7860) with secrets `VERDICT_API_KEYS`, LLM keys and
-`DAILY_BUDGET_USD=1`, and an Entra app with a **GitHub OIDC federated credential** limited to `main` and the
+`DAILY_BUDGET_USD=1`, and an Entra app with a **GitHub OIDC federated credential** limited to the `production` environment (plus same-repo PR previews) and the
 Contributor role on that resource group only. It prints the demo URL, the API key (shown once) and five
 `gh variable set ...` commands.
 
@@ -65,14 +65,26 @@ Run the printed `gh variable set` commands on your machine (`AZURE_CLIENT_ID`, `
 `AZURE_SUBSCRIPTION_ID`, `ACA_RESOURCE_GROUP`, `ACA_APP`). These are variables, not secrets: with OIDC there is
 no cloud password stored in GitHub at all.
 
-From now on every green push to `main` builds a new image and rolls the app to it, then smoke-tests `/healthz`.
+From now on every green push to `main` builds a new image, then **waits for your approval** (environment
+`production`, required reviewer; `SET_GH_VARS=1` creates it) before it rolls the app blue/green. Approve in
+**Actions → the run → Review deployments**, or `gh api repos/<owner>/<repo>/actions/runs/<id>/pending_deployments
+-X POST -F 'environment_ids[]=<id>' -f state=approved -f comment=ok`.
 Manual deploy: **Actions → Deploy to Azure Container Apps → Run workflow**.
 
 ### Pull requests get a preview
 
 `preview.yml` builds every same-repo PR and deploys it as a labelled revision with 0 % production traffic; the
 URL is commented on the PR (`https://verdict-agent---pr-<n>.<env-domain>`). Closing the PR deactivates it. Merging
-deploys blue/green (see docs/RUNBOOK.md → Rollback). Recommended: protect `main` (require a PR and green CI).
+deploys blue/green after approval (see docs/RUNBOOK.md → Rollback).
+
+### Who can change `main`
+
+- Ruleset `main: PR + green CI`: no direct pushes, force pushes or deletion; a PR merges only when *Lint + unit
+  tests* and both *Eval gate* checks pass. Only collaborators with write access can merge at all.
+- Fork PRs: Actions waits for a maintainer's *Approve and run* for every outside contributor, they get a
+  read-only token and no secrets, and `preview.yml` skips them (no OIDC, no preview).
+- `.github/CODEOWNERS` routes reviews. With a second maintainer, turn on *Require review from Code Owners* and one
+  required approval in the ruleset.
 
 ## 4. Protect the budget (2 minutes)
 
