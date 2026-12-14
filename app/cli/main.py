@@ -16,7 +16,6 @@ Examples:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import sys
 from pathlib import Path
@@ -58,11 +57,6 @@ app = _VerdictTyper(
     no_args_is_help=True,
     pretty_exceptions_enable=False,
 )
-
-
-def _engine_output_to_stderr() -> contextlib.AbstractContextManager[Any]:
-    """Engine logs go to stdout (12-factor); in the CLI stdout is reserved for the result (`--json | jq`)."""
-    return contextlib.redirect_stdout(sys.stderr)
 
 
 def _fail(message: str) -> typer.Exit:
@@ -147,8 +141,7 @@ def evaluate(
         verdict = _evaluate_remote(ctx, url, api_key, idempotency_key)
     else:
         try:
-            with _engine_output_to_stderr():
-                verdict = asyncio.run(get_engine().evaluate(ctx))
+            verdict = asyncio.run(get_engine().evaluate(ctx))
         except Exception as exc:
             raise _fail(f"local engine failed: {type(exc).__name__}: {exc}") from None
     typer.echo(verdict.model_dump_json(indent=2) if as_json else _summary(verdict))
@@ -206,8 +199,7 @@ def ingest(
         report = _ingest_remote(files, url, api_key)
     else:
         try:
-            with _engine_output_to_stderr():
-                report = get_engine().ingest_markdown(files).model_dump(mode="json")
+            report = get_engine().ingest_markdown(files).model_dump(mode="json")
         except Exception as exc:
             raise _fail(f"local engine failed: {type(exc).__name__}: {exc}") from None
     chunks = sum(int(d.get("chunks", 0)) for d in report["documents"])

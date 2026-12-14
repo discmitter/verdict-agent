@@ -1,4 +1,8 @@
-"""Structured JSON logging (structlog) and optional Langfuse tracing callbacks."""
+"""Structured JSON logging (structlog) and optional Langfuse tracing callbacks.
+
+Logs go to stderr: stdout belongs to program output (the CLI prints `--json` results there, piped to jq),
+and container platforms collect both streams anyway.
+"""
 
 from __future__ import annotations
 
@@ -18,7 +22,7 @@ def configure_logging(level: str = "INFO") -> None:
     if _configured:
         return
     log_level = getattr(logging, level.upper(), logging.INFO)
-    logging.basicConfig(stream=sys.stdout, level=log_level, format="%(message)s")
+    logging.basicConfig(stream=sys.stderr, level=log_level, format="%(message)s")
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,
@@ -28,7 +32,7 @@ def configure_logging(level: str = "INFO") -> None:
             structlog.processors.JSONRenderer(),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(log_level),
-        logger_factory=structlog.PrintLoggerFactory(file=sys.stdout),
+        logger_factory=structlog.PrintLoggerFactory(file=sys.stderr),
         cache_logger_on_first_use=True,
     )
     _configured = True

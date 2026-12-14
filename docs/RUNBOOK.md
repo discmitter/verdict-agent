@@ -30,7 +30,7 @@ coverage. An escalation rate near 0% is a safety smell: check the live eval repo
   reason, provider and fallback usage.
 - **Gradio UI** (`/`): recent verdicts, escalation queue, retrieval inspector (what the agent sees for a query).
 - **GitHub Actions**: CI eval summary per PR; the `live-evals` artifact gives weekly model quality.
-- **Logs:** structured JSON on stdout (HF Space "Logs" tab), correlated by `verdict_id`.
+- **Logs:** structured JSON on stderr (HF Space "Logs" tab; stdout is reserved for CLI output), correlated by `verdict_id`.
 
 ## Alerts and responses
 

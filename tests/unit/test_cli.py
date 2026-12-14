@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -67,3 +70,27 @@ def test_examples_are_valid_and_ingest_runs(engine: FakeEngine) -> None:
         assert runner.invoke(cli.app, ["evaluate", str(EXAMPLES / name)]).exit_code in (0, 1, 2)
     result = runner.invoke(cli.app, ["ingest", str(Path(__file__).resolve().parents[2] / "knowledge")])
     assert result.exit_code in (0, 3)  # 3 only if the seed KB is absent in this checkout
+
+
+def test_local_engine_logs_never_reach_stdout(tmp_path: Path) -> None:
+    """Real CLI in a subprocess: `verdict evaluate --json | jq` must get pure JSON on stdout."""
+    env = {
+        **os.environ,
+        "LLM_PROVIDER": "heuristic",
+        "EMBEDDING_BACKEND": "hashing",
+        "QDRANT_PATH": ":memory:",
+        "DATA_DIR": ":memory:",
+        "LOG_LEVEL": "INFO",
+    }
+    proc = subprocess.run(  # noqa: S603 - fixed argv, test-only
+        [sys.executable, "-m", "app.cli.main", "evaluate", str(EXAMPLES / "pr_decision.json"), "--json"],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=Path(__file__).resolve().parents[2],
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode in (0, 1, 2), proc.stderr[-2000:]
+    assert json.loads(proc.stdout)["decision"] in {"APPROVED", "REJECTED", "ESCALATED"}
+    assert "verdict_completed" in proc.stderr  # logs still emitted, on stderr
