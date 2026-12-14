@@ -256,3 +256,36 @@ async def test_langchain_model_falls_back_offline_on_provider_errors() -> None:
     strict = LangChainDecisionModel(_FailingChat(), provider="anthropic", model="x")
     with pytest.raises(TimeoutError):
         await strict.decide(req)
+
+
+async def test_blocking_store_and_tools_do_not_stall_the_event_loop(
+    engine: GraphVerdictEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """fastembed/Qdrant/sqlite are synchronous: the graph must run them in worker threads."""
+    import asyncio
+    import time
+
+    real_search = engine.store.search
+
+    def slow_search(*args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.15)  # stands in for ONNX embedding + vector search on a busy CPU
+        return real_search(*args, **kwargs)
+
+    monkeypatch.setattr(engine.store, "search", slow_search)
+    gaps: list[float] = []
+
+    async def heartbeat() -> None:
+        last = time.perf_counter()
+        while True:
+            await asyncio.sleep(0.01)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last = now
+
+    beat = asyncio.create_task(heartbeat())
+    try:
+        verdict = await engine.evaluate(TENACITY)
+    finally:
+        beat.cancel()
+    assert verdict.decision == Decision.APPROVED
+    assert max(gaps) < 0.12, f"event loop blocked for {max(gaps):.2f}s"

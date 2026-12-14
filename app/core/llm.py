@@ -8,6 +8,7 @@ Implementations:
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -159,7 +160,7 @@ class LangChainDecisionModel:
                     break
                 messages.append(ai)
                 for call in tool_calls[:4]:
-                    result = toolkit.run(call["name"], dict(call.get("args") or {}))
+                    result = await asyncio.to_thread(toolkit.run, call["name"], dict(call.get("args") or {}))
                     results.append(result)
                     messages.append(ToolMessage(result.text[:4000], tool_call_id=call["id"]))
         except Exception as exc:

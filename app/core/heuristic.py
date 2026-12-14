@@ -6,6 +6,7 @@ recommendation; no grounding citation ⇒ ESCALATED; knowledge forbids it ⇒ RE
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -170,7 +171,9 @@ class HeuristicDecisionModel:
         if "diff --git" in req.context or "\n+++ " in req.context or req.context.startswith("+++ "):
             plan.append(("diff_stats", {}))
         plan.append(("search_knowledge_base", {"query": f"{req.title}. {req.question}"[:300]}))
-        results = [toolkit.run(name, args) for name, args in plan[: max(0, max_iterations)]]
+        # Tools hit the embedder and vector store (blocking): run them in a worker thread.
+        plan = plan[: max(0, max_iterations)]
+        results = [await asyncio.to_thread(toolkit.run, name, args) for name, args in plan]
         return results, Usage()
 
     @staticmethod

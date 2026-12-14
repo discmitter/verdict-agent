@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from pathlib import Path
 from time import perf_counter
@@ -97,8 +98,7 @@ class GraphVerdictEngine:
                     "error": f"graph failed: {type(exc).__name__}",
                 }
             verdict = self._assemble(verdict_id, ctx, state, model, start)
-            self.budget.add(verdict.usage.cost_usd)
-            self.verdicts.save(verdict)
+            await asyncio.to_thread(self._record, verdict)  # sqlite + budget file IO: off the event loop
             log.info(
                 "verdict_completed",
                 decision=verdict.decision.value,
@@ -112,6 +112,10 @@ class GraphVerdictEngine:
             return verdict
         finally:
             structlog.contextvars.unbind_contextvars("verdict_id")
+
+    def _record(self, verdict: VerdictResult) -> None:
+        self.budget.add(verdict.usage.cost_usd)
+        self.verdicts.save(verdict)
 
     def _assemble(
         self, verdict_id: str, ctx: WorkItemContext, state: GraphState, model: DecisionModel, start: float

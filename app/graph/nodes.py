@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import operator
 from collections.abc import Awaitable, Callable
 from time import perf_counter
@@ -108,7 +109,8 @@ class VerdictNodes:
 
     async def redact_input(self, state: GraphState) -> dict[str, Any]:
         ctx = state["ctx"]
-        parts = [self.redactor.redact(t) for t in (ctx.title, ctx.question, ctx.context, *ctx.options)]
+        texts = (ctx.title, ctx.question, ctx.context, *ctx.options)
+        parts = await asyncio.to_thread(lambda: [self.redactor.redact(t) for t in texts])  # CPU-bound regex
         counts = merge_counts(*(p.counts for p in parts))
         return {
             "mode": ctx.mode,
@@ -134,7 +136,8 @@ class VerdictNodes:
             " ".join(state["options"]),
             state["context"][:1500],
         ]
-        groups = [self.store.search(q, k=4) for q in queries if q.strip()]
+        # Embedding (ONNX) + Qdrant are blocking: keep them off the event loop.
+        groups = [await asyncio.to_thread(self.store.search, q, k=4) for q in queries if q.strip()]
         citations = merge_citations(*groups)
         top = f"top: {citations[0].source} ({citations[0].score:.2f})" if citations else "no grounding"
         return {"citations": citations, "_detail": f"{len(citations)} citation(s); {top}"}
