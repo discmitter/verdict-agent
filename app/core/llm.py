@@ -151,8 +151,10 @@ class LangChainDecisionModel:
         messages: list[Any] = [SystemMessage(req.system_prompt), HumanMessage(req.investigate_prompt)]
         results: list[ToolResult] = []
         usage = Usage(provider=self.provider, model=self.model)
+        rounds = 0
         try:
             for _ in range(max(0, max_iterations)):
+                rounds += 1
                 ai = await runnable.ainvoke(messages, config=self._config)
                 usage = add_usage(usage, _usage_from_message(ai, self.provider, self.model))
                 tool_calls = list(getattr(ai, "tool_calls", None) or [])
@@ -168,7 +170,7 @@ class LangChainDecisionModel:
                 raise
             log.warning("llm_investigate_fallback", error=type(exc).__name__)
             extra, offline_usage = await self._offline.investigate(
-                req, toolkit, max_iterations - len(results)
+                req, toolkit, max(0, max_iterations - rounds + 1)
             )
             return results + extra, add_usage(usage, offline_usage)
         return results, usage
