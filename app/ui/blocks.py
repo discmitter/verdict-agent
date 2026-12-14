@@ -37,7 +37,6 @@ from app.ui.render import (
     search_rows,
 )
 from app.ui.samples import (
-    EXTRA_SAMPLE,
     INTEGRATION_NOTE,
     PRESETS,
     SAMPLES,
@@ -195,9 +194,6 @@ def _decide_tab(
         with gr.Column(scale=5):
             gr.Markdown("**Try a sample** — one click runs the real engine")
             run_buttons = {sample: _sample_card(sample) for sample in SAMPLES}
-            run_buttons[EXTRA_SAMPLE] = gr.Button(
-                f"Run: {EXTRA_SAMPLE.title} {EXTRA_SAMPLE.expect}", size="sm", variant="secondary"
-            )
             with gr.Accordion("Ask your own (or edit the sample)", open=True):
                 mode = gr.Radio(
                     [

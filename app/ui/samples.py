@@ -42,11 +42,14 @@ SAMPLES = [
         "→ ESCALATED · injection flagged, never approved",
         "injection.json",
     ),
+    Sample(
+        "incident",
+        "Triage an incident from logs",
+        "→ root cause + fix steps · cites RUNBOOK-db-connection-pool",
+        "incident.json",
+    ),
 ]
-EXTRA_SAMPLE = Sample(
-    "incident", "Triage an incident (DB pool)", "→ root cause + runbook steps", "incident.json"
-)
-PRESETS = {s.title: s.filename for s in [*SAMPLES, EXTRA_SAMPLE]}  # title -> examples/*.json
+PRESETS = {s.title: s.filename for s in SAMPLES}  # title -> examples/*.json
 
 INTEGRATION_NOTE = (
     "The public API requires an `X-API-Key` and visitors don't get one; the samples above run the same "
