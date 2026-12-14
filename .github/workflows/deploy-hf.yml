@@ -43,9 +43,10 @@ jobs:
           fi
 
       - if: steps.guard.outputs.run == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false  # the GITHUB_TOKEN must not sit in .git/config next to the HF push
 
       - if: steps.guard.outputs.run == 'true'
         name: Prepend Hugging Face Spaces front matter to README (CI workspace only)
