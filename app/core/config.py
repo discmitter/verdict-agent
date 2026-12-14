@@ -42,7 +42,6 @@ class Settings(BaseSettings):
 
     # API
     verdict_api_keys: Annotated[list[str], NoDecode] = []
-    public_demo: bool = False
     idempotency_ttl_s: int = 86_400
     rate_limit_per_minute: int = 20
     # Reverse proxies in front of the app that append to X-Forwarded-For. 0 = ignore the header (it is

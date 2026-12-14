@@ -23,7 +23,6 @@ class FakeSettings:
     rate_limit_per_minute: int = 1_000
     idempotency_ttl_s: int = 86_400
     llm_provider: str = "heuristic"
-    public_demo: bool = False
     trusted_proxy_hops: int = 0
 
 
