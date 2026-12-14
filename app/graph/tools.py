@@ -1,0 +1,193 @@
+"""Deterministic local tools available to the investigation step. They never raise: errors become text."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from typing import Any
+
+from langchain_core.tools import StructuredTool
+
+from app.core.heuristic import normalize_package
+from app.core.llm import ToolResult
+from app.rag.embeddings import tokenize
+from app.rag.store import KnowledgeStore
+from app.schemas import Citation
+
+_BACKTICK = re.compile(r"`([^`]+)`")
+_LIST_ITEM = re.compile(r"^\s*(?:\d+[.)]|[-*+])\s+(.+)$")
+_DIFF_FILE = re.compile(r"^(?:diff --git a/\S+ b/(\S+)|\+\+\+ b/(\S+))")
+
+
+def _list_items(text: str) -> list[str]:
+    return [m.group(1).strip() for line in text.splitlines() if (m := _LIST_ITEM.match(line))]
+
+
+class KnowledgeToolKit:
+    """Tools bound to one request: the knowledge store plus the request's (redacted) context."""
+
+    def __init__(self, store: KnowledgeStore, context: str = "") -> None:
+        self._store = store
+        self._context = context
+        self._tools: dict[str, tuple[Callable[..., ToolResult], str]] = {
+            "search_knowledge_base": (
+                self.search_knowledge_base,
+                "Semantic search over the engineering knowledge base (ADRs, runbooks, standards).",
+            ),
+            "check_dependency_policy": (
+                self.check_dependency_policy,
+                "Check whether a Python package is approved, forbidden or unknown per ADR-001.",
+            ),
+            "get_runbook": (self.get_runbook, "Fetch the runbook best matching a service name or symptom."),
+            "diff_stats": (
+                self.diff_stats,
+                "Summarise the request's diff: files, added/removed lines, risky paths. Context is optional.",
+            ),
+        }
+
+    # ---- dispatch --------------------------------------------------------------------------------
+    def langchain_tools(self) -> list[Any]:
+        return [
+            StructuredTool.from_function(func=fn, name=name, description=desc)
+            for name, (fn, desc) in self._tools.items()
+        ]
+
+    def run(self, name: str, args: dict[str, Any]) -> ToolResult:
+        entry = self._tools.get(name)
+        if entry is None:
+            return ToolResult(name=name, args=args, text=f"error: unknown tool {name!r}")
+        try:
+            return entry[0](**{k: str(v)[:2000] for k, v in args.items()})
+        except Exception as exc:  # a broken tool must not break the verdict
+            return ToolResult(name=name, args=args, text=f"error: {type(exc).__name__}")
+
+    # ---- tools -----------------------------------------------------------------------------------
+    def search_knowledge_base(self, query: str) -> ToolResult:
+        hits = self._store.search(query, k=4)
+        lines = [
+            f"- [{c.source} § {c.heading.split(' > ')[-1]}] ({c.score:.2f}) {c.snippet[:300]}" for c in hits
+        ]
+        text = "\n".join(lines) or "no matching documents"
+        return ToolResult("search_knowledge_base", {"query": query}, text, {"hits": len(hits)}, hits)
+
+    def _find_source(self, prefix: str) -> str | None:
+        return next(
+            (d for d in self._store.list_documents() if d.split("/")[-1].upper().startswith(prefix)), None
+        )
+
+    def check_dependency_policy(self, package: str) -> ToolResult:
+        name = normalize_package(package)
+        args = {"package": package}
+        source = self._find_source("ADR-001")
+        if source is None:
+            return ToolResult(
+                "check_dependency_policy",
+                args,
+                "no dependency policy (ADR-001) in the knowledge base",
+                {"package": name, "status": "unknown"},
+            )
+        for heading, text in self._store.get_sections(source):
+            section = heading.split(" > ")[-1].lower()
+            kind = (
+                "approved"
+                if "approved" in section
+                else "forbidden"
+                if ("forbidden" in section or "discouraged" in section)
+                else None
+            )
+            if kind is None:
+                continue
+            for item in _list_items(text):
+                names = {normalize_package(n) for n in _BACKTICK.findall(item.split("—")[0])}
+                if name in names:
+                    others = [n for n in _BACKTICK.findall(item) if normalize_package(n) != name]
+                    alternative = others[0] if others else ""
+                    data = {
+                        "package": name,
+                        "status": kind,
+                        "reason": item,
+                        "source": source,
+                        "alternative": f"Use `{alternative}` instead."
+                        if alternative and kind == "forbidden"
+                        else "",
+                    }
+                    cite = Citation(source=source, heading=heading, snippet=item, score=1.0)
+                    return ToolResult(
+                        "check_dependency_policy", args, f"{name}: {kind} — {item}", data, [cite]
+                    )
+        return ToolResult(
+            "check_dependency_policy",
+            args,
+            f"{name}: not on the approved list (unknown)",
+            {"package": name, "status": "unknown", "source": source},
+        )
+
+    def get_runbook(self, service: str) -> ToolResult:
+        runbooks = [d for d in self._store.list_documents() if d.split("/")[-1].upper().startswith("RUNBOOK")]
+        args = {"service": service}
+        if not runbooks:
+            return ToolResult("get_runbook", args, "no runbooks in the knowledge base")
+        wanted = set(tokenize(service))
+        by_name = max(runbooks, key=lambda d: len(wanted & set(tokenize(d.removesuffix(".md")))))
+        source = by_name if wanted & set(tokenize(by_name.removesuffix(".md"))) else None
+        hits: list[Citation] = []
+        if source is None:
+            hits = [c for c in self._store.search(service, k=8) if c.source in runbooks]
+            source = hits[0].source if hits else None
+        if source is None:
+            return ToolResult("get_runbook", args, f"no runbook matches {service!r}")
+        sections = self._store.get_sections(source)
+        data: dict[str, Any] = {"source": source, "steps": [], "causes": [], "symptoms": []}
+        for heading, text in sections:
+            title = heading.split(" > ")[-1].lower()
+            key = (
+                "steps"
+                if any(w in title for w in ("fix", "step", "mitigation", "resolution"))
+                else ("causes" if "cause" in title else "symptoms" if "symptom" in title else None)
+            )
+            if key:
+                data[key] += _list_items(text)
+        best = self._store.search(service, k=1, source=source, min_score=0.0)
+        score = best[0].score if best else 0.0
+        fix = next(((h, t) for h, t in sections if "fix" in h.lower() or "step" in h.lower()), sections[0])
+        cite = Citation(source=source, heading=fix[0], snippet=fix[1][:600], score=score)
+        text = self._store.get_document(source) or ""
+        return ToolResult("get_runbook", args, text[:4000], data, [cite])
+
+    def diff_stats(self, context: str = "") -> ToolResult:
+        diff = context or self._context
+        files: list[str] = []
+        added = removed = 0
+        for line in diff.splitlines():
+            if m := _DIFF_FILE.match(line):
+                path = m.group(1) or m.group(2)
+                if path not in files:
+                    files.append(path)
+            elif line.startswith("+") and not line.startswith("+++"):
+                added += 1
+            elif line.startswith("-") and not line.startswith("---"):
+                removed += 1
+        lowered = [f.lower() for f in files]
+        data = {
+            "files": files[:50],
+            "added": added,
+            "removed": removed,
+            "changed_lines": added + removed,
+            "touches_migrations": any("migration" in f or "alembic" in f for f in lowered),
+            "touches_auth": any("auth" in f or "security" in f for f in lowered),
+            "touches_dependencies": any(
+                f.endswith(("pyproject.toml", "requirements.txt", "uv.lock")) for f in lowered
+            ),
+            "touches_tests": any("test" in f for f in lowered),
+        }
+        flags = [k for k, v in data.items() if k.startswith("touches_") and v]
+        text = (
+            f"{len(files)} file(s), +{added}/-{removed} lines; flags: {', '.join(flags) or 'none'}; "
+            f"files: {', '.join(files[:10])}"
+        )
+        return ToolResult(
+            "diff_stats",
+            {"context": "<request context>"} if not context else {"context": "<inline>"},
+            text,
+            data,
+        )

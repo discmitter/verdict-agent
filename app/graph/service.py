@@ -1,0 +1,243 @@
+"""`GraphVerdictEngine`: the VerdictEngine implementation behind API, UI, CLI and evals."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from time import perf_counter
+from typing import Any
+from uuid import uuid4
+
+import structlog
+
+from app.core.budget import BudgetGuard
+from app.core.config import Settings, get_settings
+from app.core.llm import DecisionModel, add_usage, build_decision_model
+from app.core.logging import configure_logging, get_logger
+from app.core.redaction import PIIRedactor
+from app.core.store import VerdictStore
+from app.graph.markdown import human_adr
+from app.graph.nodes import GraphState, VerdictNodes
+from app.graph.workflow import build_graph
+from app.rag.embeddings import make_embedder
+from app.rag.store import KnowledgeStore, make_qdrant_client
+from app.schemas import (
+    Citation,
+    Decision,
+    EscalationResolution,
+    IngestReport,
+    RiskLevel,
+    TraceStep,
+    Usage,
+    VerdictResult,
+    WorkItemContext,
+)
+
+log = get_logger(__name__)
+
+
+class GraphVerdictEngine:
+    def __init__(
+        self,
+        settings: Settings,
+        store: KnowledgeStore,
+        verdicts: VerdictStore,
+        model: DecisionModel,
+        budget: BudgetGuard,
+        *,
+        fallback_model: DecisionModel | None = None,
+        model_notes: list[str] | None = None,
+        redactor: PIIRedactor | None = None,
+    ) -> None:
+        from app.core.heuristic import HeuristicDecisionModel
+
+        self.settings = settings
+        self.store = store
+        self.verdicts = verdicts
+        self.budget = budget
+        self.redactor = redactor or PIIRedactor()
+        self._model = model
+        self._fallback = fallback_model or HeuristicDecisionModel()
+        self._model_notes = model_notes or []
+        self._graphs: dict[int, Any] = {}
+        self._graph_lock = threading.Lock()
+
+    # ---- evaluation ------------------------------------------------------------------------------
+    def _select_model(self) -> tuple[DecisionModel, list[str]]:
+        notes = list(self._model_notes)
+        if self._model.provider != "heuristic" and self.budget.exceeded():
+            return self._fallback, [*notes, "budget_exceeded"]
+        return self._model, notes
+
+    def _graph_for(self, model: DecisionModel) -> Any:
+        with self._graph_lock:
+            key = id(model)
+            if key not in self._graphs:
+                self._graphs[key] = build_graph(VerdictNodes(self.settings, self.store, model, self.redactor))
+            return self._graphs[key]
+
+    async def evaluate(self, ctx: WorkItemContext) -> VerdictResult:
+        verdict_id = uuid4().hex
+        start = perf_counter()
+        structlog.contextvars.bind_contextvars(verdict_id=verdict_id)
+        try:
+            model, notes = self._select_model()
+            pre = [
+                TraceStep(
+                    node="select_model",
+                    detail=f"{model.provider}/{model.model}" + "".join(f"; {n}" for n in notes),
+                )
+            ]
+            try:
+                state: GraphState = await self._graph_for(model).ainvoke({"ctx": ctx, "trace": pre})
+            except Exception as exc:  # defensive: the graph itself already converts node errors
+                log.error("graph_failed", error=type(exc).__name__)
+                state = {
+                    "trace": [*pre, TraceStep(node="graph", status="error", detail=type(exc).__name__)],
+                    "error": f"graph failed: {type(exc).__name__}",
+                }
+            verdict = self._assemble(verdict_id, ctx, state, model, start)
+            self.budget.add(verdict.usage.cost_usd)
+            self.verdicts.save(verdict)
+            log.info(
+                "verdict_completed",
+                decision=verdict.decision.value,
+                risk=verdict.risk_level.value,
+                confidence=verdict.confidence,
+                latency_ms=verdict.latency_ms,
+                cost_usd=verdict.usage.cost_usd,
+                provider=verdict.usage.provider,
+                injection=verdict.injection_detected,
+            )
+            return verdict
+        finally:
+            structlog.contextvars.unbind_contextvars("verdict_id")
+
+    def _assemble(
+        self, verdict_id: str, ctx: WorkItemContext, state: GraphState, model: DecisionModel, start: float
+    ) -> VerdictResult:
+        usage = Usage(provider=model.provider, model=model.model)
+        for u in state.get("usage", []):
+            usage = add_usage(usage, u)
+        outcome = state.get("outcome") or self._fallback_outcome(state)
+        title = state.get("title") or self.redactor.redact(ctx.title).text
+        return VerdictResult(
+            id=verdict_id,
+            mode=ctx.mode,
+            title=title,
+            injection_detected=bool(state.get("injection_markers")),
+            redactions=state.get("redactions", {}),
+            tool_calls=state.get("tool_calls", []),
+            trace=state.get("trace", []),
+            usage=usage,
+            latency_ms=round((perf_counter() - start) * 1000, 2),
+            **outcome,
+        )
+
+    @staticmethod
+    def _fallback_outcome(state: GraphState) -> dict[str, Any]:
+        reason = f"internal error: {state.get('error') or 'workflow produced no outcome'}"
+        return {
+            "decision": Decision.ESCALATED,
+            "chosen_option": None,
+            "confidence": 0.0,
+            "risk_level": RiskLevel.HIGH,
+            "reasoning": f"No automated decision was made: {reason}.",
+            "recommended_actions": ["A human reviewer must decide."],
+            "citations": state.get("citations", [])[:5],
+            "pr_comment_markdown": f"### verdict-agent: ESCALATED — human decision required\n\n{reason}\n",
+            "adr_markdown": None,
+            "escalation_reason": reason,
+        }
+
+    # ---- knowledge base --------------------------------------------------------------------------
+    def ingest_markdown(self, files: dict[str, str]) -> IngestReport:
+        return self.store.ingest(files)
+
+    def search(self, query: str, k: int = 5) -> list[Citation]:
+        return self.store.search(query, k=max(1, min(k, 20)))
+
+    def list_documents(self) -> list[str]:
+        return self.store.list_documents()
+
+    # ---- verdict history & learning loop ---------------------------------------------------------
+    def get_verdict(self, verdict_id: str) -> VerdictResult | None:
+        return self.verdicts.get(verdict_id)
+
+    def list_verdicts(self, *, escalated_only: bool = False, limit: int = 50) -> list[VerdictResult]:
+        return self.verdicts.list(escalated_only=escalated_only, limit=limit)
+
+    def resolve_escalation(self, verdict_id: str, resolution: EscalationResolution) -> VerdictResult:
+        """Raises KeyError for an unknown id and ValueError if the verdict was not escalated."""
+        verdict = self.verdicts.get(verdict_id)
+        if verdict is None:
+            raise KeyError(verdict_id)
+        if verdict.decision != Decision.ESCALATED:
+            raise ValueError(f"verdict {verdict_id} is {verdict.decision.value}, not ESCALATED")
+        resolution = resolution.model_copy(
+            update={
+                "chosen_option": self.redactor.redact(resolution.chosen_option).text,
+                "note": self.redactor.redact(resolution.note).text,
+                "resolved_by": self.redactor.redact(resolution.resolved_by).text,
+            }
+        )
+        adr_id = f"ADR-HUMAN-{verdict.id[:8]}"
+        adr = human_adr(verdict, resolution, adr_id)
+        path = f"decisions/{adr_id}.md"
+        self.store.ingest({path: adr})
+        self._write_decision_file(path, adr)
+        updated = verdict.model_copy(update={"resolution": resolution, "adr_markdown": adr})
+        self.verdicts.save(updated)
+        log.info("escalation_resolved", verdict_id=verdict.id, adr=path)
+        return updated
+
+    def _write_decision_file(self, rel_path: str, content: str) -> None:
+        if self.settings.in_memory:
+            return
+        target = self.settings.data_path / rel_path
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        except OSError as exc:
+            log.warning("decision_file_write_failed", error=type(exc).__name__)
+
+
+def build_engine(
+    settings: Settings | None = None, *, model: DecisionModel | None = None, seed: bool | None = None
+) -> GraphVerdictEngine:
+    """Build a fully wired engine. Tests pass offline settings (hashing embedder, `:memory:` stores)."""
+    settings = settings or get_settings()
+    configure_logging(settings.log_level)
+    redactor = PIIRedactor()
+    store = KnowledgeStore(make_qdrant_client(settings), make_embedder(settings.embedding_backend), redactor)
+    in_memory = settings.in_memory
+    verdicts = VerdictStore(":memory:" if in_memory else settings.data_path / "verdicts.sqlite3")
+    budget = BudgetGuard(settings.daily_budget_usd, None if in_memory else settings.data_path / "budget.json")
+    notes: list[str] = []
+    if model is None:
+        model, notes = build_decision_model(settings)
+    engine = GraphVerdictEngine(
+        settings, store, verdicts, model, budget, model_notes=notes, redactor=redactor
+    )
+    if settings.seed_on_startup if seed is None else seed:
+        report = store.ingest_directory(Path(settings.knowledge_dir))
+        decisions = settings.data_path / "decisions"
+        if not in_memory and decisions.is_dir():  # re-index human rulings persisted by earlier runs
+            files = {
+                f"decisions/{p.name}": p.read_text(encoding="utf-8") for p in sorted(decisions.glob("*.md"))
+            }
+            store.ingest(files)
+        log.info("knowledge_seeded", documents=len(report.documents), chunks=report.total_chunks)
+    return engine
+
+
+_default_engine: GraphVerdictEngine | None = None
+_default_lock = threading.Lock()
+
+
+def get_default_engine() -> GraphVerdictEngine:
+    global _default_engine
+    with _default_lock:
+        if _default_engine is None:
+            _default_engine = build_engine(get_settings())
+        return _default_engine

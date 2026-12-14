@@ -1,0 +1,277 @@
+"""Graph state and node implementations. Dependencies are injected, so nodes run offline in tests."""
+
+from __future__ import annotations
+
+import operator
+from collections.abc import Awaitable, Callable
+from time import perf_counter
+from typing import Annotated, Any, TypedDict
+
+from app.core.config import Settings
+from app.core.injection import detect_injection
+from app.core.llm import DecisionModel, DecisionRequest, ToolResult, VerdictDraft
+from app.core.logging import get_logger
+from app.core.redaction import PIIRedactor, merge_counts
+from app.graph import markdown, prompts
+from app.graph.tools import KnowledgeToolKit
+from app.rag.store import KnowledgeStore
+from app.schemas import Citation, Decision, Mode, RiskLevel, ToolCallRecord, TraceStep, Usage, WorkItemContext
+
+log = get_logger(__name__)
+MAX_CITATIONS = 6
+
+
+class GraphState(TypedDict, total=False):
+    ctx: WorkItemContext  # raw input: only `mode` is read from it after redaction
+    mode: Mode
+    title: str
+    question: str
+    context: str
+    options: list[str]
+    redactions: dict[str, int]
+    injection_markers: list[str]
+    citations: list[Citation]
+    tool_results: list[ToolResult]
+    draft: VerdictDraft | None
+    usage: Annotated[list[Usage], operator.add]
+    trace: Annotated[list[TraceStep], operator.add]
+    tool_calls: Annotated[list[ToolCallRecord], operator.add]
+    error: str | None
+    escalation_reason: str | None
+    outcome: dict[str, Any]
+
+
+NodeFn = Callable[[GraphState], Awaitable[dict[str, Any]]]
+
+
+def traced(name: str, fn: NodeFn, redactor: PIIRedactor) -> NodeFn:
+    """Time the node, append a TraceStep, and turn any exception into an `error` that routes to escalate."""
+
+    async def wrapper(state: GraphState) -> dict[str, Any]:
+        start = perf_counter()
+        try:
+            update = await fn(state)
+        except Exception as exc:
+            message = redactor.redact(f"{name} failed: {type(exc).__name__}: {exc}").text[:300]
+            log.warning("graph_node_error", node=name, error=type(exc).__name__)
+            step = TraceStep(node=name, status="error", duration_ms=_ms(start), detail=message)
+            return {"error": message, "trace": [step]}
+        status = update.pop("_status", "ok")
+        detail = update.pop("_detail", "")
+        update["trace"] = [TraceStep(node=name, status=status, duration_ms=_ms(start), detail=detail)]
+        return update
+
+    return wrapper
+
+
+def _ms(start: float) -> float:
+    return round((perf_counter() - start) * 1000, 2)
+
+
+def merge_citations(*groups: list[Citation], limit: int = MAX_CITATIONS) -> list[Citation]:
+    best: dict[tuple[str, str], Citation] = {}
+    for group in groups:
+        for c in group:
+            key = (c.source, c.heading)
+            if key not in best or c.score > best[key].score:
+                best[key] = c
+    return sorted(best.values(), key=lambda c: -c.score)[:limit]
+
+
+def select_citations(citations: list[Citation], cited_sources: list[str]) -> list[Citation]:
+    wanted = {s.strip().split("/")[-1].lower() for s in cited_sources}
+    chosen = [c for c in citations if c.source.split("/")[-1].lower() in wanted]
+    return (chosen or citations)[:5]
+
+
+class VerdictNodes:
+    def __init__(
+        self, settings: Settings, store: KnowledgeStore, model: DecisionModel, redactor: PIIRedactor
+    ) -> None:
+        self.settings = settings
+        self.store = store
+        self.model = model
+        self.redactor = redactor
+
+    def _request(self, state: GraphState) -> DecisionRequest:
+        return DecisionRequest(
+            mode=state["mode"],
+            title=state["title"],
+            question=state["question"],
+            context=state["context"],
+            options=state["options"],
+            citations=state.get("citations", []),
+            injection_markers=state.get("injection_markers", []),
+            system_prompt=prompts.SYSTEM_PROMPT,
+            tool_results=state.get("tool_results", []),
+        )
+
+    @staticmethod
+    def _untrusted(state: GraphState) -> str:
+        return prompts.render_untrusted(
+            state["mode"], state["title"], state["question"], state["context"], state["options"]
+        )
+
+    async def redact_input(self, state: GraphState) -> dict[str, Any]:
+        ctx = state["ctx"]
+        parts = [self.redactor.redact(t) for t in (ctx.title, ctx.question, ctx.context, *ctx.options)]
+        counts = merge_counts(*(p.counts for p in parts))
+        return {
+            "mode": ctx.mode,
+            "title": parts[0].text,
+            "question": parts[1].text,
+            "context": parts[2].text,
+            "options": [p.text for p in parts[3:]],
+            "redactions": counts,
+            "_detail": f"redacted {sum(counts.values())} item(s)" + (f": {counts}" if counts else ""),
+        }
+
+    async def detect_injection(self, state: GraphState) -> dict[str, Any]:
+        markers = detect_injection(state["title"], state["question"], state["context"], *state["options"])
+        return {
+            "injection_markers": markers,
+            "_status": "escalated" if markers else "ok",
+            "_detail": f"markers: {', '.join(markers)}" if markers else "no injection markers",
+        }
+
+    async def retrieve_context(self, state: GraphState) -> dict[str, Any]:
+        queries = [
+            f"{state['title']}. {state['question']}",
+            " ".join(state["options"]),
+            state["context"][:1500],
+        ]
+        groups = [self.store.search(q, k=4) for q in queries if q.strip()]
+        citations = merge_citations(*groups)
+        top = f"top: {citations[0].source} ({citations[0].score:.2f})" if citations else "no grounding"
+        return {"citations": citations, "_detail": f"{len(citations)} citation(s); {top}"}
+
+    async def investigate(self, state: GraphState) -> dict[str, Any]:
+        req = self._request(state)
+        req.investigate_prompt = prompts.investigate_prompt(
+            self._untrusted(state), req.citations, self.settings.max_tool_iterations
+        )
+        toolkit = KnowledgeToolKit(self.store, context=state["context"])
+        results, usage = await self.model.investigate(req, toolkit, self.settings.max_tool_iterations)
+        results = results[: self.settings.max_tool_iterations * 4]  # hard bound regardless of the model
+        tool_citations = [c for r in results for c in r.citations if c.score >= self.store.min_score]
+        records = [ToolCallRecord(name=r.name, args=r.args, result_summary=r.text[:200]) for r in results]
+        return {
+            "tool_results": results,
+            "tool_calls": records,
+            "citations": merge_citations(state.get("citations", []), tool_citations),
+            "usage": [usage],
+            "_detail": f"{len(results)} tool call(s): {', '.join(r.name for r in results) or 'none'}",
+        }
+
+    async def decide(self, state: GraphState) -> dict[str, Any]:
+        req = self._request(state)
+        req.decide_prompt = prompts.decide_prompt(self._untrusted(state), req.citations, req.tool_results)
+        draft, usage = await self.model.decide(req)
+        return {
+            "draft": draft,
+            "usage": [usage],
+            "_detail": f"{draft.decision.value} risk={draft.risk_level.value} conf={draft.confidence:.2f} "
+            f"via {usage.provider}/{usage.model}",
+        }
+
+    async def confidence_gate(self, state: GraphState) -> dict[str, Any]:
+        draft = state.get("draft")
+        reasons: list[str] = []
+        if draft is None:
+            reasons.append("malformed model output")
+        if state.get("injection_markers"):
+            reasons.append(f"prompt-injection markers detected: {', '.join(state['injection_markers'])}")
+        if not state.get("citations"):
+            reasons.append("insufficient grounding: no knowledge base citation above the score threshold")
+        if draft is not None:
+            if draft.decision == Decision.ESCALATED:
+                reasons.insert(0, f"model requested escalation: {draft.reasoning[:200].rstrip('.')}")
+            if draft.risk_level == RiskLevel.HIGH:
+                reasons.append("risk level HIGH")
+            if draft.confidence < self.settings.min_confidence:
+                reasons.append(f"confidence {draft.confidence:.2f} below {self.settings.min_confidence:.2f}")
+        reason = "; ".join(reasons) or None
+        return {
+            "escalation_reason": reason,
+            "_status": "escalated" if reason else "ok",
+            "_detail": reason or "passed",
+        }
+
+    async def finalize(self, state: GraphState) -> dict[str, Any]:
+        draft = state["draft"]
+        assert draft is not None  # the gate routes drafts-less states to escalate
+        citations = select_citations(state.get("citations", []), draft.cited_sources)
+        comment = draft.pr_comment_markdown or markdown.pr_comment(
+            decision=draft.decision.value,
+            chosen=draft.chosen_option,
+            risk=draft.risk_level.value,
+            confidence=draft.confidence,
+            reasoning=draft.reasoning,
+            actions=draft.recommended_actions,
+            citations=citations,
+        )
+        adr = None
+        if draft.decision == Decision.APPROVED:
+            adr = draft.adr_markdown or markdown.adr_draft(
+                title=state["title"],
+                question=state["question"],
+                options=state["options"],
+                chosen=draft.chosen_option,
+                reasoning=draft.reasoning,
+                actions=draft.recommended_actions,
+                citations=citations,
+            )
+        outcome = {
+            "decision": draft.decision,
+            "chosen_option": draft.chosen_option,
+            "confidence": draft.confidence,
+            "risk_level": draft.risk_level,
+            "reasoning": draft.reasoning,
+            "recommended_actions": draft.recommended_actions,
+            "citations": citations,
+            "pr_comment_markdown": comment,
+            "adr_markdown": adr,
+            "escalation_reason": None,
+        }
+        return {"outcome": outcome, "_detail": draft.decision.value}
+
+    async def escalate(self, state: GraphState) -> dict[str, Any]:
+        draft = state.get("draft")
+        error = state.get("error")
+        reason = state.get("escalation_reason") or (f"internal error: {error}" if error else None)
+        if reason is None and state.get("injection_markers"):
+            reason = f"prompt-injection markers detected: {', '.join(state['injection_markers'])}"
+        reason = reason or "escalated by policy"
+        injected = bool(state.get("injection_markers"))
+        risk = RiskLevel.HIGH if (injected or error or draft is None) else draft.risk_level
+        confidence = 0.0 if draft is None or error else min(draft.confidence, 1.0)
+        if injected:
+            confidence = min(confidence, 0.2)
+        cited = draft.cited_sources if draft else []
+        citations = select_citations(state.get("citations", []), cited)
+        recommendation = draft.chosen_option if draft else None
+        reasoning = draft.reasoning if draft else f"No automated decision was made: {reason}."
+        actions = (draft.recommended_actions if draft else []) or ["A human reviewer must decide."]
+        comment = markdown.escalation_comment(
+            reason=reason,
+            options=state.get("options", []),
+            recommendation=recommendation,
+            risk=risk.value,
+            confidence=confidence,
+            reasoning=reasoning,
+            actions=actions,
+            citations=citations,
+        )
+        outcome = {
+            "decision": Decision.ESCALATED,
+            "chosen_option": recommendation,
+            "confidence": confidence,
+            "risk_level": risk,
+            "reasoning": reasoning,
+            "recommended_actions": actions,
+            "citations": citations,
+            "pr_comment_markdown": comment,
+            "adr_markdown": None,
+            "escalation_reason": reason,
+        }
+        return {"outcome": outcome, "_status": "escalated", "_detail": reason[:300]}
