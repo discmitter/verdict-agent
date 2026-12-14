@@ -1,0 +1,12 @@
+{
+  "mode": "incident_triage",
+  "title": "checkout-service 500s: database connection timeouts",
+  "question": "What is the root cause of the checkout-service errors since 14:02 UTC and how do we fix it?",
+  "context": "2026-12-14T14:02:11Z ERROR checkout-service request_id=7f3a POST /checkout 500\nTraceback (most recent call last):\n  File \"/app/checkout/repo.py\", line 88, in load_cart\n    with SessionLocal() as session:\nsqlalchemy.exc.TimeoutError: QueuePool limit of size 5 overflow 10 reached, connection timed out, timeout 30.00\n2026-12-14T14:02:13Z WARN checkout-service db pool checked_out=15 overflow=10 waiting=42\n2026-12-14T14:03:40Z ERROR checkout-service request_id=81bc POST /checkout 500 QueuePool limit of size 5 overflow 10 reached, connection timed out\n",
+  "options": [
+    "Increase pool_size / max_overflow",
+    "Find and fix leaked sessions",
+    "Roll back the last deploy"
+  ],
+  "source": {"agent": "oncall-bot", "repo": "acme/checkout-service"}
+}

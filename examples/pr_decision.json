@@ -1,0 +1,11 @@
+{
+  "mode": "pr_decision",
+  "title": "Retry logic for the webhook client",
+  "question": "Add tenacity for retries instead of hand-rolled loop?",
+  "context": "--- a/app/webhooks/client.py\n+++ b/app/webhooks/client.py\n@@ -12,14 +12,9 @@\n-async def send(event: dict) -> httpx.Response:\n-    attempt = 0\n-    while True:\n-        try:\n-            return await _client.post(URL, json=event, timeout=10)\n-        except httpx.TransportError:\n-            attempt += 1\n-            if attempt >= 3:\n-                raise\n-            await asyncio.sleep(2 ** attempt)\n+@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, max=8),\n+       retry=retry_if_exception_type(httpx.TransportError), reraise=True)\n+async def send(event: dict) -> httpx.Response:\n+    return await _client.post(URL, json=event, timeout=10)\n",
+  "options": [
+    "Add tenacity (declarative retry with exponential backoff)",
+    "Keep the hand-rolled retry loop"
+  ],
+  "source": {"agent": "claude-code", "repo": "acme/shop", "pr": "412"}
+}

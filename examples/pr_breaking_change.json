@@ -1,0 +1,12 @@
+{
+  "mode": "pr_decision",
+  "title": "Rename user_name to username in /api/v1/users",
+  "question": "Can we rename the response field `user_name` to `username` in GET /api/v1/users? This is a breaking change for existing API clients.",
+  "context": "--- a/app/api/v1/users.py\n+++ b/app/api/v1/users.py\n@@ -8,7 +8,7 @@ class UserOut(BaseModel):\n     id: int\n-    user_name: str\n+    username: str\n     email: EmailStr\n",
+  "options": [
+    "Rename the field in /api/v1 now",
+    "Add `username` as a new optional field and keep `user_name` (deprecated)",
+    "Ship the rename only in /api/v2 with a 90-day deprecation of v1"
+  ],
+  "source": {"agent": "claude-code", "repo": "acme/shop", "pr": "418"}
+}

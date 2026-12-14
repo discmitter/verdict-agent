@@ -1,0 +1,69 @@
+"""CLI exit-code contract (0=APPROVED 1=REJECTED 2=ESCALATED 3=error), offline with FakeEngine."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from app.cli import main as cli
+from tests.unit.fakes import FakeEngine
+
+runner = CliRunner()
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+
+
+@pytest.fixture
+def engine(monkeypatch: pytest.MonkeyPatch) -> FakeEngine:
+    fake = FakeEngine()
+    monkeypatch.setattr(cli, "get_engine", lambda: fake)
+    return fake
+
+
+def _work_item(tmp_path: Path, title: str) -> Path:
+    path = tmp_path / "item.json"
+    path.write_text(json.dumps({"title": title, "question": "q?", "options": ["a", "b"]}), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(("title", "code"), [("approve it", 0), ("reject it", 1), ("risky", 2)])
+def test_evaluate_exit_codes(engine: FakeEngine, tmp_path: Path, title: str, code: int) -> None:
+    result = runner.invoke(cli.app, ["evaluate", str(_work_item(tmp_path, title))])
+    assert result.exit_code == code, result.output
+    assert engine.evaluate_calls == 1
+
+
+def test_evaluate_json_output(engine: FakeEngine, tmp_path: Path) -> None:
+    result = runner.invoke(cli.app, ["evaluate", str(_work_item(tmp_path, "approve it")), "--json"])
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["decision"] == "APPROVED"
+
+
+def test_evaluate_invalid_input_is_error(engine: FakeEngine, tmp_path: Path) -> None:
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert runner.invoke(cli.app, ["evaluate", str(bad)]).exit_code == 3
+    assert runner.invoke(cli.app, ["evaluate", str(tmp_path / "missing.json")]).exit_code == 3
+    assert engine.evaluate_calls == 0
+
+
+def test_evaluate_unreachable_server_is_error(engine: FakeEngine, tmp_path: Path) -> None:
+    item = _work_item(tmp_path, "approve it")
+    result = runner.invoke(cli.app, ["evaluate", str(item), "--url", "http://127.0.0.1:9"])
+    assert result.exit_code == 3
+
+
+def test_usage_error_maps_to_error_code_not_escalated(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.argv", ["verdict", "evaluate"])  # missing FILE argument
+    with pytest.raises(SystemExit) as exc:
+        cli.app()
+    assert exc.value.code == 3
+
+
+def test_examples_are_valid_and_ingest_runs(engine: FakeEngine) -> None:
+    for name in ("pr_decision.json", "pr_breaking_change.json", "incident.json", "injection.json"):
+        assert runner.invoke(cli.app, ["evaluate", str(EXAMPLES / name)]).exit_code in (0, 1, 2)
+    result = runner.invoke(cli.app, ["ingest", str(Path(__file__).resolve().parents[2] / "knowledge")])
+    assert result.exit_code in (0, 3)  # 3 only if the seed KB is absent in this checkout

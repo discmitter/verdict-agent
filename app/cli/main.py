@@ -1,0 +1,231 @@
+"""`verdict` CLI — the hook coding agents and CI scripts call.
+
+Exit codes (stable contract — loop scripts branch on them):
+    0  APPROVED   proceed
+    1  REJECTED   do not proceed
+    2  ESCALATED  stop and ask a human
+    3  error      bad input, unreachable server, auth failure, usage error … (treat as "do not proceed")
+
+Examples:
+    verdict evaluate examples/pr_decision.json                       # run the engine in-process
+    verdict evaluate pr.json --url https://my-space.hf.space --json  # call a deployed instance
+    verdict ingest knowledge/ --url http://localhost:7860
+    verdict serve
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import sys
+from pathlib import Path
+from typing import Annotated, Any
+
+import httpx
+import typer
+from pydantic import ValidationError
+
+from app.engine import get_engine
+from app.schemas import Decision, VerdictResult, WorkItemContext
+
+EXIT_CODES = {Decision.APPROVED: 0, Decision.REJECTED: 1, Decision.ESCALATED: 2}
+EXIT_ERROR = 3
+HTTP_TIMEOUT_S = 120.0
+UPLOAD_BATCH = 20
+
+
+class _VerdictTyper(typer.Typer):
+    """Click exits with 2 on usage errors, which would read as ESCALATED; remap every CLI error to 3."""
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        kwargs["standalone_mode"] = False
+        try:
+            code = super().__call__(*args, **kwargs)
+        except typer.Abort:
+            sys.exit(EXIT_ERROR)
+        except typer.TyperException as exc:  # usage errors, bad parameters
+            show = getattr(exc, "show", None)
+            if callable(show):
+                show()
+            sys.exit(EXIT_ERROR)
+        sys.exit(code if isinstance(code, int) else 0)
+
+
+app = _VerdictTyper(
+    name="verdict",
+    help="Engineering verdicts for coding agents. Exit codes: 0=APPROVED 1=REJECTED 2=ESCALATED 3=error.",
+    no_args_is_help=True,
+    pretty_exceptions_enable=False,
+)
+
+
+def _engine_output_to_stderr() -> contextlib.AbstractContextManager[Any]:
+    """Engine logs go to stdout (12-factor); in the CLI stdout is reserved for the result (`--json | jq`)."""
+    return contextlib.redirect_stdout(sys.stderr)
+
+
+def _fail(message: str) -> typer.Exit:
+    typer.echo(f"error: {message}", err=True)
+    return typer.Exit(EXIT_ERROR)
+
+
+def _load_context(path: Path) -> WorkItemContext:
+    try:
+        return WorkItemContext.model_validate_json(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise _fail(f"cannot read {path}: {exc.strerror}") from None
+    except ValidationError as exc:
+        raise _fail(f"{path} is not a valid WorkItemContext:\n{exc}") from None
+
+
+def _headers(api_key: str | None, idempotency_key: str | None = None) -> dict[str, str]:
+    headers = {"X-API-Key": api_key} if api_key else {}
+    if idempotency_key:
+        headers["Idempotency-Key"] = idempotency_key
+    return headers
+
+
+def _http_error(response: httpx.Response) -> typer.Exit:
+    try:
+        detail = response.json().get("detail", response.text)
+    except ValueError:
+        detail = response.text
+    return _fail(f"HTTP {response.status_code}: {str(detail)[:500]}")
+
+
+def _evaluate_remote(
+    ctx: WorkItemContext, url: str, api_key: str | None, idempotency_key: str | None
+) -> VerdictResult:
+    try:
+        response = httpx.post(
+            f"{url.rstrip('/')}/api/v1/verdicts",
+            json=ctx.model_dump(mode="json"),
+            headers=_headers(api_key, idempotency_key),
+            timeout=HTTP_TIMEOUT_S,
+        )
+    except httpx.HTTPError as exc:
+        raise _fail(f"request to {url} failed: {type(exc).__name__}") from None
+    if response.status_code != 200:
+        raise _http_error(response)
+    return VerdictResult.model_validate(response.json())
+
+
+def _summary(v: VerdictResult) -> str:
+    lines = [
+        f"{v.decision.value}  confidence={v.confidence:.2f}  risk={v.risk_level.value}  "
+        f"cost=${v.usage.cost_usd:.4f}  latency={v.latency_ms:.0f}ms  provider={v.usage.provider}  id={v.id}",
+    ]
+    if v.chosen_option:
+        lines.append(f"option: {v.chosen_option}")
+    if v.escalation_reason:
+        lines.append(f"escalation: {v.escalation_reason}")
+    if v.injection_detected:
+        lines.append("WARNING: prompt-injection attempt detected")
+    lines.append(f"reasoning: {v.reasoning.strip()[:600]}")
+    lines += [f"  - {action}" for action in v.recommended_actions[:5]]
+    if v.citations:
+        lines.append("cites: " + ", ".join(sorted({c.source for c in v.citations})))
+    return "\n".join(lines)
+
+
+@app.command()
+def evaluate(
+    file: Annotated[Path, typer.Argument(help="WorkItemContext JSON file (see examples/).")],
+    url: Annotated[
+        str | None, typer.Option(help="Base URL of a running verdict-agent; omit to run locally.")
+    ] = None,
+    api_key: Annotated[
+        str | None, typer.Option(envvar="VERDICT_API_KEY", help="X-API-Key for --url.")
+    ] = None,
+    idempotency_key: Annotated[str | None, typer.Option(help="Makes retries safe (--url only).")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the full VerdictResult as JSON.")] = False,
+) -> None:
+    """Ask for a verdict. Exit code: 0=APPROVED 1=REJECTED 2=ESCALATED 3=error."""
+    ctx = _load_context(file)
+    if url:
+        verdict = _evaluate_remote(ctx, url, api_key, idempotency_key)
+    else:
+        try:
+            with _engine_output_to_stderr():
+                verdict = asyncio.run(get_engine().evaluate(ctx))
+        except Exception as exc:
+            raise _fail(f"local engine failed: {type(exc).__name__}: {exc}") from None
+    typer.echo(verdict.model_dump_json(indent=2) if as_json else _summary(verdict))
+    raise typer.Exit(EXIT_CODES.get(verdict.decision, EXIT_ERROR))
+
+
+def _collect_markdown(directory: Path) -> dict[str, str]:
+    if not directory.is_dir():
+        raise _fail(f"{directory} is not a directory")
+    files = {
+        p.relative_to(directory).as_posix(): p.read_text(encoding="utf-8") for p in directory.rglob("*.md")
+    }
+    if not files:
+        raise _fail(f"no .md files under {directory}")
+    return files
+
+
+def _ingest_remote(files: dict[str, str], url: str, api_key: str | None) -> dict[str, Any]:
+    """The API accepts bare filenames only, so nested paths are flattened to their basename."""
+    items = [(Path(name).name, text) for name, text in files.items()]
+    merged: dict[str, Any] = {"documents": [], "skipped": []}
+    for start in range(0, len(items), UPLOAD_BATCH):
+        batch = items[start : start + UPLOAD_BATCH]
+        multipart = [("files", (name, text.encode("utf-8"), "text/markdown")) for name, text in batch]
+        try:
+            response = httpx.post(
+                f"{url.rstrip('/')}/api/v1/knowledge",
+                files=multipart,
+                headers=_headers(api_key),
+                timeout=HTTP_TIMEOUT_S,
+            )
+        except httpx.HTTPError as exc:
+            raise _fail(f"request to {url} failed: {type(exc).__name__}") from None
+        if response.status_code != 200:
+            raise _http_error(response)
+        body = response.json()
+        merged["documents"] += body.get("documents", [])
+        merged["skipped"] += body.get("skipped", [])
+    return merged
+
+
+@app.command()
+def ingest(
+    directory: Annotated[Path, typer.Argument(help="Directory scanned recursively for *.md files.")],
+    url: Annotated[
+        str | None, typer.Option(help="Base URL of a running verdict-agent; omit to run locally.")
+    ] = None,
+    api_key: Annotated[
+        str | None, typer.Option(envvar="VERDICT_API_KEY", help="X-API-Key for --url.")
+    ] = None,
+) -> None:
+    """Index a folder of Markdown (ADRs, runbooks, Obsidian vault) into the knowledge base."""
+    files = _collect_markdown(directory)
+    if url:
+        report = _ingest_remote(files, url, api_key)
+    else:
+        try:
+            with _engine_output_to_stderr():
+                report = get_engine().ingest_markdown(files).model_dump(mode="json")
+        except Exception as exc:
+            raise _fail(f"local engine failed: {type(exc).__name__}: {exc}") from None
+    chunks = sum(int(d.get("chunks", 0)) for d in report["documents"])
+    typer.echo(f"indexed {len(report['documents'])} documents ({chunks} chunks)")
+    if report["skipped"]:
+        typer.echo("skipped: " + json.dumps(report["skipped"]))
+
+
+@app.command()
+def serve(
+    host: Annotated[str, typer.Option(help="Bind address.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Port (7860 = Hugging Face Spaces convention).")] = 7860,
+) -> None:
+    """Run the API + UI (uvicorn)."""
+    import uvicorn
+
+    uvicorn.run("app.main:app", host=host, port=port)
+
+
+if __name__ == "__main__":
+    app()
