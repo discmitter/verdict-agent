@@ -15,6 +15,7 @@ from app.ui.theme import BRAND_GLYPH
 REPO_URL = "https://github.com/ziomyslaw/verdict-agent"
 ARCHITECTURE_URL = f"{REPO_URL}/blob/main/docs/ARCHITECTURE.md"
 OFFLINE_MODEL = "offline demo model"
+MODE_LABELS = {"pr_decision": "PR decision", "incident_triage": "Incident triage"}
 _MODEL_REQUESTED = "model requested escalation:"
 _GATE_PREFIXES = (  # reasons added by the confidence gate in app.graph.nodes
     "malformed model output",
@@ -255,12 +256,11 @@ def search_rows(citations: list[Citation]) -> list[list[Any]]:
 def inbox_rows(verdicts: list[VerdictResult]) -> list[list[Any]]:
     return [
         [
-            v.id,
-            v.created_at.strftime("%Y-%m-%d %H:%M"),
-            v.mode.value,
+            v.created_at.strftime("%H:%M"),  # the id stays in a gr.State for row selection
+            MODE_LABELS.get(v.mode.value, v.mode.value),
             v.title,
             v.risk_level.value,
-            round(v.confidence, 2),
+            f"{v.confidence:.0%}",
             "resolved" if v.resolution else "open",
         ]
         for v in verdicts
@@ -272,7 +272,8 @@ def render_escalation(v: VerdictResult) -> str:
         f"### {v.title}",
         f"**Why a human:** {gate_summary(v.escalation_reason or 'n/a')}  ",
         f"**Risk:** {v.risk_level.value} · **confidence:** {v.confidence:.0%}"
-        + (" · ⚠ injection detected" if v.injection_detected else ""),
+        + (" · ⚠ injection detected" if v.injection_detected else "")
+        + "  ",
         f"**Agent recommendation:** {v.chosen_option or '_no single option recommended_'}",
         "",
         v.reasoning,

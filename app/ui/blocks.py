@@ -137,8 +137,8 @@ def build_ui(
                 _decide_tab(engine_factory, limiter, provider, model_label)
             with gr.Tab("Knowledge", id="kb") as kb_tab:
                 kb_view = _knowledge_tab(engine_factory, limiter, keys_factory)
-            with gr.Tab("Escalations", id="inbox"):
-                _inbox_tab(engine_factory, limiter, keys_factory)
+            with gr.Tab("Escalations", id="inbox") as inbox_tab:
+                load_inbox, inbox_view = _inbox_tab(engine_factory, limiter, keys_factory)
 
         def load_kb() -> tuple[Any, ...]:
             stats = engine_factory().document_stats()
@@ -148,8 +148,9 @@ def build_ui(
             stats = engine_factory().document_stats()  # one scroll feeds the hero chip and the KB tab
             return render_hero(model_label, kb_summary(stats)), render_kb_stats(stats), kb_rows(stats)
 
-        demo.load(load_page, outputs=[hero, *kb_view], **PRIVATE)
+        demo.load(load_page, outputs=[hero, *kb_view], show_progress="hidden", **PRIVATE)
         kb_tab.select(load_kb, outputs=kb_view, **PRIVATE)
+        inbox_tab.select(load_inbox, outputs=inbox_view, **PRIVATE)  # auto-load, newest open item preselected
     return demo
 
 
@@ -355,31 +356,56 @@ def _knowledge_tab(
     return [stats_html, docs]
 
 
+EMPTY_INBOX = "No escalations yet — run **Escalate a breaking API change** on *Try it*."
+
+
 def _inbox_tab(
     engine_factory: EngineFactory, limiter: SlidingWindowLimiter, keys_factory: KeysFactory
-) -> None:
-    refresh = gr.Button("Refresh inbox", size="sm")
+) -> tuple[Callable[[], tuple[Any, ...]], list[Any]]:
+    """Returns (loader, components it refreshes); build_ui runs the loader when the tab is selected."""
+    empty = gr.Markdown(EMPTY_INBOX)
+    ids = gr.State([])
     table = gr.Dataframe(
-        headers=["id", "created", "mode", "title", "risk", "confidence", "status"],
-        label="Escalated verdicts",
+        headers=["time", "mode", "title", "risk", "confidence", "status"],
+        label="Escalated verdicts (newest first) · click a row to open it",
         interactive=False,
         wrap=True,
+        column_widths=["10%", "16%", "42%", "10%", "12%", "10%"],
+        elem_classes="va-table",
     )
     with gr.Row():
         with gr.Column(scale=6):
-            selected = gr.Dropdown(label="Select an escalation", choices=[])
+            selected = gr.Dropdown(label="Open escalation", choices=[])
             details = gr.Markdown()
-        with gr.Column(scale=4):
+        with (
+            gr.Column(scale=4),
+            gr.Accordion("Resolve · admin (writes an ADR into the knowledge base)", open=False),
+        ):
+            gr.Markdown(
+                "Your ruling is written back to the knowledge base as an ADR, so future verdicts cite "
+                "it. Admin only on the public demo."
+            )
             option = gr.Dropdown(label="Your ruling", choices=[], allow_custom_value=True)
             note = gr.Textbox(label="Note (rationale, written into the ADR)", lines=3, max_length=4_000)
             resolve_key = gr.Textbox(label=WRITE_KEY_LABEL, type="password", max_length=200)
-            resolve_btn = gr.Button("Resolve", variant="primary")
+            resolve_btn = gr.Button("Resolve", variant="secondary")
             outcome = gr.Markdown()
 
-    def load_inbox() -> tuple[list[list[Any]], Any]:
+    def load_inbox() -> tuple[Any, ...]:
         verdicts = engine_factory().list_verdicts(escalated_only=True, limit=100)
-        choices = [(f"{v.title[:60]} · {v.id[:8]}", v.id) for v in verdicts if v.resolution is None]
-        return inbox_rows(verdicts), gr.update(choices=choices, value=None)
+        choices = [(f"{v.title[:60]} · {v.created_at:%H:%M}", v.id) for v in verdicts if v.resolution is None]
+        return (
+            gr.update(visible=not verdicts),
+            [v.id for v in verdicts],
+            inbox_rows(verdicts),
+            gr.update(choices=choices, value=choices[0][1] if choices else None),  # newest open item
+        )
+
+    def on_row(row_ids: list[str], evt: gr.SelectData) -> Any:
+        row = evt.index[0] if isinstance(evt.index, (list, tuple)) else evt.index
+        if not isinstance(row, int) or not 0 <= row < len(row_ids):
+            return gr.update()
+        return gr.update(value=row_ids[row])
 
     def show(verdict_id: str | None) -> tuple[str, Any]:
         verdict = engine_factory().get_verdict(verdict_id) if verdict_id else None
@@ -390,7 +416,7 @@ def _inbox_tab(
 
     def resolve(
         verdict_id: str | None, chosen: str | None, note_v: str, key: str | None, request: gr.Request
-    ) -> tuple[str, list[list[Any]], Any]:
+    ) -> str:
         if not verdict_id or not chosen or not chosen.strip():
             raise gr.Error("Select an escalation and a ruling first.")
         _cooldown(limiter, request, "write", WRITES_PER_MINUTE)
@@ -404,18 +430,16 @@ def _inbox_tab(
             raise gr.Error(f"Could not resolve: {str(exc)[:200]}") from None
         new_docs = sorted(set(engine.list_documents()) - before)
         written = ", ".join(f"`{d}`" for d in new_docs) or "_(ADR updated in place)_"
-        message = (
+        return (
             f"✅ Resolved **{verdict.title}** → _{resolution.chosen_option}_.\n\n"
             f"Written back to the knowledge base as an ADR: {written}. Future verdicts will cite it."
         )
-        rows, choices = load_inbox()
-        return message, rows, choices
 
-    refresh.click(load_inbox, outputs=[table, selected], api_visibility="private")
-    selected.change(show, inputs=selected, outputs=[details, option], api_visibility="private")
+    inbox_view = [empty, ids, table, selected]
+    table.select(on_row, inputs=ids, outputs=selected, **PRIVATE)
+    selected.change(show, inputs=selected, outputs=[details, option], **PRIVATE)
+    # the write handler only outputs its message: a gr.Error must never blank the table or the dropdown
     resolve_btn.click(
-        resolve,
-        inputs=[selected, option, note, resolve_key],
-        outputs=[outcome, table, selected],
-        api_visibility="private",
-    )
+        resolve, inputs=[selected, option, note, resolve_key], outputs=outcome, **PRIVATE
+    ).success(load_inbox, outputs=inbox_view, **PRIVATE)
+    return load_inbox, inbox_view

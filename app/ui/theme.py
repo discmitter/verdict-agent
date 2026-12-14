@@ -83,7 +83,8 @@ UI_CSS = """
 .verdict-stamp.pending .decision{animation:va-pulse 1.2s ease-in-out infinite}
 @keyframes va-pulse{50%{opacity:.35}}
 @media (max-width:480px){.verdict-stamp{padding:12px 14px}.verdict-stamp .decision{font-size:1.35rem}}
-.va-table table,.va-table td,.va-table th{font-family:var(--font)!important;font-size:.85rem!important}
+.va-table table,.va-table td,.va-table th,.va-table td *{font-family:var(--font)!important;
+                                                         font-size:.85rem!important}
 .va-stats{font-size:.95rem;color:var(--va-ink)}
 .va-stats .sub{color:var(--va-muted);font-size:.85rem}
 """

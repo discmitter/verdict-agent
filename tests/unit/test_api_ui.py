@@ -125,3 +125,24 @@ def test_kb_stat_strip_and_table_from_document_stats() -> None:
     assert kb_summary(stats) == "KB: 2 docs · 2 sections"
     assert "<strong>2</strong> documents" in render_kb_stats(stats)
     assert kb_rows(stats)[0] == ["Doc", "ADR-001-tech-stack.md", 1, "ADR-001-tech-stack.md"]
+
+
+async def test_inbox_auto_loads_and_preselects_the_newest_open_escalation() -> None:
+    engine = FakeEngine()
+    first = await engine.evaluate(WorkItemContext(title="older risky change", question="q"))
+    newest = await engine.evaluate(WorkItemContext(title="newest risky change", question="q"))
+    await engine.evaluate(WorkItemContext(title="approve me", question="q"))
+    engine.list_verdicts = lambda **_: [newest, first]  # type: ignore[method-assign]  # store order: newest first
+    demo = build_ui(lambda: engine, lambda: ["admin-key"])
+    empty, ids, rows, dropdown = _handler(demo, "load_inbox")()
+    assert empty["visible"] is False
+    assert ids == [newest.id, first.id] and len(rows[0]) == 6 and newest.id not in rows[0]
+    assert dropdown["value"] == newest.id
+
+
+def test_write_handlers_only_output_their_message() -> None:
+    """A gr.Error marks every output as failed: writes must not list the tables as outputs."""
+    demo = build_ui(lambda: FakeEngine(), lambda: ["admin-key"])
+    for name in ("upload", "resolve"):
+        block_fn = next(f for f in demo.fns.values() if getattr(f.fn, "__name__", "") == name)
+        assert len(block_fn.outputs) == 1, name
