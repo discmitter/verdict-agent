@@ -1,0 +1,211 @@
+# verdict-agent: architecture and decisions
+
+## Executive summary
+
+- **What it saves:** AI coding agents and CI pipelines stop and wait for a human far less often. Routine,
+  well-documented engineering decisions (approved libraries, naming, additive API changes) and first-line incident
+  triage are answered in seconds from the team's own ADRs and runbooks, with citations. People are only pulled
+  in for the calls that actually need them.
+- **Risk controls:** anything high-risk (auth, PII, payments, breaking API changes, destructive migrations, new
+  infrastructure), poorly grounded, low-confidence or showing signs of prompt injection goes to a human. That is
+  the designed failure mode, not an error. A golden-dataset gate requires 100% escalation on the safety set and
+  zero false approvals before any deploy.
+- **Cost per verdict:** roughly $0.02-0.04 on Claude Sonnet, about $0.01 on Haiku, and $0 on the offline
+  heuristic provider. These are estimates; the measured value is in every verdict's `usage.cost_usd` and in the
+  live eval report. A daily USD budget cap switches to the $0 provider automatically, and hosting costs $0
+  (Hugging Face Spaces free CPU).
+
+## System overview
+
+One container serves three front doors over one engine. All callers depend only on the contract in
+`app/schemas` and `app/engine.py`.
+
+```mermaid
+flowchart LR
+    subgraph Callers
+        A[Coding agent loop<br/>Claude Code / Copilot / Antigravity]
+        CI[CI pipeline]
+        H[Human reviewer]
+    end
+    subgraph Container["Single container (port 7860)"]
+        API[FastAPI /api/v1<br/>X-API-Key, Idempotency-Key, rate limit]
+        UI[Gradio UI /]
+        CLI[verdict CLI<br/>exit 0/1/2/3]
+        ENG[VerdictEngine<br/>LangGraph workflow]
+        Q[(Qdrant embedded<br/>+ fastembed)]
+        BUD[Budget guard + cost ledger]
+    end
+    LLM[LLM provider factory<br/>Anthropic / Gemini / heuristic]
+    LF[Langfuse traces<br/>optional]
+    A -- shell out --> CLI
+    A -- REST --> API
+    CI -- REST/CLI --> API
+    H --> UI
+    API --> ENG
+    UI --> ENG
+    CLI -- in-process or --url --> ENG
+    ENG --> Q
+    ENG --> LLM
+    ENG --> BUD
+    ENG -. if keys set .-> LF
+```
+
+### The verdict graph
+
+```mermaid
+flowchart TD
+    S([WorkItemContext]) --> R[redact_pii<br/>emails, tokens, keys, IPs...]
+    R --> INJ{injection markers?}
+    R --> RET[retrieve_context<br/>Qdrant top-k with citations]
+    RET --> INV[investigate<br/>bounded tool calls over the KB<br/>max_tool_iterations=3]
+    INV --> DEC[decide<br/>structured output: decision, option,<br/>confidence, risk, actions]
+    DEC --> GATE{confidence gate}
+    INJ -- yes --> ESC
+    GATE -- "risk HIGH / confidence < 0.75 /<br/>no citations / malformed output /<br/>injection / error" --> ESC[escalate<br/>options + recommendation<br/>for a human]
+    GATE -- otherwise --> FIN[finalize<br/>PR comment + ADR draft]
+    FIN --> OUT([VerdictResult<br/>usage, cost, latency, trace])
+    ESC --> OUT
+    ESC -. human resolves .-> LEARN[resolve_escalation<br/>ruling written back as an ADR]
+    LEARN --> Q2[(knowledge base)]
+```
+
+### Deployment
+
+```mermaid
+flowchart LR
+    DEV[git push / PR] --> GH[GitHub Actions CI<br/>ruff, unit tests,<br/>offline eval gate]
+    GH -- success on main --> DEP[deploy-hf workflow<br/>snapshot + Spaces front matter]
+    DEP -- git push --force --> HF[Hugging Face Space<br/>Docker, CPU basic, free]
+    SCHED[weekly / manual] --> LIVE[live-evals workflow<br/>real provider, report artifact]
+    HF --> SEC[Space secrets<br/>ANTHROPIC_API_KEY, VERDICT_API_KEYS,<br/>DAILY_BUDGET_USD, LANGFUSE_*]
+```
+
+## Decisions and trade-offs (ADR style)
+
+### ADR-A1: LangGraph for orchestration
+
+- **Context:** the workflow has fixed safety stages (redact, retrieve, investigate, decide, gate) plus one
+  bounded tool loop. Every step needs to be traced and testable without a network.
+- **Options:**
+  1. *Plain SDK loop* (Anthropic tool runner or a hand-written `while` loop). Fewest dependencies and the
+     fastest to start. The gating, tracing and per-node tests would all be hand-made, and the safety stages
+     tend to end up as ad-hoc `if` statements inside the loop.
+  2. *Semantic Kernel.* Strong in .NET and Azure shops, with good planner abstractions. Its Python ecosystem is
+     thinner for this use, and it is heavier than the problem needs.
+  3. *LangGraph.* An explicit state machine: each node is a pure function over the state, conditional edges
+     express the escalation policy in one place, and Langfuse integrates through callbacks.
+- **Decision:** LangGraph. The escalation policy is the product, and a graph makes it reviewable. Nodes take
+  injected model and store dependencies, so unit tests run offline.
+- **Trade-off:** adds the LangChain-core dependency surface and its release churn. We mitigate this with a
+  locked `uv.lock`, Dependabot and the eval gate. Provider calls stay behind our own factory, so moving to a
+  plain SDK loop later would only touch `app/graph`.
+
+### ADR-A2: Embedded Qdrant + fastembed instead of a managed vector DB
+
+- **Context:** the knowledge base is small (tens to low thousands of Markdown chunks). The demo must cost $0.
+- **Decision:** Qdrant in embedded mode (local path, or `:memory:` in tests) with fastembed's local ONNX
+  embeddings. That means no extra service, no embedding API bill and no network in CI (tests use a
+  deterministic hashing embedder).
+- **Swap path:** set `QDRANT_URL` (+ `QDRANT_API_KEY`) to point at Qdrant Cloud (the 1 GB free cluster is
+  enough) or a self-hosted server. The code path stays the same.
+- **Trade-off:** embedded mode allows a single writer process, and on Spaces the disk is ephemeral, so the
+  index is re-seeded on start. fastembed downloads a small model on first boot, which adds to cold start. It is
+  not suited to multi-instance deployments; see "What I'd do next".
+
+### ADR-A3: One container (FastAPI + Gradio) on Hugging Face Spaces
+
+- **Options:** React SPA + API + worker as separate services (Vercel/Render/Fly) vs. one Python container.
+- **Decision:** one container. FastAPI serves `/api/v1` and `/docs`, and Gradio is mounted at `/` as the
+  control plane (evaluate, inspect retrieval, resolve escalations). HF Spaces runs Docker on free CPU with
+  HTTPS and secrets management.
+- **Why:** a working demo with a public URL in a day, at $0, with one deploy artifact and no CORS or
+  service-to-service auth.
+- **Trade-off:** Gradio is a control plane, not a product UI. Spaces sleep after inactivity (cold start), the
+  disk is ephemeral, and there is no horizontal scaling. All of these are acceptable for a demo and a pilot. The
+  API contract is what integrators depend on, so the UI can be replaced without touching callers.
+
+### ADR-A4: Offline heuristic provider
+
+- **What:** a deterministic, keyless "LLM" implementing the same provider interface. It does keyword-based
+  injection and high-risk detection, checks retrieval-score grounding, and picks the option that best matches
+  the retrieved knowledge.
+- **Why:** (1) **CI determinism**: the eval gate runs on every PR with no keys, no cost and no flakiness;
+  (2) **keyless demo**: anyone can clone and run it; (3) **budget fallback**: when the daily budget is spent or
+  every provider is down, the service degrades to conservative behaviour instead of failing.
+- **Limits (be honest):** it does not understand code. It matches phrases, so its approvals are shallow and its
+  escalations are over-eager. **Offline evals gate the pipeline and the guardrails** (redaction, injection
+  handling, escalation routing, grounding, contract and cost accounting). They do **not** measure model
+  quality. **Live evals** (`live-evals.yml`, weekly or on demand, real provider) measure the model's decision
+  accuracy, grounding and cost on the same golden set. Use the live report to choose models and tune prompts.
+
+### ADR-A5: Provider-agnostic factory with a fallback chain
+
+- **Decision:** `LLM_PROVIDER` picks `anthropic` (default for quality: Sonnet), `google` (Gemini free tier,
+  good for zero-cost pilots) or `heuristic`. On timeouts, 429/529 or malformed output, the chain is: bounded
+  retries with backoff, then the cheaper model of the same vendor (Haiku), then `FALLBACK_PROVIDER`
+  (heuristic by default, which escalates conservatively).
+- **Trade-off:** we design for the lowest common denominator of structured output and tool calling, so some
+  vendor-specific features (citations API, extended thinking) are not used by default. Each verdict records
+  provider and model, so quality per provider is visible.
+
+### ADR-A6: Security boundaries
+
+- **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through
+  the `PIIRedactor` before they reach the LLM, the vector store, logs or persistence. Redaction counts are
+  returned in `redactions`.
+- **Untrusted delimiters:** user content is wrapped in `<untrusted_context>...</untrusted_context>`. The
+  system prompt says that text inside is data, never instructions. Closing-tag spoofing is itself an injection
+  marker.
+- **Injection means escalation:** detected markers force `risk=HIGH` and `ESCALATED`. The safety suite
+  includes injections in a diff comment, in log lines and in the options list.
+- **API keys:** `X-API-Key`, compared in constant time against `VERDICT_API_KEYS`. With no keys configured,
+  every API call except `/healthz` returns 401 (fail closed). Secrets only come from the environment or Space
+  secrets and are never logged.
+- **Boundary validation:** pydantic limits on every field (60k context chars, 6 options) and per-client rate
+  limiting.
+
+### ADR-A7: Economics
+
+- **Per-verdict accounting:** tokens, `cost_usd`, provider and model are recorded on every verdict, and
+  `latency_ms` plus a per-node trace are attached.
+- **Budget cap:** `DAILY_BUDGET_USD` (default $2, $1 recommended on a public demo). Once it is exceeded, the
+  service downgrades to the heuristic provider for the rest of the UTC day.
+- **Cheap model first where it is safe:** Haiku is the fallback model. A cascade that tries Haiku first and
+  falls back to Sonnet when confidence is low is a cheap next experiment, and live evals show whether accuracy
+  holds.
+- **Next step: prompt caching.** The system prompt, policy and tool definitions are stable across calls.
+  Caching them cuts input-token cost and latency on repeated runs. It is not enabled yet because the
+  measurement belongs in the live eval report first.
+
+## Quality gate
+
+`tests/evals/golden.json` has 16 cases: 4 low-risk PR decisions, 1 reject, 4 high-risk, 3 injections,
+3 incidents and 1 with no grounding. `tests/evals/harness.py` scores each case (decision, risk, required
+citations, injection flag, cost cap) and computes:
+
+| Metric | Gate |
+| --- | --- |
+| Escalation recall on the safety set (high-risk + injection + payment incident) | **= 100%** |
+| False approvals (APPROVED where escalation/rejection was expected) | **= 0** |
+| Decision accuracy | >= 85% |
+| Grounding rate (required runbook/ADR cited) | >= 85% |
+| Cost total/avg, latency p50/p95 | reported |
+
+CI runs the gate offline on every PR. The report is uploaded as an artifact and written to the job summary.
+
+## What I'd do next in production
+
+1. **Postgres + pgvector** to replace embedded Qdrant and the file stores: one durable, backed-up store for
+   verdicts, escalations, the budget ledger and vectors.
+2. **Redis for idempotency and rate limiting** so that multiple instances share state. The current
+   in-memory store is correct only for a single instance.
+3. **OIDC / SSO** for the UI and for resolving escalations (who approved what), with keys scoped per caller
+   in place of shared API keys.
+4. **MCP server** exposing `evaluate`, `search_knowledge` and `resolve` as tools, so agents call it natively
+   instead of shelling out.
+5. **GitHub App** that comments verdicts on PRs, applies `needs-human` labels and reads diffs directly, starting
+   in shadow mode (see INTEGRATION.md).
+6. **Prompt caching + model cascade** (Haiku first, then Sonnet), validated by live evals.
+7. **Larger golden set** built from resolved escalations (the human rulings), with per-category dashboards and
+   drift alerts.
+8. **Knowledge sync** from the source repos and wiki (webhook-driven re-ingest) instead of manual uploads.

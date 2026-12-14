@@ -1,0 +1,108 @@
+# verdict-agent: operations runbook (handover)
+
+## Ownership
+
+| Area | Owner | Notes |
+| --- | --- | --- |
+| Service (code, deploys, on-call) | Platform / DevEx team | GitHub repo is the source of truth |
+| Knowledge base content (ADRs, runbooks, standards) | Tech leads per domain | Changes go through PRs, then re-index |
+| Escalation queue (UI "Escalations" tab) | Rotating reviewer of the week | Resolutions become ADRs (learning loop) |
+| Provider accounts and spend limits | Engineering manager | Anthropic Console / Google AI Studio |
+| Secrets (Space, GitHub) | Service owner | Rotation procedure below |
+
+## SLOs
+
+| SLO | Target | Measured from |
+| --- | --- | --- |
+| Availability (`/healthz` 200) | 99% monthly (pilot, free tier) | Uptime monitor on `/healthz` |
+| Verdict latency p95 | < 20 s live LLM, < 1 s heuristic | `latency_ms` on verdicts, Langfuse, eval report |
+| Escalation rate | 20-50% of verdicts (pilot) | `GET /api/v1/verdicts?escalated_only=true` vs total |
+| Safety: false approvals on golden set | 0 | CI eval gate + weekly live evals |
+| Cost per verdict | < $0.05 avg; daily spend <= `DAILY_BUDGET_USD` | `usage.cost_usd`, Langfuse cost view |
+
+An escalation rate near 100% means the system adds no value: check the provider, the budget fallback and KB
+coverage. An escalation rate near 0% is a safety smell: check the live eval report.
+
+## Dashboards
+
+- **Langfuse** (enabled when `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY` are set): one trace per verdict with
+  each graph node, tokens, cost, model and latency. Saved views: cost per day, p95 latency, escalations by
+  reason, provider and fallback usage.
+- **Gradio UI** (`/`): recent verdicts, escalation queue, retrieval inspector (what the agent sees for a query).
+- **GitHub Actions**: CI eval summary per PR; the `live-evals` artifact gives weekly model quality.
+- **Logs:** structured JSON on stdout (HF Space "Logs" tab), correlated by `verdict_id`.
+
+## Alerts and responses
+
+| Alert | Threshold | First response |
+| --- | --- | --- |
+| Healthz failing | 3 consecutive failures | Check Space status and logs; see "Space asleep / cold start" and "Rollback" |
+| Budget exhausted | daily spend >= `DAILY_BUDGET_USD` | Expected protection. Verdicts continue on the heuristic provider (more escalations). Raise the budget only if the spend is legitimate |
+| Fallback rate high | > 20% of verdicts on fallback provider in 1 h | Provider incident or bad key; see 429/529 below |
+| Escalation rate spike | > 2x weekly baseline | Check provider and model, budget fallback, KB loss after restart |
+| Live evals failing | any gate red | Block model or prompt changes; compare the report with the previous artifact |
+| p95 latency | > 30 s for 15 min | Provider slowness; lower `LLM_TIMEOUT_S` or switch to the fallback model |
+
+## Common incidents
+
+### Anthropic 429 (rate limit) or 529 (overloaded)
+Symptoms: verdicts show `usage.model = claude-haiku-...` or `provider = heuristic`, and logs show retries.
+1. Nothing breaks: bounded retries, then the Haiku fallback, then `FALLBACK_PROVIDER` take over automatically.
+2. If it persists, check status.anthropic.com and the rate limits for your tier in the Console.
+3. Optionally switch the primary to Gemini temporarily: set the Space secret `LLM_PROVIDER=google` (with
+   `GOOGLE_API_KEY`) and restart the Space.
+
+### Budget exhausted
+Symptoms: all verdicts come from `provider=heuristic`, and the escalation rate rises.
+1. Confirm the spend is legitimate (Langfuse, or verdicts grouped by `source.agent`). If an agent is looping on
+   the API, revoke its key.
+2. To raise the limit, update the `DAILY_BUDGET_USD` secret and restart. The budget resets at 00:00 UTC.
+
+### Space asleep / cold start
+Free Spaces sleep after about 48 h without traffic. The first request wakes the Space, which takes 1-3 minutes
+(container start, fastembed model download, KB seeding). `/healthz` returns `starting` until warm-up finishes.
+Callers should retry with backoff, and the CLI exit code 3 means "do not proceed". For a pilot with SLAs,
+upgrade the Space hardware or move to a host that does not sleep.
+
+### Knowledge base lost on restart
+Space disk is ephemeral. The `knowledge/` seed is re-indexed on start (`SEED_ON_STARTUP=true`), but documents
+uploaded at runtime and ADRs written by resolved escalations are lost.
+1. Re-ingest: `uv run verdict ingest path/to/kb --url https://<space>.hf.space` (needs `VERDICT_API_KEY`).
+2. Permanent fix: set `QDRANT_URL`/`QDRANT_API_KEY` to a Qdrant Cloud free cluster, and commit important ADRs
+   to `knowledge/` in Git.
+
+### Unexpected approvals
+Treat this as a safety incident. Set `MIN_CONFIDENCE=0.95` (approves almost nothing), or have callers switch
+to shadow mode. Add the case to `tests/evals/golden.json`, fix it, and prove the fix with the eval gate.
+
+## Rollback
+
+GitHub is the source of truth, and the Space only mirrors a commit.
+1. **Preferred:** `git revert <bad-sha>` on `main` and push. CI runs, and on success `deploy-hf` force-pushes
+   the reverted snapshot.
+2. **Fast path:** Actions, then "Deploy to Hugging Face Space", then "Run workflow" from an older commit or tag.
+3. **Space stuck:** Space Settings, then "Factory reboot" (rebuilds the image from the current Space repo).
+4. **Configuration rollback:** Space secrets are not versioned, so record changes in the PR or ticket that
+   motivated them.
+
+## Rotating secrets
+
+| Secret | Where | How |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` / `GOOGLE_API_KEY` | Space secrets (+ GitHub secret for live evals) | Create a new key, update both places, restart the Space, verify with a verdict, then revoke the old key |
+| `VERDICT_API_KEYS` | Space secret | Add the new key alongside the old (comma-separated), migrate callers, then remove the old key |
+| `HF_TOKEN` | GitHub secret | New fine-grained write token for the Space, update the secret, re-run deploy, revoke the old token |
+| `LANGFUSE_*` | Space secrets | Rotate in Langfuse project settings, update, restart |
+
+After any rotation, check that the key does not appear in logs (the redactor masks token-like strings, but
+verify anyway).
+
+## Re-indexing the knowledge base
+
+- Changed files in `knowledge/`: merge to `main`. The deploy restarts the Space, which re-seeds on start.
+- External KB (Obsidian vault, wiki export):
+  `uv run verdict ingest ./vault --url https://<space>.hf.space` (re-ingesting the same file replaces its chunks).
+- Check retrieval in the UI's retrieval inspector, or with
+  `GET /api/v1/knowledge/search?q=...`.
+- After changing the embedding backend or model, wipe the index (delete `data/qdrant`, or recreate the
+  collection in Qdrant Cloud) and re-ingest. Vectors from different embedders are not comparable.

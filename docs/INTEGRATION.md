@@ -1,0 +1,171 @@
+# Integrating verdict-agent into a coding-agent loop or CI
+
+Any loop that can run a shell command or make an HTTP request can use verdict-agent. The pattern is always the
+same:
+
+```
+agent hits an open question ──► verdict evaluate ──► 0 APPROVED  → continue with chosen_option
+                                                  ├► 1 REJECTED  → change approach (reasoning says why)
+                                                  ├► 2 ESCALATED → stop, label PR `needs-human`, post the comment
+                                                  └► 3 error     → treat as "do not proceed" (fail closed)
+```
+
+## Input: `WorkItemContext`
+
+```json
+{
+  "mode": "pr_decision",
+  "title": "Retry logic for the webhook client",
+  "question": "Add tenacity for retries instead of a hand-rolled loop?",
+  "context": "<diff, logs or stack trace: untrusted, PII is redacted server-side>",
+  "options": ["Add tenacity", "Keep the hand-rolled loop"],
+  "source": {"agent": "claude-code", "repo": "org/repo", "pr": "412"}
+}
+```
+
+`mode` is `pr_decision` or `incident_triage` (for incidents, put logs or stack traces in `context`).
+See `examples/` for ready-made files.
+
+## Output: `VerdictResult` (key fields)
+
+| Field | Use |
+| --- | --- |
+| `decision` | `APPROVED` / `REJECTED` / `ESCALATED` |
+| `chosen_option`, `recommended_actions` | What to do next |
+| `confidence`, `risk_level`, `escalation_reason` | Why it was (not) auto-resolved |
+| `citations[]` | Which ADR or runbook sections grounded the answer |
+| `pr_comment_markdown` | Ready to post as a PR comment |
+| `adr_markdown` | Draft ADR for the decision (commit it to keep the knowledge base growing) |
+| `injection_detected`, `redactions` | Security signals |
+| `usage.cost_usd`, `latency_ms`, `id` | Economics and correlation |
+
+## REST
+
+```bash
+curl -sS -X POST "$VERDICT_URL/api/v1/verdicts" \
+  -H "X-API-Key: $VERDICT_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: pr-412-retry-question-v1" \
+  --max-time 120 \
+  --data @question.json
+```
+
+- **Idempotency-Key:** derive it from something stable (PR number + question hash). A retry with the same key
+  and body returns the stored verdict, sets the `Idempotency-Replayed: true` header and never re-runs the
+  agent or spends tokens twice. The same key with a different body returns 422.
+- Other endpoints: `GET /api/v1/verdicts?escalated_only=true`, `GET /api/v1/verdicts/{id}`,
+  `POST /api/v1/verdicts/{id}/resolve` (human ruling, which is written back as an ADR),
+  `POST /api/v1/knowledge` (Markdown upload), `GET /api/v1/knowledge/search?q=...`.
+  Full schema: `$VERDICT_URL/docs`.
+
+## CLI (exit codes are the contract)
+
+```bash
+uv run verdict evaluate question.json                                   # in-process engine (local KB)
+uv run verdict evaluate question.json --url "$VERDICT_URL" --json       # remote; reads VERDICT_API_KEY
+uv run verdict evaluate question.json --url "$VERDICT_URL" --idempotency-key "pr-412-q1"
+```
+
+| Exit | Meaning | Loop action |
+| --- | --- | --- |
+| 0 | APPROVED | Proceed with `chosen_option` |
+| 1 | REJECTED | Do not proceed; adjust the approach |
+| 2 | ESCALATED | Stop; ask a human |
+| 3 | Error (bad input, auth, network, server) | Do not proceed (fail closed) |
+
+## Dev → reviewer loop snippets
+
+### Bash
+
+```bash
+#!/usr/bin/env bash
+set -uo pipefail
+# question.json is written by the dev agent when it hits an open question.
+uv run verdict evaluate question.json --url "$VERDICT_URL" \
+  --idempotency-key "pr-${PR_NUMBER}-$(sha256sum question.json | cut -c1-16)" --json > verdict.json
+code=$?
+case $code in
+  0) echo "approved: $(jq -r .chosen_option verdict.json)" ;;                     # continue the loop
+  1) echo "rejected: $(jq -r .reasoning verdict.json)"; exit 1 ;;                # send back to dev agent
+  2) gh pr edit "$PR_NUMBER" --add-label needs-human
+     jq -r .pr_comment_markdown verdict.json | gh pr comment "$PR_NUMBER" --body-file -
+     exit 2 ;;
+  *) echo "verdict unavailable (exit $code), failing closed"; exit 3 ;;
+esac
+```
+
+### PowerShell
+
+```powershell
+uv run verdict evaluate question.json --url $env:VERDICT_URL --json | Out-File -Encoding utf8 verdict.json
+switch ($LASTEXITCODE) {
+  0 { $v = Get-Content verdict.json -Raw | ConvertFrom-Json; Write-Host "approved: $($v.chosen_option)" }
+  1 { Write-Host "rejected"; exit 1 }
+  2 {
+      gh pr edit $env:PR_NUMBER --add-label needs-human
+      (Get-Content verdict.json -Raw | ConvertFrom-Json).pr_comment_markdown | gh pr comment $env:PR_NUMBER --body-file -
+      exit 2
+    }
+  default { Write-Host "verdict unavailable, failing closed"; exit 3 }
+}
+```
+
+### Python
+
+```python
+import hashlib, json, os, httpx
+
+
+def ask_verdict(ctx: dict) -> dict:
+    key = hashlib.sha256(json.dumps(ctx, sort_keys=True).encode()).hexdigest()[:32]
+    resp = httpx.post(
+        f"{os.environ['VERDICT_URL']}/api/v1/verdicts",
+        json=ctx,
+        headers={"X-API-Key": os.environ["VERDICT_API_KEY"], "Idempotency-Key": key},
+        timeout=120,
+    )
+    resp.raise_for_status()  # on any failure: do not proceed
+    return resp.json()
+
+
+verdict = ask_verdict({"title": "...", "question": "...", "context": diff, "options": options})
+if verdict["decision"] == "APPROVED":
+    apply(verdict["chosen_option"])
+elif verdict["decision"] == "REJECTED":
+    replan(verdict["reasoning"], verdict["recommended_actions"])
+else:  # ESCALATED
+    label_pr("needs-human")
+    comment_pr(verdict["pr_comment_markdown"])
+```
+
+## Agent-specific notes
+
+All of these work the same way: the agent shells out to the CLI or calls REST, and branches on the result.
+verdict-agent does not need to know which agent is calling (set `source.agent` for analytics).
+
+- **Claude Code:** add an instruction to `CLAUDE.md`/`AGENTS.md`: *"When you face a design choice that the
+  ADRs might cover, write question.json and run `verdict evaluate question.json`; exit 2 means stop and ask
+  the user."* For hard enforcement, use a hook (for example `PreToolUse` on `git push` / `gh pr create`, or
+  `Stop`) that runs the CLI on the pending decision and blocks on exit 1/2/3.
+- **GitHub Copilot (agent mode / coding agent):** put the same rule in `.github/copilot-instructions.md` or
+  `AGENTS.md`. In the coding-agent workflow, add a CI step that runs the Bash snippet on PRs and applies the
+  `needs-human` label.
+- **Antigravity / Cursor / other agentic IDEs:** add the rule to the workspace rules file. The agent's terminal
+  tool runs the CLI. Exit codes are the only integration surface, so this survives tool upgrades.
+- **CI-only (no agent changes):** a workflow step on `pull_request` builds `question.json` from the PR
+  description section "Open questions" plus the diff, then runs the Bash snippet.
+- **MCP:** a native MCP server is on the roadmap (see ARCHITECTURE.md). Until then the CLI is the adapter.
+
+## Rollout: shadow mode first
+
+1. **Shadow (2-4 weeks):** call verdict-agent on every open question, but only **comment** (prefix the
+   comment with "advisory"). Humans decide as usual. Log the verdict `id` next to the human's decision.
+2. **Measure agreement:** compute agreement on APPROVED/REJECTED, the escalation rate and every case where
+   verdict-agent would have approved something a human rejected (a false approval). Add each disagreement to
+   `tests/evals/golden.json`.
+3. **Enable auto-apply for low risk only:** let the loop continue automatically on exit 0 when
+   `risk_level == LOW`, and keep MEDIUM advisory. Exit 2 always stops.
+4. **Expand gradually:** raise scope per category once agreement holds (for example > 95% with zero false
+   approvals over 100+ verdicts). Revisit `MIN_CONFIDENCE` with data, not by gut feel.
+5. **Close the loop:** resolving escalations (UI or `POST /verdicts/{id}/resolve`) writes the human ruling back
+   as an ADR, so the same question auto-resolves next time.
