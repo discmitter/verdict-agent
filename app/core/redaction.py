@@ -64,7 +64,9 @@ _RULES: tuple[_Rule, ...] = (
         ),
         replace=_keep_key("[REDACTED_SECRET]"),
     ),
-    _Rule("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+    # Bounded quantifiers (RFC 5321 limits): with `+`, every word boundary in "a.a.a.a..." started an O(n)
+    # scan for an "@" that never came, i.e. O(n^2) -- ~3 s of blocked CPU per 60k-char field.
+    _Rule("email", re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b")),
     _Rule("credit_card", re.compile(r"\b\d(?:[ -]?\d){12,18}\b"), accept=_luhn_ok),
     _Rule("ipv4", re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), accept=_ipv4_ok),
     _Rule(

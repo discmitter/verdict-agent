@@ -116,3 +116,24 @@ def test_verdict_store_roundtrip() -> None:
     assert store.get(v.id) == v
     assert [x.id for x in store.list(escalated_only=True)] == [v.id]
     assert store.get("missing") is None
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["a.", "a@a.", "1.", "a%", "a-", "a:", "1 ", "eyJaaaaa.", "password ", "bearer "],
+)
+def test_redactor_and_injection_scan_are_linear_on_pathological_input(unit: str) -> None:
+    """ReDoS guard: a max-size field (60k chars) of near-miss tokens must not stall the event loop."""
+    import time
+
+    text = (unit * (60_000 // len(unit) + 1))[:60_000]
+    start = time.perf_counter()
+    PIIRedactor().redact(text)
+    detect_injection(text)
+    assert time.perf_counter() - start < 0.5  # the quadratic email pattern took ~3 s here
+
+
+def test_bounded_email_pattern_still_redacts() -> None:
+    result = PIIRedactor().redact("ping first.last+ops@mail.example.co.uk or a@b.io")
+    assert result.counts == {"email": 2}
+    assert "example" not in result.text
