@@ -142,7 +142,8 @@ flowchart LR
   receives users; no second app or environment to pay for (idle revisions scale to zero).
 - **Trade-off:** previews share production secrets and the knowledge base seed, so they are for same-repo
   PRs only (forks and Dependabot get no OIDC token). A team with external contributors would add a separate
-  staging app with its own keys. Deploys share one concurrency group because they edit one app template.
+  staging app with its own keys. Production deploys and each PR's previews use separate concurrency groups
+  (a queued preview must never cancel a pending deploy); concurrent edits of the one app template are retried.
 
 ### ADR-A4: Offline heuristic provider
 

@@ -15,7 +15,9 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: aca-deploy   # shared with deploy-azure.yml: one template change at a time
+  # One queue per PR: a newer push supersedes a pending older one. Never shared with deploy-azure.yml, so a
+  # preview can't cancel a pending production deploy; concurrent app changes are retried instead.
+  group: aca-preview-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 env:
@@ -70,15 +72,21 @@ jobs:
           az extension add --name containerapp --upgrade --only-show-errors -y
           A=(-n "$ACA_APP" -g "$ACA_RESOURCE_GROUP")
           NEW="$ACA_APP--$SUFFIX"
-          az containerapp revision show "${A[@]}" --revision "$NEW" -o none 2>/dev/null \
-            || az containerapp update "${A[@]}" --image "$IMAGE_REF" --revision-suffix "$SUFFIX" -o none
+          # A deploy or another preview may be changing the app (409 "operation in progress"): retry.
+          retry() { for n in 1 2 3 4 5 6; do "$@" && return 0; echo "busy, retry $n: $2 $3"; sleep 20; done; return 1; }
+          for n in $(seq 1 6); do   # re-check before each try: a failed call may still have created it
+            az containerapp revision show "${A[@]}" --revision "$NEW" -o none 2>/dev/null && break
+            az containerapp update "${A[@]}" --image "$IMAGE_REF" --revision-suffix "$SUFFIX" -o none && break
+            [ "$n" = 6 ] && { echo "::error::could not create $NEW"; exit 1; }
+            echo "busy, retry $n: update"; sleep 20
+          done
           REV_FQDN="$(az containerapp revision show "${A[@]}" --revision "$NEW" --query properties.fqdn -o tsv)"
           for i in $(seq 1 30); do
             curl -fsS --max-time 20 "https://$REV_FQDN/healthz" | grep -q '"status":"ok"' && break
             [ "$i" = 30 ] && { echo "::error::preview revision $NEW is not healthy"; exit 1; }
             sleep 10
           done
-          az containerapp revision label add "${A[@]}" --label "pr-$PR" --revision "$NEW" --no-prompt -o none
+          retry az containerapp revision label add "${A[@]}" --label "pr-$PR" --revision "$NEW" --no-prompt -o none
           # Older revisions of this PR are superseded.
           for r in $(az containerapp revision list "${A[@]}" \
               --query "[?properties.active && starts_with(name, '$ACA_APP--pr$PR-') && name != '$NEW'].name" -o tsv); do
