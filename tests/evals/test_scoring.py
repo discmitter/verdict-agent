@@ -168,3 +168,15 @@ def test_live_flag_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert harness.is_live_requested(True) is True
     monkeypatch.setenv("VERDICT_EVAL_LIVE", "1")
     assert harness.is_live_requested() is True
+
+
+def test_eval_embedding_selection(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("VERDICT_EVAL_EMBEDDING", raising=False)
+    assert harness.eval_embedding() == "hashing"
+    monkeypatch.setenv("VERDICT_EVAL_EMBEDDING", "FastEmbed")
+    assert harness.eval_embedding() == "fastembed"
+    assert harness.eval_embedding("hashing") == "hashing"
+    settings = harness._settings_for(False, tmp_path, harness.eval_embedding())
+    assert settings.embedding_backend == "fastembed" and settings.llm_provider == "heuristic"
+    with pytest.raises(ValueError, match="VERDICT_EVAL_EMBEDDING"):
+        harness.eval_embedding("openai")

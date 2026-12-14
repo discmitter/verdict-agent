@@ -75,3 +75,45 @@ jobs:
           path: eval-report.json
           if-no-files-found: warn
           retention-days: 30
+
+  eval-gate-fastembed:
+    # Same gate with the production embedder: retrieval score thresholds are model-specific, and a threshold
+    # tuned only against the hashing embedder silently disables the "no grounding" safe failure in prod.
+    name: Eval gate (production embedder)
+    needs: lint-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EMBEDDING_BACKEND: fastembed
+      VERDICT_EVAL_EMBEDDING: fastembed
+      VERDICT_EVAL_REPORT: eval-report-fastembed.json
+      FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.cache/fastembed
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Cache embedding model
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.cache/fastembed
+          key: fastembed-bge-small-en-v1.5-${{ hashFiles('uv.lock') }}
+          restore-keys: fastembed-bge-small-en-v1.5-
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Run eval gate (fastembed)
+        run: uv run pytest tests/evals/test_quality_gate.py -q -rA
+
+      - name: Upload eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report-fastembed
+          path: eval-report-fastembed.json
+          if-no-files-found: warn
+          retention-days: 30

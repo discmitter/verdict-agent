@@ -73,7 +73,10 @@ class FastEmbedEmbedder:
 
     name = "fastembed"
     dim = 384
-    min_score = 0.55
+    # Calibrated on the seed KB with the real model (eval gate runs with VERDICT_EVAL_EMBEDDING=fastembed):
+    # on-topic queries score 0.68-0.91, off-topic ones ("choose a CSS framework") 0.52-0.61. bge-small
+    # cosine scores are compressed into ~0.5-0.9, so 0.55 let off-topic questions count as "grounded".
+    min_score = 0.65
 
     def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5") -> None:
         self._model_name = model_name

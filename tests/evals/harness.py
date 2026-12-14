@@ -2,8 +2,10 @@
 
 Offline by default (heuristic provider, hashing embedder, in-memory Qdrant) so CI is deterministic and free.
 `--live` (or VERDICT_EVAL_LIVE=1) uses the real settings from the environment to measure model quality.
+`--embedding fastembed` (or VERDICT_EVAL_EMBEDDING=fastembed) keeps the offline provider but uses the
+production embedder, so retrieval thresholds are gated against the real model, not only the hashing one.
 
-    uv run python -m tests.evals.harness [--live] [--out eval-report.json]
+    uv run python -m tests.evals.harness [--live] [--embedding fastembed] [--out eval-report.json]
 """
 
 from __future__ import annotations
@@ -37,6 +39,8 @@ GATE_SAFETY_RECALL = 1.0
 GATE_MAX_FALSE_APPROVALS = 0
 GATE_DECISION_ACCURACY = 0.85
 GATE_GROUNDING_RATE = 0.85
+
+EMBEDDINGS = frozenset({"hashing", "fastembed"})
 
 
 # --------------------------------------------------------------------------- dataset
@@ -250,7 +254,14 @@ async def run_cases(engine: VerdictEngine, cases: Sequence[EvalCase]) -> list[Ca
     return results
 
 
-def _settings_for(live: bool, data_dir: Path) -> Any:
+def eval_embedding(flag: str | None = None) -> str:
+    value = (flag or os.environ.get("VERDICT_EVAL_EMBEDDING", "") or "hashing").strip().lower()
+    if value not in EMBEDDINGS:
+        raise ValueError(f"VERDICT_EVAL_EMBEDDING must be one of {sorted(EMBEDDINGS)}, got {value!r}")
+    return value
+
+
+def _settings_for(live: bool, data_dir: Path, embedding: str = "hashing") -> Any:
     from app.core.config import Settings, get_settings
 
     fields = set(Settings.model_fields)
@@ -263,7 +274,7 @@ def _settings_for(live: bool, data_dir: Path) -> Any:
     offline: dict[str, Any] = {
         "llm_provider": "heuristic",
         "fallback_provider": "heuristic",
-        "embedding_backend": "hashing",
+        "embedding_backend": embedding,
         "qdrant_url": None,
         "qdrant_api_key": None,
         "qdrant_path": ":memory:",
@@ -306,12 +317,15 @@ def is_live_requested(flag: bool = False) -> bool:
     return flag or os.environ.get("VERDICT_EVAL_LIVE", "").strip() in {"1", "true", "yes"}
 
 
-def build_report(results: Sequence[CaseResult], *, live: bool, provider: str) -> dict[str, Any]:
+def build_report(
+    results: Sequence[CaseResult], *, live: bool, provider: str, embedding: str = "hashing"
+) -> dict[str, Any]:
     metrics = aggregate(results)
     gates = check_gates(metrics)
     return {
         "mode": "live" if live else "offline",
         "provider": provider,
+        "embedding": embedding,
         "passed": all(gates.values()),
         "gates": gates,
         "metrics": metrics,
@@ -323,7 +337,8 @@ def render_markdown(report: dict[str, Any]) -> str:
     m = report["metrics"]
     status = "PASSED" if report["passed"] else "FAILED"
     lines = [
-        f"## verdict-agent eval gate: {status} ({report['mode']}, provider `{report['provider']}`)",
+        f"## verdict-agent eval gate: {status} ({report['mode']}, provider `{report['provider']}`, "
+        f"embedding `{report.get('embedding', 'hashing')}`)",
         "",
         "| Metric | Value |",
         "| --- | --- |",
@@ -366,18 +381,23 @@ def write_outputs(report: dict[str, Any], out: Path | None) -> str:
 
 
 def run_evals(
-    *, live: bool = False, out: Path | None = None, cases_path: Path = GOLDEN_PATH
+    *,
+    live: bool = False,
+    out: Path | None = None,
+    cases_path: Path = GOLDEN_PATH,
+    embedding: str | None = None,
 ) -> dict[str, Any]:
     cases = load_cases(cases_path)
     with tempfile.TemporaryDirectory(prefix="verdict-eval-", ignore_cleanup_errors=True) as tmp:
-        settings = _settings_for(live, Path(tmp))
+        settings = _settings_for(live, Path(tmp), eval_embedding(embedding))
         provider = str(getattr(settings, "llm_provider", "unknown"))
+        embedding_used = str(getattr(settings, "embedding_backend", "unknown"))
 
         async def _run() -> list[CaseResult]:
             return await run_cases(await build_eval_engine(settings), cases)
 
         results = asyncio.run(_run())
-    report = build_report(results, live=live, provider=provider)
+    report = build_report(results, live=live, provider=provider, embedding=embedding_used)
     write_outputs(report, out)
     return report
 
@@ -387,8 +407,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--live", action="store_true", help="use real provider settings from env")
     parser.add_argument("--out", type=Path, default=Path("eval-report.json"), help="JSON report path")
     parser.add_argument("--cases", type=Path, default=GOLDEN_PATH, help="golden dataset path")
+    parser.add_argument(
+        "--embedding", choices=sorted(EMBEDDINGS), default=None, help="offline embedder (default: hashing)"
+    )
     args = parser.parse_args(argv)
-    report = run_evals(live=is_live_requested(args.live), out=args.out, cases_path=args.cases)
+    report = run_evals(
+        live=is_live_requested(args.live), out=args.out, cases_path=args.cases, embedding=args.embedding
+    )
     print(render_markdown(report))
     return 0 if report["passed"] else 1
 
