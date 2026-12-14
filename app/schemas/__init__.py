@@ -75,6 +75,7 @@ class Usage(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
+    fallback_reason: str | None = None  # set when the configured model failed and the offline model answered
 
 
 class VerdictResult(BaseModel):

@@ -160,7 +160,9 @@ class VerdictNodes:
             "tool_calls": records,
             "citations": merge_citations(state.get("citations", []), tool_citations),
             "usage": [usage],
-            "_detail": f"{len(results)} tool call(s): {', '.join(r.name for r in results) or 'none'}",
+            "_detail": f"{len(results)} tool call(s): {', '.join(r.name for r in results) or 'none'}"
+            + (f"; fallback to offline model ({usage.fallback_reason})" if usage.fallback_reason else ""),
+            **({"_status": "fallback"} if usage.fallback_reason else {}),
         }
 
     async def decide(self, state: GraphState) -> dict[str, Any]:
@@ -171,7 +173,9 @@ class VerdictNodes:
             "draft": draft,
             "usage": [usage],
             "_detail": f"{draft.decision.value} risk={draft.risk_level.value} conf={draft.confidence:.2f} "
-            f"via {usage.provider}/{usage.model}",
+            f"via {usage.provider}/{usage.model}"
+            + (f"; fallback to offline model ({usage.fallback_reason})" if usage.fallback_reason else ""),
+            **({"_status": "fallback"} if usage.fallback_reason else {}),
         }
 
     async def confidence_gate(self, state: GraphState) -> dict[str, Any]:

@@ -98,7 +98,12 @@ def add_usage(a: Usage, b: Usage) -> Usage:
         input_tokens=a.input_tokens + b.input_tokens,
         output_tokens=a.output_tokens + b.output_tokens,
         cost_usd=round(a.cost_usd + b.cost_usd, 6),
+        fallback_reason=b.fallback_reason or a.fallback_reason,
     )
+
+
+def _failure(exc: BaseException) -> str:
+    return "deadline exceeded" if isinstance(exc, TimeoutError) else type(exc).__name__
 
 
 def _usage_from_message(message: Any, provider: str, default_model: str) -> Usage:
@@ -127,12 +132,14 @@ class LangChainDecisionModel:
         fallbacks: list[Any] | None = None,
         offline_fallback: DecisionModel | None = None,
         callbacks: list[Any] | None = None,
+        deadline_s: float = 30.0,
     ) -> None:
         self.provider = provider
         self.model = model
         self._primary = primary
         self._fallbacks = fallbacks or []
         self._offline = offline_fallback
+        self._deadline_s = deadline_s
         self._config: dict[str, Any] = {"callbacks": callbacks or [], "run_name": "verdict"}
 
     def _with_fallbacks(self, build: Any) -> Any:
@@ -152,7 +159,9 @@ class LangChainDecisionModel:
         results: list[ToolResult] = []
         usage = Usage(provider=self.provider, model=self.model)
         rounds = 0
-        try:
+
+        async def loop() -> None:
+            nonlocal usage, rounds
             for _ in range(max(0, max_iterations)):
                 rounds += 1
                 ai = await runnable.ainvoke(messages, config=self._config)
@@ -165,13 +174,18 @@ class LangChainDecisionModel:
                     result = await asyncio.to_thread(toolkit.run, call["name"], dict(call.get("args") or {}))
                     results.append(result)
                     messages.append(ToolMessage(result.text[:4000], tool_call_id=call["id"]))
+
+        try:
+            await asyncio.wait_for(loop(), timeout=self._deadline_s)
         except Exception as exc:
             if self._offline is None:
                 raise
-            log.warning("llm_investigate_fallback", error=type(exc).__name__)
+            reason = f"{self.provider}/{self.model}: {_failure(exc)}"
+            log.warning("llm_investigate_fallback", error=_failure(exc))
             extra, offline_usage = await self._offline.investigate(
                 req, toolkit, max(0, max_iterations - rounds + 1)
             )
+            offline_usage = offline_usage.model_copy(update={"fallback_reason": reason})
             return results + extra, add_usage(usage, offline_usage)
         return results, usage
 
@@ -181,12 +195,14 @@ class LangChainDecisionModel:
         runnable = self._with_fallbacks(lambda m: m.with_structured_output(VerdictDraft, include_raw=True))
         messages = [SystemMessage(req.system_prompt), HumanMessage(req.decide_prompt)]
         try:
-            out = await runnable.ainvoke(messages, config=self._config)
+            out = await asyncio.wait_for(runnable.ainvoke(messages, config=self._config), self._deadline_s)
         except Exception as exc:
             if self._offline is None:
                 raise
-            log.warning("llm_decide_fallback", error=type(exc).__name__)
-            return await self._offline.decide(req)
+            log.warning("llm_decide_fallback", error=_failure(exc))
+            draft, offline_usage = await self._offline.decide(req)
+            reason = f"{self.provider}/{self.model}: {_failure(exc)}"
+            return draft, offline_usage.model_copy(update={"fallback_reason": reason})
         usage = _usage_from_message(out.get("raw"), self.provider, self.model)
         parsed = out.get("parsed")
         if not isinstance(parsed, VerdictDraft):
@@ -244,5 +260,6 @@ def build_decision_model(settings: Settings) -> tuple[DecisionModel, list[str]]:
         fallbacks=[f for f in fallbacks if f is not None],
         offline_fallback=heuristic if settings.fallback_provider == "heuristic" else None,
         callbacks=langfuse_callbacks(settings),
+        deadline_s=settings.llm_deadline_s,
     )
     return model, []

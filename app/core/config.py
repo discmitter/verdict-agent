@@ -22,8 +22,9 @@ class Settings(BaseSettings):
     anthropic_model: str = "claude-sonnet-5-5"
     anthropic_fallback_model: str = "claude-haiku-5-5"
     google_api_key: SecretStr | None = None
-    google_model: str = "gemini-2.5-flash"
-    llm_timeout_s: float = 60
+    google_model: str = "gemini-flash-lite-latest"  # alias: survives model retirements
+    llm_timeout_s: float = 20
+    llm_deadline_s: float = 30  # wall-clock cap per LLM stage, across retries and fallbacks
     llm_max_retries: int = 2
     max_tool_iterations: int = 3
     min_confidence: float = 0.75
