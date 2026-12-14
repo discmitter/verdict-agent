@@ -60,6 +60,11 @@ async def test_breaking_api_change_is_escalated_with_recommendation(engine: Grap
     assert v.decision == Decision.ESCALATED
     assert v.risk_level == RiskLevel.HIGH
     assert v.escalation_reason
+    summary = v.escalation_reason.split("; ")[0].removeprefix("model requested escalation: ")
+    assert len(summary) <= 200
+    words = " ".join(v.reasoning.split())
+    cut = summary.removesuffix("…")
+    assert words.startswith(cut) and words[len(cut) : len(cut) + 1] in ("", " ", ".")  # never mid-word
     assert "ADR-003-api-versioning.md" in {c.source for c in v.citations}
     assert v.chosen_option == BREAKING.options[1]  # recommends the non-breaking path
     assert "(recommended)" in v.pr_comment_markdown and BREAKING.options[0] in v.pr_comment_markdown
