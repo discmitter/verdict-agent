@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+from qdrant_client import QdrantClient
+
+from app.rag import HashingEmbedder, KnowledgeStore, chunk_markdown
+from app.rag.store import normalize_source
+
+DOC = """---
+tags: [adr]
+---
+# ADR-9: Caching
+
+Intro paragraph.
+
+## Rules
+
+- Always bound caches with `maxsize`.
+
+```python
+# not a heading
+```
+
+### Exceptions
+
+None.
+"""
+
+
+def _store() -> KnowledgeStore:
+    return KnowledgeStore(QdrantClient(location=":memory:"), HashingEmbedder())
+
+
+def test_chunker_splits_by_heading_with_paths() -> None:
+    chunks = chunk_markdown("ADR-9.md", DOC)
+    assert [c.heading for c in chunks] == [
+        "ADR-9: Caching",
+        "ADR-9: Caching > Rules",
+        "ADR-9: Caching > Rules > Exceptions",
+    ]
+    assert "# not a heading" in chunks[1].text  # headings inside code fences are body text
+    assert all(c.source == "ADR-9.md" for c in chunks)
+
+
+def test_chunker_splits_long_sections() -> None:
+    body = "\n\n".join(f"Paragraph {i} " + "word " * 60 for i in range(10))
+    chunks = chunk_markdown("long.md", f"## Big\n\n{body}", max_chars=800)
+    assert len(chunks) > 3
+    assert all(len(c.text) <= 800 for c in chunks)
+
+
+def test_hashing_embedder_is_deterministic_and_normalised() -> None:
+    emb = HashingEmbedder()
+    a, b = emb.embed_query("retry flaky calls"), emb.embed_query("retry flaky calls")
+    assert a == b and len(a) == 384
+    assert abs(sum(v * v for v in a) - 1.0) < 1e-6
+
+
+def test_ingest_search_and_citations() -> None:
+    store = _store()
+    report = store.ingest({"ADR-9.md": DOC, "notes/other.md": "# Pizza\n\nMargherita with basil."})
+    assert [d.source for d in report.documents] == ["ADR-9.md", "notes/other.md"]
+    hits = store.search("bound caches maxsize", k=3)
+    assert hits and hits[0].source == "ADR-9.md"
+    assert hits[0].heading.endswith("Rules")
+    assert store.search("quantum chromodynamics lattice", k=3) == []
+
+
+def test_reingest_is_idempotent_and_replaces_old_chunks() -> None:
+    store = _store()
+    store.ingest({"ADR-9.md": DOC})
+    first = store.count()
+    store.ingest({"ADR-9.md": DOC})
+    assert store.count() == first
+    store.ingest({"ADR-9.md": "# ADR-9\n\nShort now."})
+    assert store.count() == 1
+    assert store.list_documents() == ["ADR-9.md"]
+
+
+def test_ingest_redacts_pii_and_rejects_bad_paths() -> None:
+    store = _store()
+    report = store.ingest(
+        {"team.md": "# Team\n\nOwner: alice@example.com", "../etc/passwd.md": "# x\n\ny", "a.txt": "z"}
+    )
+    assert report.documents[0].redactions == {"email": 1}
+    assert sorted(report.skipped) == ["../etc/passwd.md", "a.txt"]
+    text = store.get_document("team.md") or ""
+    assert "alice@example.com" not in text and "[REDACTED_EMAIL]" in text
+
+
+def test_normalize_source() -> None:
+    assert normalize_source("\\kb\\ADR-1.md") == "kb/ADR-1.md"
+    assert normalize_source("./x/../y.md") is None
+    assert normalize_source("readme.txt") is None

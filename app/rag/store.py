@@ -1,0 +1,176 @@
+"""Qdrant-backed knowledge store: ingest Markdown (redacted, chunked, embedded) and retrieve citations."""
+
+from __future__ import annotations
+
+import threading
+import uuid
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from qdrant_client import QdrantClient
+from qdrant_client.http import models as qm
+
+from app.core.config import Settings
+from app.core.redaction import PIIRedactor
+from app.rag.chunker import chunk_markdown
+from app.rag.embeddings import Embedder
+from app.schemas import Citation, IngestedDocument, IngestReport
+
+_ID_NAMESPACE = uuid.UUID("6f1c8a52-2b7e-4c1e-9a55-3d1f0c7b9e10")
+_MD_SUFFIXES = (".md", ".markdown")
+SNIPPET_CHARS = 600
+
+
+def make_qdrant_client(settings: Settings) -> QdrantClient:
+    if settings.qdrant_url:
+        api_key = settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None
+        return QdrantClient(url=settings.qdrant_url, api_key=api_key, timeout=10)
+    if settings.qdrant_path == ":memory:":
+        return QdrantClient(location=":memory:")
+    Path(settings.qdrant_path).mkdir(parents=True, exist_ok=True)
+    return QdrantClient(path=settings.qdrant_path)
+
+
+def normalize_source(path: str) -> str | None:
+    """Return a safe relative posix path for a Markdown file, or None if the path is unacceptable."""
+    cleaned = path.replace("\\", "/").strip().lstrip("/")
+    parts = [p for p in PurePosixPath(cleaned).parts if p not in ("", ".")]
+    if not parts or ".." in parts or not parts[-1].lower().endswith(_MD_SUFFIXES):
+        return None
+    return "/".join(parts)
+
+
+class KnowledgeStore:
+    def __init__(self, client: QdrantClient, embedder: Embedder, redactor: PIIRedactor | None = None) -> None:
+        self._client = client
+        self._embedder = embedder
+        self._redactor = redactor or PIIRedactor()
+        self._lock = threading.RLock()
+        self.collection = f"knowledge_{embedder.name}_{embedder.dim}"
+        self._ensure_collection()
+
+    @property
+    def min_score(self) -> float:
+        return self._embedder.min_score
+
+    def _ensure_collection(self) -> None:
+        with self._lock:
+            if not self._client.collection_exists(self.collection):
+                self._client.create_collection(
+                    self.collection,
+                    vectors_config=qm.VectorParams(size=self._embedder.dim, distance=qm.Distance.COSINE),
+                )
+
+    @staticmethod
+    def _source_filter(source: str) -> qm.Filter:
+        return qm.Filter(must=[qm.FieldCondition(key="source", match=qm.MatchValue(value=source))])
+
+    # ---- ingestion -------------------------------------------------------------------------------
+    def ingest(self, files: dict[str, str]) -> IngestReport:
+        report = IngestReport()
+        for raw_path, content in files.items():
+            source = normalize_source(raw_path)
+            if source is None:
+                report.skipped.append(raw_path)
+                continue
+            doc = self._ingest_one(source, content)
+            if doc is None:
+                report.skipped.append(raw_path)
+            else:
+                report.documents.append(doc)
+        return report
+
+    def _ingest_one(self, source: str, content: str) -> IngestedDocument | None:
+        redacted = self._redactor.redact(content)
+        chunks = chunk_markdown(source, redacted.text)
+        if not chunks:
+            return None
+        vectors = self._embedder.embed_documents([c.embedding_text for c in chunks])
+        points = [
+            qm.PointStruct(
+                id=str(uuid.uuid5(_ID_NAMESPACE, f"{source}#{c.index}")),
+                vector=vec,
+                payload={"source": source, "heading": c.heading, "text": c.text, "index": c.index},
+            )
+            for c, vec in zip(chunks, vectors, strict=True)
+        ]
+        with self._lock:
+            self._client.delete(
+                self.collection, points_selector=qm.FilterSelector(filter=self._source_filter(source))
+            )
+            self._client.upsert(self.collection, points=points)
+        return IngestedDocument(source=source, chunks=len(chunks), redactions=redacted.counts)
+
+    def ingest_directory(self, directory: str | Path) -> IngestReport:
+        root = Path(directory)
+        if not root.is_dir():
+            return IngestReport()
+        files = {
+            p.relative_to(root).as_posix(): p.read_text(encoding="utf-8")
+            for p in sorted(root.rglob("*"))
+            if p.is_file() and p.suffix.lower() in _MD_SUFFIXES
+        }
+        return self.ingest(files)
+
+    # ---- retrieval -------------------------------------------------------------------------------
+    def search(
+        self, query: str, k: int = 5, *, min_score: float | None = None, source: str | None = None
+    ) -> list[Citation]:
+        if not query.strip():
+            return []
+        vector = self._embedder.embed_query(self._redactor.redact(query).text)
+        threshold = self.min_score if min_score is None else min_score
+        with self._lock:
+            response = self._client.query_points(
+                self.collection,
+                query=vector,
+                limit=k,
+                score_threshold=threshold,
+                query_filter=self._source_filter(source) if source else None,
+                with_payload=True,
+            )
+        return [self._citation(p.payload or {}, p.score) for p in response.points]
+
+    @staticmethod
+    def _citation(payload: dict[str, Any], score: float) -> Citation:
+        return Citation(
+            source=str(payload.get("source", "")),
+            heading=str(payload.get("heading", "")),
+            snippet=str(payload.get("text", ""))[:SNIPPET_CHARS],
+            score=round(float(score), 4),
+        )
+
+    def _scroll(self, source: str | None = None) -> list[dict[str, Any]]:
+        payloads: list[dict[str, Any]] = []
+        offset: Any = None
+        with self._lock:
+            while True:
+                points, offset = self._client.scroll(
+                    self.collection,
+                    scroll_filter=self._source_filter(source) if source else None,
+                    limit=256,
+                    offset=offset,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+                payloads.extend(p.payload or {} for p in points)
+                if offset is None:
+                    return payloads
+
+    def list_documents(self) -> list[str]:
+        return sorted({str(p.get("source")) for p in self._scroll()})
+
+    def get_sections(self, source: str) -> list[tuple[str, str]]:
+        """(heading_path, text) pairs of a document in original order."""
+        payloads = sorted(self._scroll(source), key=lambda p: int(p.get("index", 0)))
+        return [(str(p.get("heading", "")), str(p.get("text", ""))) for p in payloads]
+
+    def get_document(self, source: str) -> str | None:
+        sections = self.get_sections(source)
+        if not sections:
+            return None
+        return "\n\n".join(f"## {h.split(' > ')[-1]}\n{t}" if h else t for h, t in sections)
+
+    def count(self) -> int:
+        with self._lock:
+            return self._client.count(self.collection).count
