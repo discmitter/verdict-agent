@@ -69,7 +69,8 @@ if az containerapp show -n "$APP" -g "$RG" -o none 2>/dev/null; then
 else
   az containerapp create -n "$APP" -g "$RG" --environment "$ENV_NAME" --image "$IMAGE" \
     --target-port 7860 --ingress external --min-replicas 0 --max-replicas 1 --cpu 0.5 --memory 1.0Gi \
-    --secrets "${SECRETS[@]}" --env-vars "${ENVS[@]}" -o none \n    || echo "    create reported an error (often a transient 500 right after creation) - verifying..."
+    --secrets "${SECRETS[@]}" --env-vars "${ENVS[@]}" -o none \
+    || echo "    create reported an error (often a transient 500 right after creation) - verifying..."
 fi
 FQDN=""
 for _ in $(seq 1 12); do
