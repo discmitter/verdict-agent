@@ -53,8 +53,11 @@ def traced(name: str, fn: NodeFn, redactor: PIIRedactor) -> NodeFn:
         try:
             update = await fn(state)
         except Exception as exc:
-            message = redactor.redact(f"{name} failed: {type(exc).__name__}: {exc}").text[:300]
-            log.warning("graph_node_error", node=name, error=type(exc).__name__)
+            # The verdict (API/UI/PR comment) only gets node + exception type: str(exc) can carry hostnames,
+            # file paths, provider request ids or echoed model output. Full detail stays in the server log.
+            message = f"{name} failed: {type(exc).__name__}"
+            detail = redactor.redact(str(exc)).text[:500]
+            log.warning("graph_node_error", node=name, error=type(exc).__name__, detail=detail)
             step = TraceStep(node=name, status="error", duration_ms=_ms(start), detail=message)
             return {"error": message, "trace": [step]}
         status = update.pop("_status", "ok")

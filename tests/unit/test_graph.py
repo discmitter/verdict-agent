@@ -137,7 +137,7 @@ async def test_pii_is_redacted_before_storage(engine: GraphVerdictEngine) -> Non
 
 class _ExplodingModel(HeuristicDecisionModel):
     async def decide(self, req: DecisionRequest) -> tuple[VerdictDraft, Usage]:
-        raise RuntimeError("model blew up")
+        raise RuntimeError("model blew up at https://internal-llm.corp:8443/v1 (key sk-ant-xxxx)")
 
 
 async def test_node_exception_becomes_escalated_verdict(offline_settings: Settings) -> None:
@@ -145,8 +145,10 @@ async def test_node_exception_becomes_escalated_verdict(offline_settings: Settin
     v = await engine.evaluate(TENACITY)
     assert v.decision == Decision.ESCALATED
     assert v.risk_level == RiskLevel.HIGH
-    assert "decide failed" in (v.escalation_reason or "")
+    assert "decide failed: RuntimeError" in (v.escalation_reason or "")
     assert any(s.node == "decide" and s.status == "error" for s in v.trace)
+    exposed = v.model_dump_json()  # what API clients, the UI and PR comments receive
+    assert "internal-llm" not in exposed and "blew up" not in exposed
 
 
 class _OverconfidentHighRisk(HeuristicDecisionModel):
