@@ -12,7 +12,15 @@ import pytest
 
 from app.schemas import WorkItemContext
 from app.ui.blocks import PRESETS, build_ui, load_preset, require_write_key
-from app.ui.render import friendly_model, gate_summary, render_badge, render_verdict
+from app.ui.render import (
+    friendly_model,
+    gate_summary,
+    kb_rows,
+    kb_summary,
+    render_badge,
+    render_kb_stats,
+    render_verdict,
+)
 from app.ui.samples import DEMO_URL, EXAMPLES_DIR, SAMPLES, cli_snippet, curl_snippet, example_body
 from tests.unit.fakes import FakeEngine
 
@@ -100,7 +108,7 @@ def test_ui_knowledge_writes_require_admin_key(tmp_path: Path) -> None:
     with pytest.raises(gr.Error, match="admin-only"):
         resolve("some-id", "Proceed as proposed", "", "", None)
     assert "POLICY.md" not in engine.list_documents()
-    report, _ = upload([str(doc)], "admin-key", None)
+    report = upload([str(doc)], "admin-key", None)  # tables refresh in a chained .success() step
     assert "POLICY.md" in report
 
 
@@ -108,3 +116,12 @@ def test_ui_writes_fail_closed_without_configured_keys() -> None:
     with pytest.raises(gr.Error):
         require_write_key("anything", [])
     require_write_key(" admin-key ", ["admin-key"])  # surrounding whitespace from copy-paste is fine
+
+
+def test_kb_stat_strip_and_table_from_document_stats() -> None:
+    engine = FakeEngine()
+    engine.documents["RUNBOOK-x.md"] = "# x"
+    stats = engine.document_stats()
+    assert kb_summary(stats) == "KB: 2 docs · 2 sections"
+    assert "<strong>2</strong> documents" in render_kb_stats(stats)
+    assert kb_rows(stats)[0] == ["Doc", "ADR-001-tech-stack.md", 1, "ADR-001-tech-stack.md"]

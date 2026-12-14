@@ -6,6 +6,7 @@ from typing import Protocol
 
 from app.schemas import (
     Citation,
+    DocumentStats,
     EscalationResolution,
     IngestReport,
     VerdictResult,
@@ -27,6 +28,10 @@ class VerdictEngine(Protocol):
         ...
 
     def list_documents(self) -> list[str]: ...
+
+    def document_stats(self) -> list[DocumentStats]:
+        """Per-document title, kind and section/chunk/word counts, sorted by source."""
+        ...
 
     def get_verdict(self, verdict_id: str) -> VerdictResult | None: ...
 

@@ -26,11 +26,15 @@ from app.ui.render import (
     error_stamp,
     friendly_model,
     inbox_rows,
+    kb_rows,
+    kb_summary,
     pending_stamp,
     placeholder_stamp,
     render_escalation,
     render_hero,
+    render_kb_stats,
     render_verdict,
+    search_rows,
 )
 from app.ui.samples import (
     EXTRA_SAMPLE,
@@ -127,14 +131,25 @@ def build_ui(
     model_label = friendly_model(provider, model)
 
     with gr.Blocks(title="verdict-agent · engineering verdicts for AI coding agents") as demo:
-        gr.HTML(render_hero(model_label))
+        hero = gr.HTML(render_hero(model_label))
         with gr.Tabs():
             with gr.Tab("Try it", id="try"):
                 _decide_tab(engine_factory, limiter, provider, model_label)
-            with gr.Tab("Knowledge", id="kb"):
-                _knowledge_tab(engine_factory, limiter, keys_factory)
+            with gr.Tab("Knowledge", id="kb") as kb_tab:
+                kb_view = _knowledge_tab(engine_factory, limiter, keys_factory)
             with gr.Tab("Escalations", id="inbox"):
                 _inbox_tab(engine_factory, limiter, keys_factory)
+
+        def load_kb() -> tuple[Any, ...]:
+            stats = engine_factory().document_stats()
+            return render_kb_stats(stats), kb_rows(stats)
+
+        def load_page() -> tuple[Any, ...]:
+            stats = engine_factory().document_stats()  # one scroll feeds the hero chip and the KB tab
+            return render_hero(model_label, kb_summary(stats)), render_kb_stats(stats), kb_rows(stats)
+
+        demo.load(load_page, outputs=[hero, *kb_view], **PRIVATE)
+        kb_tab.select(load_kb, outputs=kb_view, **PRIVATE)
     return demo
 
 
@@ -242,32 +257,52 @@ def _decide_tab(
     )
 
 
+KB_EXAMPLE_QUERIES = ["QueuePool limit overflow", "can I add a new dependency?", "rename a field in /api/v1"]
+
+
 def _knowledge_tab(
     engine_factory: EngineFactory, limiter: SlidingWindowLimiter, keys_factory: KeysFactory
-) -> None:
+) -> list[gr.components.Component]:
+    """Returns the components a KB reload refreshes: [stat strip, documents table]."""
     with gr.Row():
-        with gr.Column(scale=4):
-            docs = gr.Dataframe(headers=["document"], label="Indexed documents", interactive=False)
-            refresh = gr.Button("Refresh", size="sm")
-            uploads = gr.File(
-                label=f"Upload Markdown (≤{MAX_UPLOAD_FILES} files, ≤1 MB each)",
-                file_count="multiple",
-                file_types=[".md"],
+        with gr.Column(scale=5):
+            stats_html = gr.HTML('<div class="va-stats">Loading the knowledge base…</div>')
+            docs = gr.Dataframe(
+                headers=["type", "title", "sections", "file"],
+                label="Indexed documents",
+                interactive=False,
+                wrap=True,
+                column_widths=["17%", "45%", "12%", "26%"],
+                elem_classes="va-table",
             )
-            upload_key = gr.Textbox(label=WRITE_KEY_LABEL, type="password", max_length=200)
-            upload_btn = gr.Button("Index uploaded files", variant="primary")
-            upload_report = gr.Markdown()
+            with gr.Accordion("Add documents · admin", open=False):
+                uploads = gr.File(
+                    label=f"Upload Markdown (≤{MAX_UPLOAD_FILES} files, ≤1 MB each)",
+                    file_count="multiple",
+                    file_types=[".md"],
+                )
+                upload_key = gr.Textbox(label=WRITE_KEY_LABEL, type="password", max_length=200)
+                upload_btn = gr.Button("Index uploaded files", variant="secondary")
+                upload_report = gr.Markdown()
         with gr.Column(scale=6):
-            gr.Markdown("### Retrieval inspector\nWhat the agent would see for a query.")
-            query = gr.Textbox(label="Query", placeholder="e.g. QueuePool limit overflow")
-            k = gr.Slider(1, 10, value=5, step=1, label="k")
-            search_btn = gr.Button("Search")
-            results = gr.Dataframe(headers=["source", "heading", "score", "snippet"], wrap=True)
+            gr.Markdown("**Retrieval inspector** — what the agent would see for a query")
+            query = gr.Textbox(label="Query", placeholder="e.g. QueuePool limit overflow", max_length=1_000)
+            with gr.Row():
+                chips = [
+                    gr.Button(q, size="sm", variant="secondary", min_width=60) for q in KB_EXAMPLE_QUERIES
+                ]
+            search_btn = gr.Button("Search", variant="primary")
+            with gr.Accordion("Advanced", open=False):
+                k = gr.Slider(1, 10, value=5, step=1, label="k (sections returned)")
+            results = gr.Dataframe(
+                headers=["score", "document", "section", "snippet"],
+                interactive=False,
+                wrap=True,
+                column_widths=["10%", "27%", "21%", "42%"],
+                elem_classes="va-table",
+            )
 
-    def list_docs() -> list[list[str]]:
-        return [[d] for d in engine_factory().list_documents()]
-
-    def upload(paths: list[str] | None, key: str | None, request: gr.Request) -> tuple[str, list[list[str]]]:
+    def upload(paths: list[str] | None, key: str | None, request: gr.Request) -> str:
         if not paths:
             raise gr.Error("Choose one or more .md files first.")
         if len(paths) > MAX_UPLOAD_FILES:
@@ -296,22 +331,28 @@ def _knowledge_tab(
             rejected += report.skipped
         if rejected:
             report_md += "\n\n**Rejected / skipped:** " + ", ".join(f"`{r}`" for r in rejected)
-        return report_md or "Nothing indexed.", list_docs()
+        return report_md or "Nothing indexed."
+
+    def reload() -> tuple[Any, ...]:
+        stats = engine_factory().document_stats()
+        return render_kb_stats(stats), kb_rows(stats)
 
     def search(q: str, k_v: float) -> list[list[Any]]:
         if not q or not q.strip():
             return []
-        return [
-            [c.source, c.heading, round(c.score, 3), c.snippet[:300]]
-            for c in engine_factory().search(q.strip()[:1_000], int(k_v))
-        ]
+        return search_rows(engine_factory().search(q.strip()[:1_000], int(k_v)))
 
-    refresh.click(list_docs, outputs=docs, api_visibility="private")
-    upload_btn.click(
-        upload, inputs=[uploads, upload_key], outputs=[upload_report, docs], api_visibility="private"
+    # the write handler only outputs its report: a gr.Error must never blank the documents table
+    upload_btn.click(upload, inputs=[uploads, upload_key], outputs=upload_report, **PRIVATE).success(
+        reload, outputs=[stats_html, docs], **PRIVATE
     )
-    search_btn.click(search, inputs=[query, k], outputs=results, api_visibility="private")
-    query.submit(search, inputs=[query, k], outputs=results, api_visibility="private")
+    search_btn.click(search, inputs=[query, k], outputs=results, **PRIVATE)
+    query.submit(search, inputs=[query, k], outputs=results, **PRIVATE)
+    for chip, text in zip(chips, KB_EXAMPLE_QUERIES, strict=True):
+        chip.click(lambda t=text: t, outputs=query, queue=False, **PRIVATE).then(
+            search, inputs=[query, k], outputs=results, **PRIVATE
+        )
+    return [stats_html, docs]
 
 
 def _inbox_tab(

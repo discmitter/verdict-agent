@@ -25,6 +25,7 @@ from app.rag.store import KnowledgeStore, make_qdrant_client
 from app.schemas import (
     Citation,
     Decision,
+    DocumentStats,
     EscalationResolution,
     IngestReport,
     RiskLevel,
@@ -163,6 +164,9 @@ class GraphVerdictEngine:
 
     def list_documents(self) -> list[str]:
         return self.store.list_documents()
+
+    def document_stats(self) -> list[DocumentStats]:
+        return self.store.document_stats()
 
     # ---- verdict history & learning loop ---------------------------------------------------------
     def get_verdict(self, verdict_id: str) -> VerdictResult | None:

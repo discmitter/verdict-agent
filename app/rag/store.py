@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import uuid
+from collections import defaultdict
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -14,11 +16,12 @@ from app.core.config import Settings
 from app.core.redaction import PIIRedactor
 from app.rag.chunker import chunk_markdown
 from app.rag.embeddings import Embedder
-from app.schemas import Citation, IngestedDocument, IngestReport
+from app.schemas import Citation, DocumentStats, IngestedDocument, IngestReport
 
 _ID_NAMESPACE = uuid.UUID("6f1c8a52-2b7e-4c1e-9a55-3d1f0c7b9e10")
 _MD_SUFFIXES = (".md", ".markdown")
 SNIPPET_CHARS = 600
+_TITLE_PREFIX = re.compile(r"^(?:ADR-[\w-]+|RUNBOOK)\s*:\s*", re.IGNORECASE)
 
 
 def make_qdrant_client(settings: Settings) -> QdrantClient:
@@ -38,6 +41,23 @@ def normalize_source(path: str) -> str | None:
     if not parts or ".." in parts or not parts[-1].lower().endswith(_MD_SUFFIXES):
         return None
     return "/".join(parts)
+
+
+def document_kind(source: str) -> str:
+    name = PurePosixPath(source).name.upper()
+    if source.startswith("decisions/") or name.startswith("ADR-HUMAN"):
+        return "Human ruling"
+    for prefix, kind in (("ADR-", "ADR"), ("RUNBOOK", "Runbook"), ("STANDARD", "Standard")):
+        if prefix in name:
+            return kind
+    return "Doc"
+
+
+def document_title(source: str, first_heading: str) -> str:
+    """H1 of the document without an 'ADR-001: ' / 'RUNBOOK: ' prefix; falls back to the file stem."""
+    title = first_heading.split(" > ")[0].strip()
+    title = _TITLE_PREFIX.sub("", title).strip()
+    return title or PurePosixPath(source).stem
 
 
 def dedupe_citations(citations: list[Citation]) -> list[Citation]:
@@ -169,6 +189,27 @@ class KnowledgeStore:
 
     def list_documents(self) -> list[str]:
         return sorted({str(p.get("source")) for p in self._scroll()})
+
+    def document_stats(self) -> list[DocumentStats]:
+        """Per-document title, kind, section/chunk/word counts from one scroll over the stored payloads."""
+        by_source: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for payload in self._scroll():
+            by_source[str(payload.get("source", ""))].append(payload)
+        stats = []
+        for source, payloads in sorted(by_source.items()):
+            payloads.sort(key=lambda p: int(p.get("index", 0)))
+            headings = [str(p.get("heading", "")) for p in payloads]
+            stats.append(
+                DocumentStats(
+                    source=source,
+                    title=document_title(source, headings[0]),
+                    kind=document_kind(source),
+                    sections=len(set(headings)),
+                    chunks=len(payloads),
+                    words=sum(len(str(p.get("text", "")).split()) for p in payloads),
+                )
+            )
+        return stats
 
     def get_sections(self, source: str) -> list[tuple[str, str]]:
         """(heading_path, text) pairs of a document in original order."""

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import html
 import json
+from collections import Counter
 from typing import Any
 
 import gradio as gr
 
-from app.schemas import Citation, VerdictResult
+from app.schemas import Citation, DocumentStats, VerdictResult
 from app.ui.theme import BRAND_GLYPH
 
 REPO_URL = "https://github.com/ziomyslaw/verdict-agent"
@@ -197,6 +198,55 @@ def render_verdict(v: VerdictResult, configured_provider: str | None = None) -> 
 
 def empty_outputs(stamp: str) -> tuple[Any, ...]:
     return (stamp, "", gr.update(label=how_label()), [], [], "", "", {})
+
+
+# ---------------------------------------------------------------- knowledge base
+
+_KIND_NAMES = {  # kind -> (singular, plural) for the stat strip
+    "ADR": ("ADR", "ADRs"),
+    "Runbook": ("runbook", "runbooks"),
+    "Standard": ("standard", "standards"),
+    "Human ruling": ("human ruling", "human rulings"),
+}
+
+
+def _approx(n: int) -> str:
+    return f"~{n / 1000:.1f}k" if n >= 1_000 else str(n)
+
+
+def kb_summary(stats: list[DocumentStats]) -> str:
+    """Hero chip: '8 docs · 51 sections'."""
+    return f"KB: {len(stats)} docs · {sum(s.sections for s in stats)} sections"
+
+
+def render_kb_stats(stats: list[DocumentStats]) -> str:
+    if not stats:
+        return '<div class="va-stats">The knowledge base is empty.</div>'
+    counts = Counter(s.kind for s in stats)
+    kinds = " · ".join(
+        f"{counts[kind]} {one if counts[kind] == 1 else many}" for kind, (one, many) in _KIND_NAMES.items()
+    )
+    if counts.get("Doc"):
+        kinds += f" · {counts['Doc']} other"
+    return (
+        f'<div class="va-stats"><strong>{len(stats)}</strong> documents · '
+        f"<strong>{sum(s.sections for s in stats)}</strong> sections · "
+        f"{_approx(sum(s.words for s in stats))} words "
+        f'<span class="sub">— {html.escape(kinds)}</span></div>'
+    )
+
+
+def kb_rows(stats: list[DocumentStats]) -> list[list[Any]]:
+    order = {kind: i for i, kind in enumerate(["ADR", "Standard", "Runbook", "Human ruling", "Doc"])}
+    ranked = sorted(stats, key=lambda s: (order.get(s.kind, 9), s.source))
+    return [[s.kind, s.title, s.sections, s.source] for s in ranked]
+
+
+def search_rows(citations: list[Citation]) -> list[list[Any]]:
+    return [
+        [round(c.score, 2), c.source, c.heading.split(" > ")[-1], " ".join(c.snippet.split())[:180]]
+        for c in citations
+    ]
 
 
 # ---------------------------------------------------------------- escalations

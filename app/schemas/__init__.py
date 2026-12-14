@@ -108,6 +108,17 @@ class IngestedDocument(BaseModel):
     redactions: dict[str, int] = Field(default_factory=dict)
 
 
+class DocumentStats(BaseModel):
+    """What one knowledge-base document contributes to retrieval (Knowledge tab, GET /api/v1/knowledge)."""
+
+    source: str
+    title: str
+    kind: str  # ADR | Runbook | Standard | Human ruling | Doc
+    sections: int
+    chunks: int
+    words: int
+
+
 class IngestReport(BaseModel):
     documents: list[IngestedDocument] = Field(default_factory=list)
     skipped: list[str] = Field(default_factory=list)

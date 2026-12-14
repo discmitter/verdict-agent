@@ -101,3 +101,24 @@ def test_normalize_source() -> None:
     assert normalize_source("\\kb\\ADR-1.md") == "kb/ADR-1.md"
     assert normalize_source("./x/../y.md") is None
     assert normalize_source("readme.txt") is None
+
+
+def test_document_stats_titles_kinds_and_counts() -> None:
+    store = _store()
+    store.ingest(
+        {
+            "ADR-9-caching.md": DOC,
+            "RUNBOOK-disk.md": "# RUNBOOK: Disk full\n\nCheck df.\n\n## Fix\n\nRotate logs now.",
+            "decisions/ADR-HUMAN-1234.md": "# ADR-HUMAN-1234: Keep v1\n\nHuman ruling.",
+            "notes.md": "No heading here.",
+        }
+    )
+    stats = {s.source: s for s in store.document_stats()}
+    assert list(stats) == sorted(stats)  # sorted by source, like list_documents()
+    adr = stats["ADR-9-caching.md"]
+    assert (adr.kind, adr.title, adr.sections, adr.chunks) == ("ADR", "Caching", 3, 3)
+    assert adr.words > 5
+    assert (stats["RUNBOOK-disk.md"].kind, stats["RUNBOOK-disk.md"].title) == ("Runbook", "Disk full")
+    assert stats["decisions/ADR-HUMAN-1234.md"].kind == "Human ruling"
+    assert (stats["notes.md"].kind, stats["notes.md"].title) == ("Doc", "notes")
+    assert sorted(stats) == store.list_documents()
