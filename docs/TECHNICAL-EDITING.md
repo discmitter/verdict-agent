@@ -21,6 +21,8 @@ commit, each with a regression test where one can be written.
 | Mutable action tags (`@v4`, third-party `@v6`) in jobs holding secrets; GITHUB_TOKEN persisted in the checkout that pushes to HF | Copy-pasted workflow snippets that skip supply-chain hygiene | Medium | `9671b22` |
 | `str(exc)` from provider/Qdrant errors returned in the verdict (API, UI, PR comment) | Implementing "never return a 500" by putting the raw exception message into the user-facing result | Medium | `e71f281` |
 | Idempotency store kept every client-chosen key for 24 h, with no size cap | Eviction by TTL only, which assumes well-behaved clients | Medium | `7fd570f` |
+| `PUBLIC_DEMO` documented as a safety switch but never read by any code | Configuration and docs describing a control that was never implemented | Medium | `9c2aaf2` |
+| Offline fallback got `max_iterations - len(tool_calls)` rounds, i.e. often zero | Unit mismatch: subtracting a count of calls from a count of rounds | Low | `313ccbf` |
 
 Checked and found fine: `permissions: contents: read` everywhere, no `${{ github.event.* }}` in `run:`,
 constant-time API-key compare, rate-limiter key pruning, lock-protected engine singleton, path-traversal

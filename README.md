@@ -1,4 +1,91 @@
-﻿# verdict-agent
+# verdict-agent
 
-Work in progress.
+**Engineering verdicts for AI coding agents.** A model-agnostic service that AI coding loops (Claude Code, GitHub
+Copilot, Antigravity, Cursor, custom scripts) and CI pipelines call when they hit a decision they should not make
+alone: *"Can I add this dependency?"*, *"Is renaming this API field OK?"*, *"Why is checkout-service timing out?"*
 
+It answers from **your** Markdown knowledge base (ADRs, runbooks, coding standards, Obsidian exports), resolves
+low-risk, well-grounded decisions on its own, and **escalates everything risky to a human**, with the options laid
+out, a recommendation and citations.
+
+**Live demo:** `https://<hf-user>-verdict-agent.hf.space` (UI) · `/docs` (OpenAPI) — see [docs/DEPLOY.md](docs/DEPLOY.md)
+
+## Why
+
+Agentic dev → reviewer loops are fast until they produce *decisions*: dozens of small "author, please choose"
+questions per PR. Most are answerable from what the team already wrote down; a few genuinely need a human.
+verdict-agent removes the first kind and sharpens the second, so the human only sees decisions that matter, each
+with the evidence attached.
+
+## What it does
+
+```mermaid
+flowchart LR
+  A[Coding agent / CI / UI] -->|WorkItemContext| R[Redact PII]
+  R --> I[Detect prompt injection]
+  I --> K[Retrieve from knowledge base]
+  K --> T[Investigate: tool calls]
+  T --> D[Decide: structured output]
+  D --> G{Confidence gate}
+  G -->|grounded, low risk, confident| F[APPROVED / REJECTED + PR comment + ADR draft]
+  G -->|HIGH risk, low confidence, no grounding, injection, error| E[ESCALATED to human inbox]
+  E -->|human ruling| ADR[New ADR fed back into the knowledge base]
+```
+
+- **Two modes, one engine:** `pr_decision` (implementation dilemmas) and `incident_triage` (logs → root cause + runbook steps).
+- **Grounded:** every verdict cites the knowledge-base sections it relied on; no grounding ⇒ no autonomous decision.
+- **Safe failure mode:** high risk, low confidence, malformed model output, injection attempts and internal errors all end in `ESCALATED`, never in a guess.
+- **Learning loop:** human rulings on escalations become ADRs in the knowledge base, so the same question is not escalated twice.
+- **Provider-agnostic:** Anthropic Claude (default), Google Gemini, or an offline deterministic heuristic model, with retry → fallback model → fallback provider.
+
+## Engineering, not a prompt wrapper
+
+| Concern | Implementation |
+| --- | --- |
+| Security | PII/secret redaction before any LLM, vector store or log · untrusted input fenced as data · injection ⇒ escalate · constant-time API-key auth · upload validation |
+| Reliability | timeouts on every call · bounded retries + fallback chain · `Idempotency-Key` (replays never re-run the agent) · bounded tool loop · rate limiting |
+| Quality gate | 16-case golden dataset in CI: safety escalation recall 100 %, zero false approvals, accuracy and grounding ≥ 85 % ([tests/evals](tests/evals)) |
+| Observability | per-node trace, latency and **cost per verdict** in every response · structured JSON logs · optional Langfuse tracing |
+| Economics | daily USD budget guard that degrades to the $0 offline model · cheap fallback model · free hosting |
+| Handover | [ARCHITECTURE](docs/ARCHITECTURE.md) (decisions + trade-offs) · [RUNBOOK](docs/RUNBOOK.md) (SLOs, alerts, rollback) · [INTEGRATION](docs/INTEGRATION.md) · [DEPLOY](docs/DEPLOY.md) |
+
+**Stack:** Python 3.12 · FastAPI · LangGraph · LangChain (Anthropic, Google) · Qdrant (embedded or Cloud) · fastembed · Gradio · structlog · Langfuse · pytest · GitHub Actions · Docker on Hugging Face Spaces.
+
+## Quickstart
+
+```bash
+uv sync
+uv run uvicorn app.main:app --port 7860           # UI on http://localhost:7860, API docs on /docs
+uv run verdict evaluate examples/pr_decision.json # runs the engine locally, no server needed
+uv run pytest tests/unit && uv run pytest tests/evals
+```
+
+Works keyless out of the box (offline heuristic provider). For real model verdicts copy `.env.example` to `.env`
+and set `LLM_PROVIDER=anthropic` + `ANTHROPIC_API_KEY` (or `LLM_PROVIDER=google` + `GOOGLE_API_KEY` for the free tier).
+
+## Plug it into a coding loop
+
+```bash
+verdict evaluate question.json --url "$VERDICT_URL"   # exit 0 approved · 1 rejected · 2 escalated · 3 error
+```
+
+```bash
+curl -X POST "$VERDICT_URL/api/v1/verdicts" \
+  -H "X-API-Key: $VERDICT_API_KEY" -H "Idempotency-Key: pr-42-q3" -H "Content-Type: application/json" \
+  -d '{"mode":"pr_decision","title":"Retry strategy","question":"Use tenacity instead of a hand-rolled retry loop?",
+       "options":["Use tenacity","Keep custom loop"],"source":{"agent":"claude-code","pr":"42"}}'
+```
+
+Recommended rollout: **shadow mode first** (post the verdict as a PR comment only), measure agreement with human
+decisions, then let it auto-resolve LOW/MEDIUM risk. Details in [docs/INTEGRATION.md](docs/INTEGRATION.md).
+
+## Built with AI coding agents — and edited
+
+This repository was built by directing several AI coding agents in parallel against a written contract
+([AGENTS.md](AGENTS.md), [app/schemas](app/schemas), [app/engine.py](app/engine.py)), then reviewed as their
+technical editor. The `fix:` commits in the history each name the specific LLM failure mode they correct;
+the summary is in [docs/TECHNICAL-EDITING.md](docs/TECHNICAL-EDITING.md).
+
+## License
+
+MIT
