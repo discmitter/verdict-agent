@@ -41,7 +41,7 @@ Open <https://shell.azure.com> (Bash) and run:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/<owner>/verdict-agent/main/deploy/azure-setup.sh -o azure-setup.sh
-GITHUB_REPO=<owner>/verdict-agent bash azure-setup.sh        # optional: LOCATION=polandcentral
+GITHUB_REPO=<owner>/verdict-agent bash azure-setup.sh        # default LOCATION=polandcentral
 ```
 
 It asks (hidden input) for an Anthropic and/or Gemini key - press Enter to skip and run keyless - and creates:
@@ -51,7 +51,13 @@ resource group `verdict-agent-rg`, a Container Apps environment without Log Anal
 Contributor role on that resource group only. It prints the demo URL, the API key (shown once) and five
 `gh variable set ...` commands.
 
-Re-running the script is safe (it updates instead of creating); use it to change LLM keys.
+Re-running the script is safe (it updates instead of creating, and restarts the revision so new secrets
+apply); use it to change LLM keys. It also runs locally (Git Bash / Linux / macOS) after `az login`, e.g.
+`SECRETS_FILE=private/azure.local.env SET_GH_VARS=1 GITHUB_REPO=... bash deploy/azure-setup.sh`.
+
+`RequestDisallowedByAzure ... not accepting new customers`: popular regions (e.g. West Europe) may refuse
+new/trial subscriptions. Delete the empty resource group (`az group delete -n verdict-agent-rg`) and re-run
+with another `LOCATION` (polandcentral, swedencentral, northeurope).
 
 ## 3. Connect GitHub to Azure
 

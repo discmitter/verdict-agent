@@ -24,3 +24,6 @@ data/
 *.db
 .gradio/
 eval-report*.json
+
+# Local screenshots
+/*.png

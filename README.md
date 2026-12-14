@@ -8,7 +8,8 @@ It answers from **your** Markdown knowledge base (ADRs, runbooks, coding standar
 low-risk, well-grounded decisions on its own, and **escalates everything risky to a human**, with the options laid
 out, a recommendation and citations.
 
-**Live demo:** `https://verdict-agent.<env>.<region>.azurecontainerapps.io` (UI) · `/docs` (OpenAPI) — see [docs/DEPLOY.md](docs/DEPLOY.md)
+**Live demo:** [verdict-agent.livelyground-64eb0210.polandcentral.azurecontainerapps.io](https://verdict-agent.livelyground-64eb0210.polandcentral.azurecontainerapps.io) (UI) · [`/docs`](https://verdict-agent.livelyground-64eb0210.polandcentral.azurecontainerapps.io/docs) (OpenAPI)  
+_Runs on Azure Container Apps' free grant with scale to zero: the first request after idle takes ~30 s. The public demo uses the offline heuristic model unless an LLM key is configured._
 
 ## Why
 

@@ -4,15 +4,20 @@
 #   curl -fsSL https://raw.githubusercontent.com/<owner>/verdict-agent/main/deploy/azure-setup.sh -o azure-setup.sh
 #   GITHUB_REPO=<owner>/verdict-agent bash azure-setup.sh
 #
+# Also runs locally (Linux/macOS, or Git Bash on Windows) after `az login`. Non-interactive: pre-set
+# ANTHROPIC_API_KEY / GOOGLE_API_KEY (empty = skip) and the prompts are skipped. SECRETS_FILE=<path> writes
+# the generated API key there instead of printing it; SET_GH_VARS=1 sets the GitHub variables via `gh`.
+#
 # Creates (idempotently): resource group, Container Apps environment (Consumption, no Log Analytics = $0),
 # the Container App (0.5 vCPU / 1 GiB, scale 0..1, external HTTPS ingress), its secrets, and an Entra app
 # with a GitHub OIDC federated credential + Contributor on the resource group only, so the deploy workflow
 # can roll new images without any stored cloud secret.
 # Prerequisite: the GHCR image exists and is public (first push to main builds it; see docs/DEPLOY.md).
 set -euo pipefail
+export MSYS_NO_PATHCONV=1   # Git Bash on Windows: don't rewrite /subscriptions/... into C:/...
 
 : "${GITHUB_REPO:?set GITHUB_REPO=<owner>/<repo>}"
-LOCATION="${LOCATION:-westeurope}"
+LOCATION="${LOCATION:-polandcentral}"
 RG="${RG:-verdict-agent-rg}"
 ENV_NAME="${ENV_NAME:-verdict-agent-env}"
 APP="${APP:-verdict-agent}"
@@ -32,10 +37,15 @@ if ! az containerapp env show -n "$ENV_NAME" -g "$RG" -o none 2>/dev/null; then
   az containerapp env create -n "$ENV_NAME" -g "$RG" -l "$LOCATION" --logs-destination none -o none
 fi
 
-echo "==> Secrets (input hidden; press Enter to skip an LLM key)"
-read -rsp "  Anthropic API key: " ANTHROPIC_API_KEY; echo
-read -rsp "  Google (Gemini) API key: " GOOGLE_API_KEY; echo
-VERDICT_API_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+if [ -z "${ANTHROPIC_API_KEY+set}" ] && [ -t 0 ]; then
+  echo "==> Secrets (input hidden; press Enter to skip an LLM key)"
+  read -rsp "  Anthropic API key: " ANTHROPIC_API_KEY; echo
+  read -rsp "  Google (Gemini) API key: " GOOGLE_API_KEY; echo
+fi
+ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}"
+GOOGLE_API_KEY="${GOOGLE_API_KEY:-}"
+VERDICT_API_KEY="${VERDICT_API_KEY:-$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=
+')}"
 
 PROVIDER=heuristic
 SECRETS=("verdict-api-keys=$VERDICT_API_KEY")
@@ -53,12 +63,21 @@ echo "==> Container App '$APP' (provider: $PROVIDER)"
 if az containerapp show -n "$APP" -g "$RG" -o none 2>/dev/null; then
   az containerapp secret set -n "$APP" -g "$RG" --secrets "${SECRETS[@]}" -o none
   az containerapp update -n "$APP" -g "$RG" --image "$IMAGE" --set-env-vars "${ENVS[@]}" -o none
+  # Secrets are read at container start and an unchanged template creates no new revision: restart it.
+  REV="$(az containerapp revision list -n "$APP" -g "$RG" --query "[?properties.active].name | [0]" -o tsv)"
+  az containerapp revision restart -n "$APP" -g "$RG" --revision "$REV" -o none
 else
   az containerapp create -n "$APP" -g "$RG" --environment "$ENV_NAME" --image "$IMAGE" \
     --target-port 7860 --ingress external --min-replicas 0 --max-replicas 1 --cpu 0.5 --memory 1.0Gi \
-    --secrets "${SECRETS[@]}" --env-vars "${ENVS[@]}" -o none
+    --secrets "${SECRETS[@]}" --env-vars "${ENVS[@]}" -o none \n    || echo "    create reported an error (often a transient 500 right after creation) - verifying..."
 fi
-FQDN="$(az containerapp show -n "$APP" -g "$RG" --query properties.configuration.ingress.fqdn -o tsv)"
+FQDN=""
+for _ in $(seq 1 12); do
+  FQDN="$(az containerapp show -n "$APP" -g "$RG" --query properties.configuration.ingress.fqdn -o tsv 2>/dev/null || true)"
+  [ -n "$FQDN" ] && break
+  sleep 10
+done
+[ -n "$FQDN" ] || { echo "Container App '$APP' not found after create - re-run this script." >&2; exit 1; }
 
 echo "==> GitHub OIDC deploy identity"
 CLIENT_ID="$(az ad app list --display-name "$APP-github-deploy" --query '[0].appId' -o tsv)"
@@ -77,19 +96,30 @@ fi
 az role assignment create --assignee "$CLIENT_ID" --role Contributor \
   --scope "/subscriptions/$SUB_ID/resourceGroups/$RG" -o none 2>/dev/null || true
 
+GH_VARS=("AZURE_CLIENT_ID=$CLIENT_ID" "AZURE_TENANT_ID=$TENANT_ID" "AZURE_SUBSCRIPTION_ID=$SUB_ID"
+         "ACA_RESOURCE_GROUP=$RG" "ACA_APP=$APP")
+if [ "${SET_GH_VARS:-0}" = "1" ] && command -v gh >/dev/null; then
+  for kv in "${GH_VARS[@]}"; do gh variable set "${kv%%=*}" -R "$GITHUB_REPO" -b "${kv#*=}"; done
+  GH_NOTE="GitHub repository variables set with gh."
+else
+  GH_NOTE="Set these GitHub repository variables (not secrets - none of them is sensitive), e.g. from your machine:"
+  for kv in "${GH_VARS[@]}"; do GH_NOTE+=$'\n'"  gh variable set ${kv%%=*} -R $GITHUB_REPO -b ${kv#*=}"; done
+fi
+
+if [ -n "${SECRETS_FILE:-}" ]; then
+  (umask 077; printf 'VERDICT_URL=https://%s\nVERDICT_API_KEY=%s\n' "$FQDN" "$VERDICT_API_KEY" > "$SECRETS_FILE")
+  KEY_NOTE="API key written to $SECRETS_FILE (keep it out of git)."
+else
+  KEY_NOTE="API key for X-API-Key (shown once - store it in your password manager):"$'\n'"  $VERDICT_API_KEY"
+fi
+
 cat <<EOF
 
 Done. Demo: https://$FQDN   (first request after idle wakes the app: ~20-60 s)
 
-API key for X-API-Key (shown once - store it in your password manager):
-  $VERDICT_API_KEY
+$KEY_NOTE
 
-Set these GitHub repository variables (not secrets - none of them is sensitive), e.g. from your machine:
-  gh variable set AZURE_CLIENT_ID       -R $GITHUB_REPO -b $CLIENT_ID
-  gh variable set AZURE_TENANT_ID       -R $GITHUB_REPO -b $TENANT_ID
-  gh variable set AZURE_SUBSCRIPTION_ID -R $GITHUB_REPO -b $SUB_ID
-  gh variable set ACA_RESOURCE_GROUP    -R $GITHUB_REPO -b $RG
-  gh variable set ACA_APP               -R $GITHUB_REPO -b $APP
+$GH_NOTE
 
 Recommended: Cost Management > Budgets > add a 1 USD monthly budget with an e-mail alert on $RG.
 EOF
