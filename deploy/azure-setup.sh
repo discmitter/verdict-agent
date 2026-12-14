@@ -85,14 +85,24 @@ if [ -z "$CLIENT_ID" ]; then
   CLIENT_ID="$(az ad app create --display-name "$APP-github-deploy" --query appId -o tsv)"
 fi
 az ad sp show --id "$CLIENT_ID" -o none 2>/dev/null || az ad sp create --id "$CLIENT_ID" -o none
-if ! az ad app federated-credential list --id "$CLIENT_ID" --query "[?name=='github-main']" -o tsv | grep -q .; then
-  az ad app federated-credential create --id "$CLIENT_ID" --parameters "{
-    \"name\": \"github-main\",
-    \"issuer\": \"https://token.actions.githubusercontent.com\",
-    \"subject\": \"repo:${GITHUB_REPO}:ref:refs/heads/main\",
-    \"audiences\": [\"api://AzureADTokenExchange\"]
-  }" -o none
-fi
+# GitHub issues OIDC subjects either as repo:<owner>/<repo>:... (legacy) or with immutable IDs,
+# repo:<owner>@<owner_id>/<repo>@<repo_id>:... (newer repos). Register both so either format matches.
+GH_API="https://api.github.com/repos/$GITHUB_REPO"
+OWNER_ID="$(az rest --method get --url "$GH_API" --skip-authorization-header --query owner.id -o tsv)"
+REPO_ID="$(az rest --method get --url "$GH_API" --skip-authorization-header --query id -o tsv)"
+add_federated_credential() {  # $1 = name, $2 = subject
+  if ! az ad app federated-credential list --id "$CLIENT_ID" --query "[?name=='$1']" -o tsv | grep -q .; then
+    az ad app federated-credential create --id "$CLIENT_ID" --parameters "{
+      \"name\": \"$1\",
+      \"issuer\": \"https://token.actions.githubusercontent.com\",
+      \"subject\": \"$2\",
+      \"audiences\": [\"api://AzureADTokenExchange\"]
+    }" -o none
+  fi
+}
+add_federated_credential github-main "repo:${GITHUB_REPO}:ref:refs/heads/main"
+add_federated_credential github-main-ids \
+  "repo:${GITHUB_REPO%%/*}@${OWNER_ID}/${GITHUB_REPO#*/}@${REPO_ID}:ref:refs/heads/main"
 az role assignment create --assignee "$CLIENT_ID" --role Contributor \
   --scope "/subscriptions/$SUB_ID/resourceGroups/$RG" -o none 2>/dev/null || true
 
