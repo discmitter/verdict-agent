@@ -45,7 +45,7 @@ def client_ip(host: str | None, forwarded_for: str | None) -> str:
     return host or "unknown"
 
 
-def _valid_key(candidate: str | None, keys: list[str]) -> bool:
+def is_valid_api_key(candidate: str | None, keys: list[str]) -> bool:
     if not candidate:
         return False
     supplied = candidate.encode()
@@ -75,7 +75,7 @@ async def require_api_key(
 ) -> str:
     """Rate-limit (per key, or per IP when unauthenticated), then authenticate. Returns the principal."""
     keys: list[str] = list(settings.verdict_api_keys or [])
-    authenticated = _valid_key(x_api_key, keys)
+    authenticated = is_valid_api_key(x_api_key, keys)
     if authenticated and x_api_key:
         principal = "key:" + hashlib.sha256(x_api_key.encode()).hexdigest()[:16]
     else:

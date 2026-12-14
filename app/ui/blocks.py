@@ -1,7 +1,9 @@
 """Gradio control plane: Decide · Knowledge base · Escalation inbox · About.
 
-Calls the engine in-process (no API key) because it runs inside the same container; a per-IP cooldown protects
-the public demo instead.
+Calls the engine in-process because it runs inside the same container. Reads and evaluations are open (per-IP
+cooldown + daily budget protect the public demo); anything that WRITES to the shared knowledge base (Markdown
+upload, resolving an escalation into an ADR) requires an admin key from VERDICT_API_KEYS, because KB content
+drives future decisions and an anonymous visitor must not be able to plant "policy".
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from typing import Any
 import gradio as gr
 from pydantic import ValidationError
 
-from app.api.deps import client_ip
+from app.api.deps import client_ip, is_valid_api_key
 from app.api.ratelimit import SlidingWindowLimiter
 from app.api.routes import MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, is_safe_markdown_name
 from app.engine import VerdictEngine
@@ -45,12 +47,29 @@ UI_CSS = """
 """
 
 EngineFactory = Callable[[], VerdictEngine]
+KeysFactory = Callable[[], list[str]]
+WRITE_KEY_LABEL = "Admin key (required to write to the knowledge base)"
 
 
 def _default_engine() -> VerdictEngine:
     from app.engine import get_engine
 
     return get_engine()
+
+
+def _default_api_keys() -> list[str]:
+    from app.core.config import get_settings
+
+    return list(get_settings().verdict_api_keys)
+
+
+def require_write_key(supplied: str | None, keys: list[str]) -> None:
+    """KB writes from the UI need a valid API key (constant-time compare); fail closed when none is set."""
+    if not is_valid_api_key((supplied or "").strip() or None, keys):
+        raise gr.Error(
+            "Knowledge-base writes are admin-only: enter a key from VERDICT_API_KEYS. "
+            "Visitors can still run verdicts and search the knowledge base."
+        )
 
 
 # ---------------------------------------------------------------- pure render helpers (unit-testable)
@@ -174,7 +193,9 @@ def render_escalation(v: VerdictResult) -> str:
 # ---------------------------------------------------------------- UI
 
 
-def build_ui(engine_factory: EngineFactory = _default_engine) -> gr.Blocks:
+def build_ui(
+    engine_factory: EngineFactory = _default_engine, keys_factory: KeysFactory = _default_api_keys
+) -> gr.Blocks:
     limiter = SlidingWindowLimiter()
 
     with gr.Blocks(title="verdict-agent") as demo:
@@ -185,9 +206,9 @@ def build_ui(engine_factory: EngineFactory = _default_engine) -> gr.Blocks:
         with gr.Tab("Decide"):
             _decide_tab(engine_factory, limiter)
         with gr.Tab("Knowledge base"):
-            _knowledge_tab(engine_factory, limiter)
+            _knowledge_tab(engine_factory, limiter, keys_factory)
         with gr.Tab("Escalation inbox"):
-            _inbox_tab(engine_factory, limiter)
+            _inbox_tab(engine_factory, limiter, keys_factory)
         with gr.Tab("About"):
             gr.Markdown(ABOUT_MD)
     return demo
@@ -249,7 +270,9 @@ def _decide_tab(engine_factory: EngineFactory, limiter: SlidingWindowLimiter) ->
     submit.click(decide, inputs=form, outputs=outputs, api_visibility="private", concurrency_limit=4)
 
 
-def _knowledge_tab(engine_factory: EngineFactory, limiter: SlidingWindowLimiter) -> None:
+def _knowledge_tab(
+    engine_factory: EngineFactory, limiter: SlidingWindowLimiter, keys_factory: KeysFactory
+) -> None:
     with gr.Row():
         with gr.Column(scale=4):
             docs = gr.Dataframe(headers=["document"], label="Indexed documents", interactive=False)
@@ -259,6 +282,7 @@ def _knowledge_tab(engine_factory: EngineFactory, limiter: SlidingWindowLimiter)
                 file_count="multiple",
                 file_types=[".md"],
             )
+            upload_key = gr.Textbox(label=WRITE_KEY_LABEL, type="password", max_length=200)
             upload_btn = gr.Button("Index uploaded files", variant="primary")
             upload_report = gr.Markdown()
         with gr.Column(scale=6):
@@ -271,12 +295,13 @@ def _knowledge_tab(engine_factory: EngineFactory, limiter: SlidingWindowLimiter)
     def list_docs() -> list[list[str]]:
         return [[d] for d in engine_factory().list_documents()]
 
-    def upload(paths: list[str] | None, request: gr.Request) -> tuple[str, list[list[str]]]:
+    def upload(paths: list[str] | None, key: str | None, request: gr.Request) -> tuple[str, list[list[str]]]:
         if not paths:
             raise gr.Error("Choose one or more .md files first.")
         if len(paths) > MAX_UPLOAD_FILES:
             raise gr.Error(f"At most {MAX_UPLOAD_FILES} files per upload.")
-        _cooldown(limiter, request, "write", WRITES_PER_MINUTE)
+        _cooldown(limiter, request, "write", WRITES_PER_MINUTE)  # before the key check: throttles guessing
+        require_write_key(key, keys_factory())
         files: dict[str, str] = {}
         rejected: list[str] = []
         for p in paths:
@@ -310,12 +335,16 @@ def _knowledge_tab(engine_factory: EngineFactory, limiter: SlidingWindowLimiter)
         ]
 
     refresh.click(list_docs, outputs=docs, api_visibility="private")
-    upload_btn.click(upload, inputs=uploads, outputs=[upload_report, docs], api_visibility="private")
+    upload_btn.click(
+        upload, inputs=[uploads, upload_key], outputs=[upload_report, docs], api_visibility="private"
+    )
     search_btn.click(search, inputs=[query, k], outputs=results, api_visibility="private")
     query.submit(search, inputs=[query, k], outputs=results, api_visibility="private")
 
 
-def _inbox_tab(engine_factory: EngineFactory, limiter: SlidingWindowLimiter) -> None:
+def _inbox_tab(
+    engine_factory: EngineFactory, limiter: SlidingWindowLimiter, keys_factory: KeysFactory
+) -> None:
     refresh = gr.Button("Refresh inbox", size="sm")
     table = gr.Dataframe(
         headers=["id", "created", "mode", "title", "risk", "confidence", "status"],
@@ -330,6 +359,7 @@ def _inbox_tab(engine_factory: EngineFactory, limiter: SlidingWindowLimiter) -> 
         with gr.Column(scale=4):
             option = gr.Dropdown(label="Your ruling", choices=[], allow_custom_value=True)
             note = gr.Textbox(label="Note (rationale, written into the ADR)", lines=3, max_length=4_000)
+            resolve_key = gr.Textbox(label=WRITE_KEY_LABEL, type="password", max_length=200)
             resolve_btn = gr.Button("Resolve", variant="primary")
             outcome = gr.Markdown()
 
@@ -346,11 +376,12 @@ def _inbox_tab(engine_factory: EngineFactory, limiter: SlidingWindowLimiter) -> 
         return render_escalation(verdict), gr.update(choices=choices, value=choices[0])
 
     def resolve(
-        verdict_id: str | None, chosen: str | None, note_v: str, request: gr.Request
+        verdict_id: str | None, chosen: str | None, note_v: str, key: str | None, request: gr.Request
     ) -> tuple[str, list[list[Any]], Any]:
         if not verdict_id or not chosen or not chosen.strip():
             raise gr.Error("Select an escalation and a ruling first.")
         _cooldown(limiter, request, "write", WRITES_PER_MINUTE)
+        require_write_key(key, keys_factory())
         engine = engine_factory()
         before = set(engine.list_documents())
         try:
@@ -370,7 +401,10 @@ def _inbox_tab(engine_factory: EngineFactory, limiter: SlidingWindowLimiter) -> 
     refresh.click(load_inbox, outputs=[table, selected], api_visibility="private")
     selected.change(show, inputs=selected, outputs=[details, option], api_visibility="private")
     resolve_btn.click(
-        resolve, inputs=[selected, option, note], outputs=[outcome, table, selected], api_visibility="private"
+        resolve,
+        inputs=[selected, option, note, resolve_key],
+        outputs=[outcome, table, selected],
+        api_visibility="private",
     )
 
 
@@ -388,5 +422,6 @@ ungrounded or suspicious is **ESCALATED** to a human — the safe failure mode.
 - Source: [{REPO_URL}]({REPO_URL})
 
 > **Public demo:** runs with a small daily LLM budget cap and a per-visitor cooldown; once the budget is spent
-> it falls back to the offline heuristic mode. Do not paste secrets or real customer data.
+> it falls back to the offline heuristic mode. Writing to the knowledge base (uploads, resolving escalations)
+> needs an admin key. Do not paste secrets or real customer data.
 """

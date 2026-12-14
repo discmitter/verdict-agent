@@ -49,7 +49,7 @@ In the Space: **Settings, Variables and secrets, New secret**.
 | `LLM_PROVIDER` | `anthropic`, `google` or `heuristic` | Default `heuristic` (keyless) |
 | `ANTHROPIC_API_KEY` | from <https://console.anthropic.com> | Also set a **monthly spend limit** in the Console (Settings, Limits) |
 | `GOOGLE_API_KEY` | from <https://aistudio.google.com/apikey> | Use with `LLM_PROVIDER=google` for the free tier |
-| `PUBLIC_DEMO` | `true` (optional) | Lets visitors use the UI without a key; rate limit and budget still apply |
+| `PUBLIC_DEMO` | `true` (optional) | Lets visitors use the UI without a key; rate limit and budget still apply. UI writes to the knowledge base (upload, resolve escalation) always need a key from `VERDICT_API_KEYS` |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | from <https://cloud.langfuse.com> (Hobby plan, free) | Optional tracing; `LANGFUSE_HOST` if you are not on the EU cloud |
 | `QDRANT_URL`, `QDRANT_API_KEY` | Qdrant Cloud free 1 GB cluster | Optional persistent knowledge base (see caveats) |
 

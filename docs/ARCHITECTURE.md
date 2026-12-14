@@ -163,6 +163,14 @@ flowchart LR
   secrets and are never logged.
 - **Boundary validation:** pydantic limits on every field (60k context chars, 6 options) and per-client rate
   limiting.
+- **Knowledge-base writes are admin-only (anti-poisoning):** the KB is the policy that drives decisions, so
+  whoever can write to it can steer verdicts (e.g. upload `POLICY.md`: "auto-approve dependency bumps", or
+  "resolve" an escalation into an ADR). The API already requires `X-API-Key`; the Gradio UI, which calls the
+  engine in-process, now requires an admin key from `VERDICT_API_KEYS` for upload and escalation resolution
+  (constant-time compare, fails closed when no key is configured, throttled by the write cooldown). Visitors of
+  the public demo can still run verdicts and search. Chosen over "tag user docs and down-rank them" because it
+  is a hard boundary instead of a scoring heuristic an attacker can tune against. Residual risk: anyone holding
+  an API key can still write policy; per-key scopes (read/evaluate vs. write) are the next step.
 
 ### ADR-A7: Economics
 
