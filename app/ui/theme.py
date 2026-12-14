@@ -43,7 +43,8 @@ UI_CSS = """
       --va-ok:#15803d;--va-no:#b91c1c;--va-esc:#b45309;--va-neutral:#475569}
 .dark{--va-ink:#e5e7eb;--va-muted:#9ca3af;--va-line:#30363d;--va-card:#161b22;--va-accent:#22d3ee;
       --va-ok:#4ade80;--va-no:#f87171;--va-esc:#fbbf24;--va-neutral:#9ca3af}
-.gradio-container{max-width:1180px!important;margin:0 auto!important}
+.gradio-container{width:100%!important;max-width:1180px!important;margin:0 auto!important}
+@media (max-width:480px){.gradio-container{padding-left:12px!important;padding-right:12px!important}}
 .va-hero{display:flex;flex-direction:column;gap:6px;padding:4px 2px 0}
 .va-hero .top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px}
 .va-hero .brand{display:inline-flex;align-items:center;gap:8px;color:var(--va-ink)}
@@ -83,8 +84,9 @@ UI_CSS = """
 .verdict-stamp.pending .decision{animation:va-pulse 1.2s ease-in-out infinite}
 @keyframes va-pulse{50%{opacity:.35}}
 @media (max-width:480px){.verdict-stamp{padding:12px 14px}.verdict-stamp .decision{font-size:1.35rem}}
-.va-table table,.va-table td,.va-table th,.va-table td *{font-family:var(--font)!important;
-                                                         font-size:.85rem!important}
+.va-table{--font-mono:var(--font)}
+.va-table table{font-size:.85rem!important}
+@media (max-width:640px){.va-table{overflow-x:auto!important}.va-table .table-container{min-width:560px}}
 .va-stats{font-size:.95rem;color:var(--va-ink)}
 .va-stats .sub{color:var(--va-muted);font-size:.85rem}
 """
