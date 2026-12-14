@@ -1,0 +1,26 @@
+# Private notes — never commit
+verdict-agent.session.txt
+trader.runner.txt
+Forward Deployed Engineer.txt
+*.local.md
+private/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# Runtime data
+.env
+data/
+.qdrant/
+*.sqlite3
+*.db
+.gradio/
+eval-report*.json

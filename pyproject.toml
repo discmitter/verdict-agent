@@ -1,0 +1,63 @@
+[project]
+name = "verdict-agent"
+version = "0.1.0"
+description = "Model-agnostic engineering verdict agent: resolves PR decisions and incident triage from a Markdown knowledge base, escalating risky calls to a human."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = { text = "MIT" }
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "langgraph>=0.2",
+    "langchain-core>=0.3",
+    "langchain-anthropic>=0.3",
+    "langchain-google-genai>=2.0",
+    "qdrant-client>=1.12",
+    "fastembed>=0.4",
+    "gradio>=5.0",
+    "httpx>=0.27",
+    "structlog>=24.4",
+    "typer>=0.12",
+    "langfuse>=2.50",
+    "python-multipart>=0.0.12",
+]
+
+[project.scripts]
+verdict = "app.cli.main:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.7",
+    "mypy>=1.13",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+markers = ["live: calls a real LLM provider (needs API keys); skipped by default"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "ASYNC", "SIM", "RUF"]
+ignore = ["S101", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106", "S311"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true

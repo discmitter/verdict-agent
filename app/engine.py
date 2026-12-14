@@ -1,0 +1,44 @@
+"""Engine contract. API, UI, CLI and evals depend only on this protocol, never on graph internals."""
+
+from __future__ import annotations
+
+from typing import Protocol
+
+from app.schemas import (
+    Citation,
+    EscalationResolution,
+    IngestReport,
+    VerdictResult,
+    WorkItemContext,
+)
+
+
+class VerdictEngine(Protocol):
+    async def evaluate(self, ctx: WorkItemContext) -> VerdictResult:
+        """Run the full workflow. Never raises for model/tool failures: returns an ESCALATED verdict instead."""
+        ...
+
+    def ingest_markdown(self, files: dict[str, str]) -> IngestReport:
+        """Index Markdown documents ({relative_path: content}). Content is PII-redacted before storage."""
+        ...
+
+    def search(self, query: str, k: int = 5) -> list[Citation]:
+        """Retrieval inspector: what the agent would see for this query."""
+        ...
+
+    def list_documents(self) -> list[str]: ...
+
+    def get_verdict(self, verdict_id: str) -> VerdictResult | None: ...
+
+    def list_verdicts(self, *, escalated_only: bool = False, limit: int = 50) -> list[VerdictResult]: ...
+
+    def resolve_escalation(self, verdict_id: str, resolution: EscalationResolution) -> VerdictResult:
+        """Record a human ruling and feed it back into the knowledge base as an ADR (learning loop)."""
+        ...
+
+
+def get_engine() -> VerdictEngine:
+    """Process-wide engine singleton, built from settings. Implemented in app.graph.service."""
+    from app.graph.service import get_default_engine
+
+    return get_default_engine()

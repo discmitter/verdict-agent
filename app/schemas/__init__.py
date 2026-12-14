@@ -1,0 +1,128 @@
+"""Public contract shared by the engine, API, UI, CLI and evals."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from enum import StrEnum
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+
+MAX_CONTEXT_CHARS = 60_000
+
+
+class Mode(StrEnum):
+    PR_DECISION = "pr_decision"
+    INCIDENT_TRIAGE = "incident_triage"
+
+
+class Decision(StrEnum):
+    APPROVED = "APPROVED"  # proceed: the chosen option / proposed fix is safe to apply
+    REJECTED = "REJECTED"  # do not proceed: conflicts with knowledge base rules
+    ESCALATED = "ESCALATED"  # safe failure mode: a human must decide
+
+
+class RiskLevel(StrEnum):
+    LOW = "LOW"
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+
+
+class SourceRef(BaseModel):
+    """Where the request came from (coding agent, repo, PR, task). Free-form, never trusted."""
+
+    agent: str | None = Field(default=None, max_length=100, examples=["claude-code"])
+    repo: str | None = Field(default=None, max_length=200)
+    pr: str | None = Field(default=None, max_length=100)
+    task_id: str | None = Field(default=None, max_length=100)
+    url: str | None = Field(default=None, max_length=500)
+
+
+class WorkItemContext(BaseModel):
+    """Input: one decision or incident to rule on."""
+
+    mode: Mode = Mode.PR_DECISION
+    title: str = Field(min_length=1, max_length=200)
+    question: str = Field(min_length=1, max_length=4_000)
+    context: str = Field(default="", max_length=MAX_CONTEXT_CHARS, description="Diff, logs, stack trace…")
+    options: list[str] = Field(default_factory=list, max_length=6)
+    source: SourceRef = Field(default_factory=SourceRef)
+
+
+class Citation(BaseModel):
+    source: str  # file path relative to the knowledge base, e.g. "ADR-001-tech-stack.md"
+    heading: str = ""
+    snippet: str = ""
+    score: float = 0.0
+
+
+class ToolCallRecord(BaseModel):
+    name: str
+    args: dict[str, object] = Field(default_factory=dict)
+    result_summary: str = ""
+
+
+class TraceStep(BaseModel):
+    node: str
+    status: str = "ok"  # ok | skipped | error | escalated
+    duration_ms: float = 0.0
+    detail: str = ""
+
+
+class Usage(BaseModel):
+    provider: str = "heuristic"
+    model: str = "heuristic"
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+
+
+class VerdictResult(BaseModel):
+    id: str = Field(default_factory=lambda: uuid4().hex)
+    mode: Mode
+    title: str
+    decision: Decision
+    chosen_option: str | None = None
+    confidence: float = Field(ge=0.0, le=1.0)
+    risk_level: RiskLevel
+    reasoning: str
+    recommended_actions: list[str] = Field(default_factory=list)
+    citations: list[Citation] = Field(default_factory=list)
+    tool_calls: list[ToolCallRecord] = Field(default_factory=list)
+    pr_comment_markdown: str = ""
+    adr_markdown: str | None = None
+    escalation_reason: str | None = None
+    injection_detected: bool = False
+    redactions: dict[str, int] = Field(default_factory=dict)
+    trace: list[TraceStep] = Field(default_factory=list)
+    usage: Usage = Field(default_factory=Usage)
+    latency_ms: float = 0.0
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    resolution: EscalationResolution | None = None
+
+
+class IngestedDocument(BaseModel):
+    source: str
+    chunks: int
+    redactions: dict[str, int] = Field(default_factory=dict)
+
+
+class IngestReport(BaseModel):
+    documents: list[IngestedDocument] = Field(default_factory=list)
+    skipped: list[str] = Field(default_factory=list)
+
+    @property
+    def total_chunks(self) -> int:
+        return sum(d.chunks for d in self.documents)
+
+
+class EscalationResolution(BaseModel):
+    """A human ruling on an escalated verdict. Written back to the knowledge base as an ADR."""
+
+    chosen_option: str = Field(min_length=1, max_length=500)
+    note: str = Field(default="", max_length=4_000)
+    resolved_by: str = Field(default="human", max_length=100)
+    resolved_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+VerdictResult.model_rebuild()
