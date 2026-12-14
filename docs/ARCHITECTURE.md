@@ -138,6 +138,8 @@ flowchart LR
   Every same-repo PR gets its own revision with 0 % traffic and a label URL (`<app>---pr-<n>.<env-domain>`),
   commented on the PR and deactivated when it closes. Merges to `main` deploy blue/green: new revision →
   smoke test on its revision URL → traffic switch; the previous revision stays warm for a seconds-long rollback.
+  The production rollout waits for a human approval (GitHub environment `production`), and Azure trusts only
+  OIDC tokens issued to that environment, so no workflow can reach production unapproved.
 - **Why:** reviewers test the real build, with real secrets and model, before merge; a broken build never
   receives users; no second app or environment to pay for (idle revisions scale to zero).
 - **Trade-off:** previews share production secrets and the knowledge base seed, so they are for same-repo
