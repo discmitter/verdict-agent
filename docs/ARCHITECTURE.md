@@ -43,7 +43,7 @@ flowchart LR
     H --> UI
     API --> ENG
     UI --> ENG
-    CLI -- in-process or --url --> ENG
+    CLI -- "in-process or --url" --> ENG
     ENG --> Q
     ENG --> LLM
     ENG --> BUD
