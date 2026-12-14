@@ -32,16 +32,22 @@ from app.ui.render import (
     render_hero,
     render_verdict,
 )
+from app.ui.samples import (
+    EXTRA_SAMPLE,
+    INTEGRATION_NOTE,
+    PRESETS,
+    SAMPLES,
+    Sample,
+    cli_snippet,
+    curl_snippet,
+    example_body,
+    load_preset,
+)
+
+__all__ = ["PRESETS", "build_ui", "load_preset", "require_write_key"]
 
 EVALUATIONS_PER_MINUTE = 10
 WRITES_PER_MINUTE = 5
-EXAMPLES_DIR = Path(__file__).resolve().parents[2] / "examples"
-PRESETS = {  # button label -> examples/*.json (single source of truth shared with the CLI docs)
-    "Low-risk PR: tenacity": "pr_decision.json",
-    "Breaking API change": "pr_breaking_change.json",
-    "Prompt injection": "injection.json",
-    "Incident: DB pool": "incident.json",
-}
 GENERIC_RESOLUTIONS = ["Proceed as proposed", "Reject the change", "Needs a design discussion"]
 
 EngineFactory = Callable[[], VerdictEngine]
@@ -94,11 +100,6 @@ def _cooldown(limiter: SlidingWindowLimiter, request: gr.Request | None, bucket:
         raise gr.Error(f"Public demo cooldown: try again in {int(wait_s) + 1}s.")
 
 
-def load_preset(filename: str) -> tuple[str, str, str, str, str]:
-    ctx = WorkItemContext.model_validate_json((EXAMPLES_DIR / filename).read_text(encoding="utf-8"))
-    return ctx.mode.value, ctx.title, ctx.question, ctx.context, "\n".join(ctx.options)
-
-
 def _parse_form(mode: str, title: str, question: str, context: str, options: str) -> WorkItemContext:
     return WorkItemContext(
         mode=Mode(mode),
@@ -137,49 +138,80 @@ def build_ui(
     return demo
 
 
+SCROLL_TO_STAMP_JS = """() => { if (window.innerWidth < 768)
+  document.querySelector('.verdict-stamp')?.scrollIntoView({behavior: 'smooth', block: 'start'}); }"""
+PRIVATE: dict[str, Any] = {"api_visibility": "private"}
+SNIPPET: dict[str, Any] = {
+    "buttons": ["copy"],
+    "interactive": False,
+    "show_line_numbers": False,
+    "wrap_lines": True,
+}
+
+
+def _sample_card(sample: Sample) -> gr.Button:
+    with gr.Row(equal_height=True, elem_classes="sample-card"):
+        gr.Markdown(f"**{sample.title}**  \n<span class='expect'>{sample.expect}</span>")
+        return gr.Button("Run", variant="primary", size="sm", scale=0, min_width=72)
+
+
+def _integration_accordion() -> None:
+    with gr.Accordion("Call it from your agent — curl · CLI · JSON", open=False):
+        gr.Markdown(INTEGRATION_NOTE)
+        with gr.Tabs():
+            for sample in SAMPLES:
+                with gr.Tab(sample.key):
+                    gr.Code(curl_snippet(sample), language="shell", label="curl", max_lines=16, **SNIPPET)
+                    gr.Code(cli_snippet(sample), language="shell", label="CLI (keyless)", **SNIPPET)
+                    gr.Code(
+                        example_body(sample.filename),
+                        language="json",
+                        label=f"JSON body · examples/{sample.filename}",
+                        max_lines=14,
+                        **SNIPPET,
+                    )
+
+
 def _decide_tab(
     engine_factory: EngineFactory, limiter: SlidingWindowLimiter, provider: str, model_label: str
 ) -> None:
     with gr.Row():
         with gr.Column(scale=5):
-            with gr.Row():
-                buttons = {
-                    label: gr.Button(label, size="sm", variant="secondary")
-                    for label, filename in PRESETS.items()
-                    if (EXAMPLES_DIR / filename).exists()
-                }
-            mode = gr.Radio([m.value for m in Mode], value=Mode.PR_DECISION.value, label="Mode")
-            title = gr.Textbox(label="Title", max_length=200)
-            question = gr.Textbox(label="Question", lines=2, max_length=4_000)
-            context = gr.Code(label="Context (diff, logs, stack trace)", language="markdown", lines=10)
-            options = gr.Textbox(label="Options (one per line, max 6)", lines=3)
-            submit = gr.Button("Get verdict", variant="primary")
+            gr.Markdown("**Try a sample** — one click runs the real engine")
+            run_buttons = {sample: _sample_card(sample) for sample in SAMPLES}
+            run_buttons[EXTRA_SAMPLE] = gr.Button(
+                f"Run: {EXTRA_SAMPLE.title} {EXTRA_SAMPLE.expect}", size="sm", variant="secondary"
+            )
+            with gr.Accordion("Ask your own (or edit the sample)", open=False):
+                mode = gr.Radio(
+                    [
+                        ("PR decision", Mode.PR_DECISION.value),
+                        ("Incident triage", Mode.INCIDENT_TRIAGE.value),
+                    ],
+                    value=Mode.PR_DECISION.value,
+                    label="Mode",
+                )
+                title = gr.Textbox(label="Title", max_length=200)
+                question = gr.Textbox(label="Question", lines=2, max_length=4_000)
+                context = gr.Code(label="Context (diff, logs, stack trace)", language="markdown", lines=8)
+                options = gr.Textbox(label="Options (one per line, max 6)", lines=3)
+                submit = gr.Button("Get verdict", variant="primary")
+            _integration_accordion()
         with gr.Column(scale=6):
             badge = gr.HTML(placeholder_stamp())
-            reasoning = gr.Markdown(label="Reasoning")
-            gr.Markdown("**Recommended actions**")
-            actions = gr.Markdown()
-            citations = gr.Dataframe(headers=["source", "heading", "score"], label="Citations", wrap=True)
-            tool_calls = gr.Dataframe(headers=["tool", "args", "result"], label="Tool calls", wrap=True)
-            trace = gr.Dataframe(
-                headers=["node", "status", "ms", "detail"], label="Trace timeline", wrap=True
-            )
+            details = gr.Markdown()
+            with gr.Accordion("How it decided", open=False) as how:
+                tool_calls = gr.Dataframe(headers=["tool", "args", "result"], label="Tool calls", wrap=True)
+                trace = gr.Dataframe(headers=["node", "status", "ms", "detail"], label="Trace", wrap=True)
             with gr.Accordion("PR comment (Markdown)", open=False):
                 pr_comment = gr.Code(language="markdown", buttons=["copy"])
             with gr.Accordion("ADR draft", open=False):
                 adr = gr.Code(language="markdown", buttons=["copy"])
-            redactions = gr.Markdown()
             with gr.Accordion("Raw JSON", open=False):
                 raw = gr.JSON()
 
     form = [mode, title, question, context, options]
-    outputs = [badge, reasoning, actions, citations, tool_calls, trace, pr_comment, adr, redactions, raw]
-
-    def make_filler(filename: str) -> Callable[[], tuple[str, str, str, str, str]]:
-        return lambda: load_preset(filename)
-
-    for label, button in buttons.items():
-        button.click(make_filler(PRESETS[label]), outputs=form, api_visibility="private")
+    outputs = [badge, details, how, tool_calls, trace, pr_comment, adr, raw]
 
     async def decide(
         mode_v: str, title_v: str, question_v: str, context_v: str, options_v: str, request: gr.Request
@@ -198,8 +230,15 @@ def _decide_tab(
     def pending() -> tuple[Any, ...]:
         return empty_outputs(pending_stamp(model_label))
 
-    submit.click(pending, outputs=outputs, api_visibility="private", queue=False).then(
-        decide, inputs=form, outputs=outputs, api_visibility="private", concurrency_limit=4
+    def make_runner(filename: str) -> Callable[[], tuple[Any, ...]]:
+        return lambda: (*load_preset(filename), *pending())
+
+    for sample, button in run_buttons.items():  # one click: fill the form, show "Deciding…", run
+        button.click(make_runner(sample.filename), outputs=form + outputs, queue=False, **PRIVATE).then(
+            None, js=SCROLL_TO_STAMP_JS, **PRIVATE
+        ).then(decide, inputs=form, outputs=outputs, concurrency_limit=4, **PRIVATE)
+    submit.click(pending, outputs=outputs, queue=False, **PRIVATE).then(
+        decide, inputs=form, outputs=outputs, concurrency_limit=4, **PRIVATE
     )
 
 

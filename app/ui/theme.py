@@ -43,7 +43,7 @@ UI_CSS = """
       --va-ok:#15803d;--va-no:#b91c1c;--va-esc:#b45309;--va-neutral:#475569}
 .dark{--va-ink:#e5e7eb;--va-muted:#9ca3af;--va-line:#30363d;--va-card:#161b22;--va-accent:#22d3ee;
       --va-ok:#4ade80;--va-no:#f87171;--va-esc:#fbbf24;--va-neutral:#9ca3af}
-.gradio-container{max-width:1180px!important}
+.gradio-container{max-width:1180px!important;margin:0 auto!important}
 .va-hero{display:flex;flex-direction:column;gap:6px;padding:4px 2px 0}
 .va-hero .top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px}
 .va-hero .brand{display:inline-flex;align-items:center;gap:8px;color:var(--va-ink)}
@@ -59,8 +59,12 @@ UI_CSS = """
          font:.78rem/1.6 var(--font-mono);color:var(--va-muted)!important;background:var(--va-card)}
 .va-chip.strong{color:var(--va-ink)!important;border-color:var(--va-muted)}
 .va-foot{font-size:.8rem;color:var(--va-muted)!important;margin:2px 0 0}
-.sample-card{border:1px solid var(--va-line)!important;border-radius:8px!important;padding:8px 12px!important;
-             background:var(--va-card)!important}
+.sample-card{border:1px solid var(--va-line)!important;border-radius:8px!important;
+             padding:8px 10px 8px 14px!important;background:var(--va-card)!important;
+             align-items:center!important;gap:10px!important;flex-wrap:nowrap!important}
+.sample-card>*:not(button){background:transparent!important;border:none!important;box-shadow:none!important;
+                           padding:0!important}
+.sample-card .prose{background:transparent!important}
 .sample-card .expect{font:.78rem var(--font-mono);color:var(--va-muted)}
 .sample-card p{margin:0!important}
 .verdict-stamp{--c:var(--va-neutral);background:var(--va-card);border:1px solid var(--va-line);
@@ -79,10 +83,6 @@ UI_CSS = """
 .verdict-stamp.pending .decision{animation:va-pulse 1.2s ease-in-out infinite}
 @keyframes va-pulse{50%{opacity:.35}}
 @media (max-width:480px){.verdict-stamp{padding:12px 14px}.verdict-stamp .decision{font-size:1.35rem}}
-.va-evidence{margin:0;padding-left:1.1rem}
-.va-evidence li{margin:4px 0;color:var(--va-ink)}
-.va-evidence code{font-size:.8rem}
-.va-evidence .score{font:.78rem var(--font-mono);color:var(--va-muted)}
 .va-stats{font-size:.95rem;color:var(--va-ink)}
 .va-stats .sub{color:var(--va-muted);font-size:.85rem}
 """

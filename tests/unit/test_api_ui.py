@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,7 @@ import pytest
 from app.schemas import WorkItemContext
 from app.ui.blocks import PRESETS, build_ui, load_preset, require_write_key
 from app.ui.render import friendly_model, gate_summary, render_badge, render_verdict
+from app.ui.samples import DEMO_URL, EXAMPLES_DIR, SAMPLES, cli_snippet, curl_snippet, example_body
 from tests.unit.fakes import FakeEngine
 
 
@@ -27,6 +30,20 @@ def test_presets_load_into_valid_work_items() -> None:
         )
 
 
+def test_samples_and_snippets_are_valid_work_items() -> None:
+    readme = (EXAMPLES_DIR.parent / "README.md").read_text(encoding="utf-8")
+    assert DEMO_URL in readme  # curl points at the real public demo
+    for sample in SAMPLES:
+        body = example_body(sample.filename)
+        assert json.loads(body) == json.loads((EXAMPLES_DIR / sample.filename).read_text(encoding="utf-8"))
+        WorkItemContext.model_validate_json(body)
+        curl = curl_snippet(sample)
+        heredoc = re.search(r"<<'JSON'\n(.*)\nJSON$", curl, re.S)
+        assert heredoc and WorkItemContext.model_validate_json(heredoc.group(1))
+        assert "<your-key>" in curl and "X-API-Key" in curl and "/api/v1/verdicts" in curl
+        assert f"uv run verdict evaluate examples/{sample.filename}" in cli_snippet(sample)
+
+
 async def test_render_verdict_and_badge_escape_html() -> None:
     engine = FakeEngine()
     verdict = await engine.evaluate(
@@ -36,7 +53,8 @@ async def test_render_verdict_and_badge_escape_html() -> None:
     assert "ESCALATED" in badge
     assert "<script>" not in badge
     outputs = render_verdict(verdict)
-    assert outputs[3] == [["ADR-001-tech-stack.md", "Libraries", 0.9]]
+    assert "`ADR-001-tech-stack.md` · Libraries" in outputs[1]  # evidence list (section leaf only)
+    assert outputs[2]["label"].startswith("How it decided ·")
     assert outputs[-1]["id"] == verdict.id
     assert verdict.id not in badge  # the 32-char id lives in Raw JSON only
     assert 'class="verdict-stamp escalated"' in badge

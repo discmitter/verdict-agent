@@ -1,4 +1,4 @@
-"""Pure render helpers for the Gradio UI (no Gradio state, unit-testable). User-supplied text is escaped."""
+"""Pure render helpers for the Gradio UI (no UI state, unit-testable). User-supplied text is escaped."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ import html
 import json
 from typing import Any
 
-from app.schemas import VerdictResult
+import gradio as gr
+
+from app.schemas import Citation, VerdictResult
 from app.ui.theme import BRAND_GLYPH
 
 REPO_URL = "https://github.com/ziomyslaw/verdict-agent"
@@ -141,27 +143,60 @@ def bullets(items: list[str]) -> str:
     return "\n".join(f"- {item}" for item in items) or "_none_"
 
 
+def render_evidence(citations: list[Citation]) -> str:
+    """Evidence list: document · section leaf (not the repeated parent heading path) · score."""
+    if not citations:
+        return ""
+    rows = [
+        f"- `{c.source}` · {c.heading.split(' > ')[-1] or '(intro)'} · <small>{c.score:.2f}</small>"
+        for c in citations
+    ]
+    return f"**Evidence** · {len(citations)} cited sections\n\n" + "\n".join(rows)
+
+
+def render_redactions(counts: dict[str, int]) -> str:
+    found = {k: n for k, n in counts.items() if n}
+    if not found:
+        return ""
+    detail = ", ".join(f"{k}: {n}" for k, n in found.items())
+    return f"🔒 **{sum(found.values())} items redacted** before reaching the model ({detail})"
+
+
+def render_details(v: VerdictResult) -> str:
+    """Why · next steps · evidence · redactions as one Markdown block (no empty gaps before a verdict)."""
+    parts = [
+        f"**Why**\n\n{v.reasoning}",
+        f"**Next steps**\n\n{bullets(v.recommended_actions)}",
+        render_evidence(v.citations),
+        render_redactions(v.redactions),
+    ]
+    return "\n\n".join(p for p in parts if p)
+
+
+def how_label(v: VerdictResult | None = None) -> str:
+    if v is None:
+        return "How it decided"
+    return f"How it decided · {len(v.trace)} steps · {format_latency(v.latency_ms)}"
+
+
 def render_verdict(v: VerdictResult, configured_provider: str | None = None) -> tuple[Any, ...]:
-    citations = [[c.source, c.heading, round(c.score, 3)] for c in v.citations]
+    """Outputs in UI order: stamp, details, how-it-decided label, tools, trace, PR comment, ADR, raw JSON."""
     tools = [[t.name, json.dumps(t.args, default=str)[:200], t.result_summary[:300]] for t in v.tool_calls]
     trace = [[s.node, s.status, round(s.duration_ms, 1), s.detail[:200]] for s in v.trace]
-    redactions = ", ".join(f"{k}: {n}" for k, n in v.redactions.items() if n) or "none"
     return (
         render_badge(v, configured_provider),
-        v.reasoning,
-        bullets(v.recommended_actions),
-        citations,
+        render_details(v),
+        gr.update(label=how_label(v)),
         tools,
         trace,
         v.pr_comment_markdown,
         v.adr_markdown or "",
-        f"**PII redactions:** {redactions}",
         json.loads(v.model_dump_json()),
     )
 
 
 def empty_outputs(stamp: str) -> tuple[Any, ...]:
-    return (stamp, "", "", [], [], [], "", "", "", {})
+    return (stamp, "", gr.update(label=how_label()), [], [], "", "", {})
 
 
 # ---------------------------------------------------------------- escalations
