@@ -2,9 +2,11 @@ name: Deploy to Azure Container Apps
 
 # GitHub is the source of truth. After CI is green on main:
 #   1. build the image and push it to GHCR, tagged with the commit SHA (free for public repos);
-#   2. if Azure is configured, roll the Container App to that exact image and smoke-test /healthz.
+#   2. if Azure is configured, blue/green: create a new revision with 0 % traffic, smoke-test it on its own
+#      URL, then move 100 % of traffic to it. A failing revision never receives users (zero downtime).
 # Auth to Azure is OIDC (federated credential): no long-lived cloud secret is stored in GitHub.
-# Rollback = re-run this workflow on an older commit, or `az containerapp update --image <older sha tag>`.
+# Rollback (seconds): the previous revision stays active -
+#   az containerapp ingress traffic set -n <app> -g <rg> --revision-weight <previous-revision>=100
 on:
   workflow_run:
     workflows: [CI]
@@ -18,7 +20,7 @@ permissions:
   id-token: write   # OIDC token for azure/login
 
 concurrency:
-  group: deploy
+  group: aca-deploy   # shared with preview.yml: one template change at a time
   cancel-in-progress: false
 
 jobs:
@@ -79,26 +81,44 @@ jobs:
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - if: steps.guard.outputs.run == 'true'
-        name: Roll the Container App to the new image
+        name: Blue/green - new revision, smoke test it, then switch traffic
         shell: bash
         env:
           IMAGE_REF: ${{ steps.image.outputs.ref }}
         run: |
           az extension add --name containerapp --upgrade --only-show-errors -y
-          az containerapp update -n "$ACA_APP" -g "$ACA_RESOURCE_GROUP" --image "$IMAGE_REF" -o none
-          FQDN="$(az containerapp show -n "$ACA_APP" -g "$ACA_RESOURCE_GROUP" \
-            --query properties.configuration.ingress.fqdn -o tsv)"
-          echo "url=https://$FQDN" >> "$GITHUB_ENV"
+          A=(-n "$ACA_APP" -g "$ACA_RESOURCE_GROUP")
+          SUFFIX="g${IMAGE_REF##*:sha-}"
+          NEW="$ACA_APP--$SUFFIX"
+          PREV="$(az containerapp ingress traffic show "${A[@]}" \
+            --query "[?weight==\`100\`].revisionName | [0]" -o tsv)"
+          echo "previous=$PREV new=$NEW"
 
-      - if: steps.guard.outputs.run == 'true'
-        name: Smoke test /healthz (cold start can take a minute)
-        shell: bash
-        run: |
+          az containerapp revision show "${A[@]}" --revision "$NEW" -o none 2>/dev/null \
+            || az containerapp update "${A[@]}" --image "$IMAGE_REF" --revision-suffix "$SUFFIX" -o none
+          REV_FQDN="$(az containerapp revision show "${A[@]}" --revision "$NEW" --query properties.fqdn -o tsv)"
           for i in $(seq 1 30); do
-            body="$(curl -fsS --max-time 20 "$url/healthz" || true)"
-            if echo "$body" | grep -q '"status":"ok"'; then
-              echo "### Deployed: $url — $body" >> "$GITHUB_STEP_SUMMARY"; exit 0
+            body="$(curl -fsS --max-time 20 "https://$REV_FQDN/healthz" || true)"
+            echo "$body" | grep -q '"status":"ok"' && break
+            if [ "$i" = 30 ]; then
+              az containerapp revision deactivate "${A[@]}" --revision "$NEW" -o none
+              echo "::error::$NEW unhealthy ($body); traffic stays on $PREV"; exit 1
             fi
             sleep 10
           done
-          echo "::error::$url/healthz did not report ok within 5 minutes (last: $body)"; exit 1
+
+          az containerapp ingress traffic set "${A[@]}" --revision-weight "$NEW=100" -o none
+          # Keep PREV for instant rollback; deactivate older unlabeled, trafficless revisions.
+          LABELED="$(az containerapp ingress traffic show "${A[@]}" --query "[?label].revisionName" -o tsv)"
+          for r in $(az containerapp revision list "${A[@]}" \
+              --query "[?properties.active && properties.trafficWeight==\`0\`].name" -o tsv); do
+            [ "$r" = "$PREV" ] || echo "$LABELED" | grep -qx "$r" \
+              || az containerapp revision deactivate "${A[@]}" --revision "$r" -o none
+          done
+          FQDN="$(az containerapp show "${A[@]}" --query properties.configuration.ingress.fqdn -o tsv)"
+          body="$(curl -fsS --max-time 60 "https://$FQDN/healthz" || true)"
+          echo "$body" | grep -q '"status":"ok"' || { echo "::error::public URL unhealthy: $body"; exit 1; }
+          {
+            echo "### Deployed $NEW to https://$FQDN"
+            echo "Rollback: \`az containerapp ingress traffic set -n $ACA_APP -g $ACA_RESOURCE_GROUP --revision-weight $PREV=100\`"
+          } >> "$GITHUB_STEP_SUMMARY"

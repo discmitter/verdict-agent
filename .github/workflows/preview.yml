@@ -1,0 +1,124 @@
+name: PR preview
+
+# Every same-repo PR gets its own Container Apps revision with 0 % of production traffic, reachable at a
+# label URL (https://<app>---pr-<n>.<env-domain>). Production traffic is pinned to a named revision by
+# deploy-azure.yml, so a preview can never receive real users. Closing the PR deactivates its revisions.
+# Fork and Dependabot PRs are skipped: they get no OIDC token or package write access.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  pull-requests: write
+
+concurrency:
+  group: aca-deploy   # shared with deploy-azure.yml: one template change at a time
+  cancel-in-progress: false
+
+env:
+  AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  ACA_RESOURCE_GROUP: ${{ vars.ACA_RESOURCE_GROUP }}
+  ACA_APP: ${{ vars.ACA_APP }}
+  PR: ${{ github.event.pull_request.number }}
+
+jobs:
+  preview:
+    if: >-
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' && vars.ACA_APP != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Build and push preview image
+        id: image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          SHA="$(git rev-parse --short=7 HEAD)"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            -t "$IMAGE:pr-$PR-$SHA" .
+          docker push "$IMAGE:pr-$PR-$SHA"
+          echo "ref=$IMAGE:pr-$PR-$SHA" >> "$GITHUB_OUTPUT"
+          echo "suffix=pr$PR-$SHA" >> "$GITHUB_OUTPUT"
+
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy preview revision (0 % traffic) and label it
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+          SUFFIX: ${{ steps.image.outputs.suffix }}
+        run: |
+          az extension add --name containerapp --upgrade --only-show-errors -y
+          A=(-n "$ACA_APP" -g "$ACA_RESOURCE_GROUP")
+          NEW="$ACA_APP--$SUFFIX"
+          az containerapp revision show "${A[@]}" --revision "$NEW" -o none 2>/dev/null \
+            || az containerapp update "${A[@]}" --image "$IMAGE_REF" --revision-suffix "$SUFFIX" -o none
+          REV_FQDN="$(az containerapp revision show "${A[@]}" --revision "$NEW" --query properties.fqdn -o tsv)"
+          for i in $(seq 1 30); do
+            curl -fsS --max-time 20 "https://$REV_FQDN/healthz" | grep -q '"status":"ok"' && break
+            [ "$i" = 30 ] && { echo "::error::preview revision $NEW is not healthy"; exit 1; }
+            sleep 10
+          done
+          az containerapp revision label add "${A[@]}" --label "pr-$PR" --revision "$NEW" --no-prompt -o none
+          # Older revisions of this PR are superseded.
+          for r in $(az containerapp revision list "${A[@]}" \
+              --query "[?properties.active && starts_with(name, '$ACA_APP--pr$PR-') && name != '$NEW'].name" -o tsv); do
+            az containerapp revision deactivate "${A[@]}" --revision "$r" -o none
+          done
+          APP_FQDN="$(az containerapp show "${A[@]}" --query properties.configuration.ingress.fqdn -o tsv)"
+          echo "PREVIEW_URL=https://$ACA_APP---pr-$PR.${APP_FQDN#*.}" >> "$GITHUB_ENV"
+
+      - name: Comment the preview URL on the PR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          body="**Preview** for ${SHA:0:7}: $PREVIEW_URL (0 % production traffic; first request may take ~30 s)"
+          gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body "$body" --edit-last --create-if-none \
+            || gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body "$body"
+          echo "### Preview: $PREVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
+
+  cleanup:
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' && vars.ACA_APP != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Remove the preview label and deactivate its revisions
+        shell: bash
+        run: |
+          az extension add --name containerapp --upgrade --only-show-errors -y
+          A=(-n "$ACA_APP" -g "$ACA_RESOURCE_GROUP")
+          az containerapp revision label remove "${A[@]}" --label "pr-$PR" -o none 2>/dev/null || true
+          for r in $(az containerapp revision list "${A[@]}" \
+              --query "[?properties.active && starts_with(name, '$ACA_APP--pr$PR-')].name" -o tsv); do
+            az containerapp revision deactivate "${A[@]}" --revision "$r" -o none
+          done
+          echo "### Preview pr-$PR removed" >> "$GITHUB_STEP_SUMMARY"

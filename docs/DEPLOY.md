@@ -68,6 +68,12 @@ no cloud password stored in GitHub at all.
 From now on every green push to `main` builds a new image and rolls the app to it, then smoke-tests `/healthz`.
 Manual deploy: **Actions → Deploy to Azure Container Apps → Run workflow**.
 
+### Pull requests get a preview
+
+`preview.yml` builds every same-repo PR and deploys it as a labelled revision with 0 % production traffic; the
+URL is commented on the PR (`https://verdict-agent---pr-<n>.<env-domain>`). Closing the PR deactivates it. Merging
+deploys blue/green (see docs/RUNBOOK.md → Rollback). Recommended: protect `main` (require a PR and green CI).
+
 ## 4. Protect the budget (2 minutes)
 
 Azure portal → **Cost Management → Budgets → Add**: scope `verdict-agent-rg`, 1 USD monthly, e-mail alert at
