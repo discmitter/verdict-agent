@@ -1,0 +1,101 @@
+"""FastAPI dependencies: settings, engine, API-key auth and rate limiting. All overridable in tests."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+from typing import Annotated, Any
+
+from fastapi import Depends, Header, HTTPException, Request, status
+
+from app.api.idempotency import IdempotencyStore
+from app.api.ratelimit import SlidingWindowLimiter, retry_after_header
+from app.engine import VerdictEngine
+
+logger = logging.getLogger("verdict.api")
+
+
+def get_settings_dep() -> Any:
+    from app.core.config import get_settings  # lazy: settings module is owned by the engine package
+
+    return get_settings()
+
+
+def get_engine_dep() -> VerdictEngine:
+    from app.engine import get_engine
+
+    try:
+        return get_engine()
+    except Exception as exc:
+        logger.exception("engine unavailable")
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Engine unavailable, retry later") from exc
+
+
+SettingsDep = Annotated[Any, Depends(get_settings_dep)]
+EngineDep = Annotated[VerdictEngine, Depends(get_engine_dep)]
+
+
+def client_ip(host: str | None, forwarded_for: str | None) -> str:
+    """Rightmost X-Forwarded-For hop (appended by the nearest proxy, e.g. HF Spaces), else the socket peer."""
+    if forwarded_for:
+        hops = [h.strip() for h in forwarded_for.split(",") if h.strip()]
+        if hops:
+            return hops[-1]
+    return host or "unknown"
+
+
+def _valid_key(candidate: str | None, keys: list[str]) -> bool:
+    if not candidate:
+        return False
+    supplied = candidate.encode()
+    # Compare against every key (no early exit) so timing does not reveal which key matched.
+    matches = [hmac.compare_digest(supplied, k.encode()) for k in keys if k]
+    return any(matches)
+
+
+def _limiter(request: Request) -> SlidingWindowLimiter:
+    state = request.app.state
+    if getattr(state, "api_limiter", None) is None:
+        state.api_limiter = SlidingWindowLimiter()
+    return state.api_limiter
+
+
+def get_idempotency_store(request: Request, settings: SettingsDep) -> IdempotencyStore:
+    state = request.app.state
+    if getattr(state, "idempotency_store", None) is None:
+        state.idempotency_store = IdempotencyStore(ttl_s=float(settings.idempotency_ttl_s))
+    return state.idempotency_store
+
+
+async def require_api_key(
+    request: Request,
+    settings: SettingsDep,
+    x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
+) -> str:
+    """Rate-limit (per key, or per IP when unauthenticated), then authenticate. Returns the principal."""
+    keys: list[str] = list(settings.verdict_api_keys or [])
+    authenticated = _valid_key(x_api_key, keys)
+    if authenticated and x_api_key:
+        principal = "key:" + hashlib.sha256(x_api_key.encode()).hexdigest()[:16]
+    else:
+        principal = "ip:" + client_ip(
+            request.client.host if request.client else None, request.headers.get("x-forwarded-for")
+        )
+    wait_s = _limiter(request).hit(principal, int(settings.rate_limit_per_minute))
+    if wait_s:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Rate limit exceeded",
+            headers={"Retry-After": retry_after_header(wait_s)},
+        )
+    if not authenticated:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "Missing or invalid X-API-Key",
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+    return principal
+
+
+Principal = Annotated[str, Depends(require_api_key)]

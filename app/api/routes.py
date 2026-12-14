@@ -1,0 +1,151 @@
+"""/api/v1 routes. Thin layer: validate at the boundary, delegate to the VerdictEngine protocol."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel
+
+from app.api.deps import EngineDep, Principal, get_idempotency_store, require_api_key
+from app.api.idempotency import IdempotencyConflictError, IdempotencyStore, IdempotentRunAbortedError
+from app.schemas import Citation, Decision, EscalationResolution, IngestReport, VerdictResult, WorkItemContext
+
+MAX_UPLOAD_BYTES = 1_000_000
+MAX_UPLOAD_FILES = 20
+_SAFE_MD_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,150}\.md$")
+
+router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_key)])
+
+
+class DocumentList(BaseModel):
+    documents: list[str]
+    count: int
+
+
+def _body_hash(ctx: WorkItemContext) -> str:
+    return hashlib.sha256(ctx.model_dump_json().encode()).hexdigest()
+
+
+@router.post("/verdicts", response_model=VerdictResult, tags=["verdicts"])
+async def create_verdict(
+    ctx: WorkItemContext,
+    response: Response,
+    engine: EngineDep,
+    principal: Principal,
+    store: Annotated[IdempotencyStore, Depends(get_idempotency_store)],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=200)] = None,
+) -> VerdictResult:
+    """Rule on a decision or incident. Send `Idempotency-Key` to make retries safe (replays never re-run)."""
+    if not idempotency_key:
+        return await engine.evaluate(ctx)
+    try:
+        result, replayed = await store.run(
+            f"{principal}:{idempotency_key}", _body_hash(ctx), lambda: engine.evaluate(ctx)
+        )
+    except IdempotencyConflictError:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Idempotency-Key was already used with a different body"
+        ) from None
+    except IdempotentRunAbortedError:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "The original request for this Idempotency-Key was aborted; retry"
+        ) from None
+    if replayed:
+        response.headers["Idempotency-Replayed"] = "true"
+    return result
+
+
+@router.get("/verdicts", response_model=list[VerdictResult], tags=["verdicts"])
+async def list_verdicts(
+    engine: EngineDep,
+    escalated_only: bool = False,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> list[VerdictResult]:
+    return await run_in_threadpool(engine.list_verdicts, escalated_only=escalated_only, limit=limit)
+
+
+@router.get("/verdicts/{verdict_id}", response_model=VerdictResult, tags=["verdicts"])
+async def get_verdict(verdict_id: str, engine: EngineDep) -> VerdictResult:
+    verdict = await run_in_threadpool(engine.get_verdict, verdict_id)
+    if verdict is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Verdict not found")
+    return verdict
+
+
+@router.post("/verdicts/{verdict_id}/resolve", response_model=VerdictResult, tags=["verdicts"])
+async def resolve_verdict(
+    verdict_id: str, resolution: EscalationResolution, engine: EngineDep
+) -> VerdictResult:
+    """Record a human ruling on an ESCALATED verdict; the engine writes it back to the KB as an ADR."""
+    verdict = await run_in_threadpool(engine.get_verdict, verdict_id)
+    if verdict is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Verdict not found")
+    if verdict.decision != Decision.ESCALATED:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only ESCALATED verdicts can be resolved")
+    try:
+        return await run_in_threadpool(engine.resolve_escalation, verdict_id, resolution)
+    except KeyError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Verdict not found") from None
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)[:200]) from None
+
+
+def is_safe_markdown_name(name: str | None) -> bool:
+    """A bare `*.md` filename: no directories, no traversal, no hidden files. Shared with the UI uploader."""
+    if not name or ".." in name:
+        return False
+    return _SAFE_MD_NAME.fullmatch(name) is not None
+
+
+def _validate_filename(name: str | None) -> str:
+    if not name or not is_safe_markdown_name(name):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Each file must be a plain '*.md' filename (letters, digits, '._- ', no paths)",
+        )
+    return name
+
+
+async def _read_markdown(upload: UploadFile) -> tuple[str, str]:
+    name = _validate_filename(upload.filename)
+    raw = await upload.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, f"{name} exceeds {MAX_UPLOAD_BYTES} bytes")
+    try:
+        return name, raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name} is not valid UTF-8") from None
+
+
+@router.post("/knowledge", response_model=IngestReport, tags=["knowledge"])
+async def upload_knowledge(
+    engine: EngineDep, files: Annotated[list[UploadFile], File(description="Markdown files")]
+) -> IngestReport:
+    """Index Markdown documents (≤20 files, ≤1 MB each). Content is PII-redacted by the engine."""
+    if not files or len(files) > MAX_UPLOAD_FILES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Send 1-{MAX_UPLOAD_FILES} files")
+    docs: dict[str, str] = {}
+    for upload in files:
+        name, text = await _read_markdown(upload)
+        docs[name] = text
+    return await run_in_threadpool(engine.ingest_markdown, docs)
+
+
+@router.get("/knowledge", response_model=DocumentList, tags=["knowledge"])
+async def list_knowledge(engine: EngineDep) -> DocumentList:
+    docs = await run_in_threadpool(engine.list_documents)
+    return DocumentList(documents=docs, count=len(docs))
+
+
+@router.get("/knowledge/search", response_model=list[Citation], tags=["knowledge"])
+async def search_knowledge(
+    engine: EngineDep,
+    q: Annotated[str, Query(min_length=1, max_length=1_000)],
+    k: Annotated[int, Query(ge=1, le=20)] = 5,
+) -> list[Citation]:
+    """Retrieval inspector: what the agent would see for this query."""
+    return await run_in_threadpool(engine.search, q, k)

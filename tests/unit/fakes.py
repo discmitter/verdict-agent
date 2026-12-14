@@ -1,0 +1,84 @@
+"""Offline test doubles for the API/UI/CLI surface: a FakeEngine implementing the VerdictEngine protocol."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+
+from app.schemas import (
+    Citation,
+    Decision,
+    EscalationResolution,
+    IngestedDocument,
+    IngestReport,
+    RiskLevel,
+    VerdictResult,
+    WorkItemContext,
+)
+
+
+@dataclass
+class FakeSettings:
+    verdict_api_keys: list[str] = field(default_factory=lambda: ["test-key"])
+    rate_limit_per_minute: int = 1_000
+    idempotency_ttl_s: int = 86_400
+    llm_provider: str = "heuristic"
+    public_demo: bool = False
+
+
+class FakeEngine:
+    """Decision is driven by the title prefix: 'approve…', 'reject…', anything else escalates."""
+
+    def __init__(self, delay_s: float = 0.0) -> None:
+        self.delay_s = delay_s
+        self.evaluate_calls = 0
+        self.verdicts: dict[str, VerdictResult] = {}
+        self.documents: dict[str, str] = {"ADR-001-tech-stack.md": "# Tech stack"}
+
+    async def evaluate(self, ctx: WorkItemContext) -> VerdictResult:
+        self.evaluate_calls += 1
+        if self.delay_s:
+            await asyncio.sleep(self.delay_s)
+        title = ctx.title.lower()
+        if title.startswith("approve"):
+            decision, risk = Decision.APPROVED, RiskLevel.LOW
+        elif title.startswith("reject"):
+            decision, risk = Decision.REJECTED, RiskLevel.MEDIUM
+        else:
+            decision, risk = Decision.ESCALATED, RiskLevel.HIGH
+        verdict = VerdictResult(
+            mode=ctx.mode,
+            title=ctx.title,
+            decision=decision,
+            chosen_option=ctx.options[0] if ctx.options else None,
+            confidence=0.85 if decision != Decision.ESCALATED else 0.4,
+            risk_level=risk,
+            reasoning="fake reasoning",
+            citations=[Citation(source="ADR-001-tech-stack.md", heading="Libraries", score=0.9)],
+            escalation_reason="high risk" if decision == Decision.ESCALATED else None,
+        )
+        self.verdicts[verdict.id] = verdict
+        return verdict
+
+    def ingest_markdown(self, files: dict[str, str]) -> IngestReport:
+        self.documents.update(files)
+        return IngestReport(documents=[IngestedDocument(source=name, chunks=1) for name in files])
+
+    def search(self, query: str, k: int = 5) -> list[Citation]:
+        return [Citation(source=name, heading="", score=0.5) for name in list(self.documents)[:k]]
+
+    def list_documents(self) -> list[str]:
+        return sorted(self.documents)
+
+    def get_verdict(self, verdict_id: str) -> VerdictResult | None:
+        return self.verdicts.get(verdict_id)
+
+    def list_verdicts(self, *, escalated_only: bool = False, limit: int = 50) -> list[VerdictResult]:
+        items = [v for v in self.verdicts.values() if not escalated_only or v.decision == Decision.ESCALATED]
+        return items[:limit]
+
+    def resolve_escalation(self, verdict_id: str, resolution: EscalationResolution) -> VerdictResult:
+        verdict = self.verdicts[verdict_id].model_copy(update={"resolution": resolution})
+        self.verdicts[verdict_id] = verdict
+        self.documents[f"ADR-resolution-{verdict_id[:8]}.md"] = resolution.note
+        return verdict

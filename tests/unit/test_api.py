@@ -1,0 +1,171 @@
+"""API surface tests: auth, idempotency, rate limiting, uploads, health. Offline (FakeEngine)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterator
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api.deps import get_engine_dep, get_settings_dep
+from app.main import create_app
+from tests.unit.fakes import FakeEngine, FakeSettings
+
+AUTH = {"X-API-Key": "test-key"}
+BODY = {"title": "approve tenacity", "question": "Use tenacity?", "options": ["tenacity", "loop"]}
+
+
+def _app(engine: FakeEngine, settings: FakeSettings | None = None) -> FastAPI:
+    app = create_app(with_ui=False, warm_engine=False)
+    app.dependency_overrides[get_engine_dep] = lambda: engine
+    app.dependency_overrides[get_settings_dep] = lambda: settings or FakeSettings()
+    return app
+
+
+@pytest.fixture
+def engine() -> FakeEngine:
+    return FakeEngine()
+
+
+@pytest.fixture
+def client(engine: FakeEngine) -> Iterator[TestClient]:
+    with TestClient(_app(engine)) as c:
+        yield c
+
+
+def test_missing_or_wrong_key_is_401(client: TestClient) -> None:
+    assert client.post("/api/v1/verdicts", json=BODY).status_code == 401
+    assert client.post("/api/v1/verdicts", json=BODY, headers={"X-API-Key": "nope"}).status_code == 401
+    assert client.get("/api/v1/knowledge").status_code == 401
+
+
+def test_empty_key_list_rejects_everyone(engine: FakeEngine) -> None:
+    with TestClient(_app(engine, FakeSettings(verdict_api_keys=[]))) as c:
+        assert c.post("/api/v1/verdicts", json=BODY, headers={"X-API-Key": ""}).status_code == 401
+        assert c.post("/api/v1/verdicts", json=BODY, headers=AUTH).status_code == 401
+
+
+def test_valid_key_returns_verdict(client: TestClient) -> None:
+    r = client.post("/api/v1/verdicts", json=BODY, headers=AUTH)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["decision"] == "APPROVED"
+    assert client.get(f"/api/v1/verdicts/{body['id']}", headers=AUTH).json()["id"] == body["id"]
+    assert client.get("/api/v1/verdicts/missing", headers=AUTH).status_code == 404
+
+
+def test_invalid_body_is_422_json(client: TestClient) -> None:
+    r = client.post("/api/v1/verdicts", json={"title": ""}, headers=AUTH)
+    assert r.status_code == 422
+    assert "detail" in r.json()
+
+
+def test_idempotent_replay_returns_stored_result(client: TestClient, engine: FakeEngine) -> None:
+    headers = {**AUTH, "Idempotency-Key": "abc-1"}
+    first = client.post("/api/v1/verdicts", json=BODY, headers=headers)
+    second = client.post("/api/v1/verdicts", json=BODY, headers=headers)
+    assert first.status_code == second.status_code == 200
+    assert first.json()["id"] == second.json()["id"]
+    assert "Idempotency-Replayed" not in first.headers
+    assert second.headers["Idempotency-Replayed"] == "true"
+    assert engine.evaluate_calls == 1
+
+
+def test_idempotency_key_reuse_with_different_body_is_422(client: TestClient) -> None:
+    headers = {**AUTH, "Idempotency-Key": "abc-2"}
+    assert client.post("/api/v1/verdicts", json=BODY, headers=headers).status_code == 200
+    r = client.post("/api/v1/verdicts", json={**BODY, "question": "other"}, headers=headers)
+    assert r.status_code == 422
+
+
+def test_idempotency_key_too_long_is_422(client: TestClient) -> None:
+    r = client.post("/api/v1/verdicts", json=BODY, headers={**AUTH, "Idempotency-Key": "x" * 201})
+    assert r.status_code == 422
+
+
+async def test_concurrent_duplicates_run_engine_once() -> None:
+    engine = FakeEngine(delay_s=0.2)
+    transport = httpx.ASGITransport(app=_app(engine))
+    headers = {**AUTH, "Idempotency-Key": "concurrent"}
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        responses = await asyncio.gather(
+            *(ac.post("/api/v1/verdicts", json=BODY, headers=headers) for _ in range(3))
+        )
+    assert {r.status_code for r in responses} == {200}
+    assert len({r.json()["id"] for r in responses}) == 1
+    assert sum(r.headers.get("Idempotency-Replayed") == "true" for r in responses) == 2
+    assert engine.evaluate_calls == 1
+
+
+def test_rate_limit_returns_429_with_retry_after(engine: FakeEngine) -> None:
+    with TestClient(_app(engine, FakeSettings(rate_limit_per_minute=2))) as c:
+        assert c.get("/api/v1/knowledge", headers=AUTH).status_code == 200
+        assert c.get("/api/v1/knowledge", headers=AUTH).status_code == 200
+        r = c.get("/api/v1/knowledge", headers=AUTH)
+        assert r.status_code == 429
+        assert int(r.headers["Retry-After"]) >= 1
+
+
+def test_upload_accepts_markdown(client: TestClient, engine: FakeEngine) -> None:
+    files = [("files", ("ADR-009-queues.md", b"# Queues\nUse SQS.", "text/markdown"))]
+    r = client.post("/api/v1/knowledge", files=files, headers=AUTH)
+    assert r.status_code == 200
+    assert r.json()["documents"][0]["source"] == "ADR-009-queues.md"
+    assert "ADR-009-queues.md" in client.get("/api/v1/knowledge", headers=AUTH).json()["documents"]
+
+
+@pytest.mark.parametrize(
+    "name", ["notes.txt", "../evil.md", "..\\evil.md", "a/b.md", ".hidden.md", "x.md.exe"]
+)
+def test_upload_rejects_non_markdown_and_traversal(client: TestClient, engine: FakeEngine, name: str) -> None:
+    r = client.post("/api/v1/knowledge", files=[("files", (name, b"# x", "text/markdown"))], headers=AUTH)
+    assert r.status_code == 422
+    assert not any("evil" in d for d in engine.documents)
+
+
+def test_upload_rejects_oversized_file(client: TestClient) -> None:
+    big = b"#" * 1_000_001
+    r = client.post("/api/v1/knowledge", files=[("files", ("big.md", big, "text/markdown"))], headers=AUTH)
+    assert r.status_code == 413
+
+
+def test_search_and_resolve_escalation(client: TestClient, engine: FakeEngine) -> None:
+    assert client.get("/api/v1/knowledge/search", params={"q": "retries", "k": 1}, headers=AUTH).json()
+    escalated = client.post("/api/v1/verdicts", json={**BODY, "title": "risky"}, headers=AUTH).json()
+    approved = client.post("/api/v1/verdicts", json=BODY, headers=AUTH).json()
+    inbox = client.get("/api/v1/verdicts", params={"escalated_only": True}, headers=AUTH).json()
+    assert [v["id"] for v in inbox] == [escalated["id"]]
+    ruling = {"chosen_option": "tenacity", "note": "ok"}
+    r = client.post(f"/api/v1/verdicts/{escalated['id']}/resolve", json=ruling, headers=AUTH)
+    assert r.status_code == 200
+    assert r.json()["resolution"]["chosen_option"] == "tenacity"
+    assert (
+        client.post(f"/api/v1/verdicts/{approved['id']}/resolve", json=ruling, headers=AUTH).status_code
+        == 409
+    )
+
+
+def test_healthz_is_public(client: TestClient) -> None:
+    r = client.get("/healthz")
+    assert r.status_code == 200
+    assert r.json() | {"version": None} == {
+        "status": "ok",
+        "provider": "heuristic",
+        "documents": 1,
+        "version": None,
+    }
+
+
+def test_unhandled_errors_do_not_leak(engine: FakeEngine) -> None:
+    async def boom(ctx: object) -> None:
+        raise RuntimeError("secret internal detail")
+
+    engine.evaluate = boom  # type: ignore[method-assign,assignment]
+    with TestClient(_app(engine), raise_server_exceptions=False) as c:
+        r = c.post("/api/v1/verdicts", json=BODY, headers=AUTH)
+    assert r.status_code == 500
+    assert "secret" not in r.text
+    assert r.json() == {"detail": "Internal server error"}

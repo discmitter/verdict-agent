@@ -1,0 +1,105 @@
+"""ASGI entrypoint: FastAPI (/api/v1, /docs, /healthz) + Gradio control plane mounted at "/". Port 7860."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from importlib.metadata import PackageNotFoundError, version
+from typing import Any
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
+
+from app.api import router as api_router
+from app.api.deps import get_engine_dep, get_settings_dep
+
+logger = logging.getLogger("verdict.main")
+
+try:
+    __version__ = version("verdict-agent")
+except PackageNotFoundError:  # pragma: no cover - running from a source tree without install
+    __version__ = "0.1.0"
+
+
+async def _warm_engine(app: FastAPI) -> None:
+    """Build the engine (embedder, vector store, seed KB) off the event loop; failures do not block."""
+    try:
+        from app.engine import get_engine
+
+        await asyncio.to_thread(get_engine)
+        app.state.engine_status = "ready"
+        logger.info("engine warm-up complete")
+    except Exception:
+        app.state.engine_status = "error"
+        logger.exception("engine warm-up failed; requests will retry lazily")
+
+
+def _lifespan(warm_engine: bool):  # type: ignore[no-untyped-def]
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if warm_engine:
+            app.state.engine_status = "starting"
+            app.state.warmup_task = asyncio.create_task(_warm_engine(app))
+        yield
+
+    return lifespan
+
+
+async def _unhandled_error(request: Request, exc: Exception) -> JSONResponse:
+    logger.error("unhandled error on %s %s: %s", request.method, request.url.path, type(exc).__name__)
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
+
+def _health_route(app: FastAPI) -> None:
+    @app.get("/healthz", tags=["ops"])
+    async def healthz(request: Request, settings: Any = Depends(get_settings_dep)) -> JSONResponse:  # noqa: B008
+        body: dict[str, Any] = {
+            "status": "ok",
+            "version": __version__,
+            "provider": str(settings.llm_provider),
+            "documents": None,
+        }
+        engine_status = getattr(request.app.state, "engine_status", "ready")
+        if engine_status == "starting":
+            body["status"] = "starting"
+            return JSONResponse(body)
+        engine_factory = request.app.dependency_overrides.get(get_engine_dep, get_engine_dep)
+        try:
+            engine = await run_in_threadpool(engine_factory)
+            body["documents"] = len(await run_in_threadpool(engine.list_documents))
+            request.app.state.engine_status = "ready"
+        except Exception as exc:
+            logger.warning("healthz: engine unavailable (%s)", type(exc).__name__)
+            body["status"] = "degraded"
+            return JSONResponse(body, status_code=503)
+        return JSONResponse(body)
+
+
+def create_app(*, with_ui: bool = True, warm_engine: bool = True) -> FastAPI:
+    app = FastAPI(
+        title="verdict-agent",
+        version=__version__,
+        description=(
+            "Model-agnostic engineering verdict service: resolves low-risk PR decisions and incident triage "
+            "from a Markdown knowledge base, escalating risky calls to a human. Auth: `X-API-Key` header."
+        ),
+        docs_url="/docs",
+        redoc_url=None,
+        lifespan=_lifespan(warm_engine),
+    )
+    app.add_exception_handler(Exception, _unhandled_error)
+    _health_route(app)
+    app.include_router(api_router)
+    if with_ui:  # must come last: the UI is mounted at "/" and would shadow later routes
+        import gradio as gr
+
+        from app.ui import UI_CSS, UI_THEME, build_ui
+
+        app = gr.mount_gradio_app(app, build_ui(), path="/", theme=UI_THEME, css=UI_CSS, footer_links=["api"])
+    return app
+
+
+app = create_app()
