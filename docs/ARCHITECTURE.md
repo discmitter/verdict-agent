@@ -132,6 +132,18 @@ flowchart LR
   disk is ephemeral, and there is no horizontal scaling. All of these are acceptable for a demo and a pilot. The
   API contract is what integrators depend on, so the UI can be replaced without touching callers.
 
+### ADR-A8: Environments - PR previews and blue/green production
+
+- **Decision:** one Container App in multiple-revision mode. Production traffic is pinned to a named revision.
+  Every same-repo PR gets its own revision with 0 % traffic and a label URL (`<app>---pr-<n>.<env-domain>`),
+  commented on the PR and deactivated when it closes. Merges to `main` deploy blue/green: new revision →
+  smoke test on its revision URL → traffic switch; the previous revision stays warm for a seconds-long rollback.
+- **Why:** reviewers test the real build, with real secrets and model, before merge; a broken build never
+  receives users; no second app or environment to pay for (idle revisions scale to zero).
+- **Trade-off:** previews share production secrets and the knowledge base seed, so they are for same-repo
+  PRs only (forks and Dependabot get no OIDC token). A team with external contributors would add a separate
+  staging app with its own keys. Deploys share one concurrency group because they edit one app template.
+
 ### ADR-A4: Offline heuristic provider
 
 - **What:** a deterministic, keyless "LLM" implementing the same provider interface. It does keyword-based

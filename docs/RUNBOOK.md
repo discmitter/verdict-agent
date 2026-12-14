@@ -79,11 +79,13 @@ to shadow mode. Add the case to `tests/evals/golden.json`, fix it, and prove the
 ## Rollback
 
 GitHub is the source of truth; every deploy is an immutable `ghcr.io/<owner>/verdict-agent:sha-<commit>` image.
-1. **Preferred:** `git revert <bad-sha>` on `main` and push. CI runs, and on success `deploy-azure` rolls the
-   app to the reverted image.
-2. **Fast path (seconds, no build):**
-   `az containerapp update -n verdict-agent -g verdict-agent-rg --image ghcr.io/<owner>/verdict-agent:sha-<good>`.
-3. **Revision history:** `az containerapp revision list -n verdict-agent -g verdict-agent-rg -o table`.
+Deploys are blue/green: production traffic is pinned to a named revision, a new revision is smoke-tested on its
+own URL before traffic moves, and the previous revision stays active.
+1. **Fast path (seconds, no build):** move traffic back to the previous revision (the deploy summary prints it):
+   `az containerapp ingress traffic set -n verdict-agent -g verdict-agent-rg --revision-weight <previous>=100`.
+2. **Then fix forward:** `git revert <bad-sha>` in a PR; on merge `deploy-azure` ships the reverted image.
+3. **Revision history:** `az containerapp revision list -n verdict-agent -g verdict-agent-rg -o table`;
+   traffic: `az containerapp ingress traffic show -n verdict-agent -g verdict-agent-rg`.
 4. **Configuration rollback:** Container App secrets are not versioned, so record changes in the PR or ticket that
    motivated them.
 
