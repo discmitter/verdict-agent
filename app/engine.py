@@ -15,7 +15,7 @@ from app.schemas import (
 
 class VerdictEngine(Protocol):
     async def evaluate(self, ctx: WorkItemContext) -> VerdictResult:
-        """Run the full workflow. Never raises for model/tool failures: returns an ESCALATED verdict instead."""
+        """Run the full workflow. Never raises on model/tool failures: returns an ESCALATED verdict."""
         ...
 
     def ingest_markdown(self, files: dict[str, str]) -> IngestReport:

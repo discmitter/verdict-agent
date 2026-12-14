@@ -1,0 +1,245 @@
+"""LLM provider abstraction: a `DecisionModel` runs a bounded tool-calling investigation, then decides.
+
+Implementations:
+- `LangChainDecisionModel` wraps any LangChain chat model (Anthropic / Google) with timeouts, bounded retries,
+  model fallbacks and an optional offline last-resort fallback.
+- `HeuristicDecisionModel` (app.core.heuristic) is deterministic and offline: tests, evals, budget fallback.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from pydantic import BaseModel, Field
+
+from app.core.config import Settings
+from app.core.logging import get_logger, langfuse_callbacks
+from app.core.pricing import cost_usd
+from app.schemas import Citation, Decision, Mode, RiskLevel, Usage
+
+log = get_logger(__name__)
+
+
+class VerdictDraft(BaseModel):
+    """Structured output requested from the model."""
+
+    decision: Decision = Field(description="APPROVED, REJECTED, or ESCALATED when a human must decide.")
+    chosen_option: str | None = Field(
+        default=None, description="The option you choose or recommend (verbatim if options were given)."
+    )
+    confidence: float = Field(ge=0.0, le=1.0, description="Calibrated confidence in the decision, 0..1.")
+    risk_level: RiskLevel = Field(description="LOW, MEDIUM or HIGH according to the knowledge base rules.")
+    reasoning: str = Field(description="Concise justification grounded in the cited knowledge base sources.")
+    recommended_actions: list[str] = Field(default_factory=list, description="Concrete next steps.")
+    cited_sources: list[str] = Field(
+        default_factory=list,
+        description="Knowledge base file names you relied on, e.g. ADR-001-tech-stack.md.",
+    )
+    pr_comment_markdown: str = Field(default="", description="Optional PR comment in Markdown.")
+    adr_markdown: str | None = Field(
+        default=None, description="Optional ADR draft in Markdown when approving."
+    )
+
+
+class MalformedOutputError(RuntimeError):
+    """The model did not return a parseable VerdictDraft."""
+
+
+@dataclass
+class ToolResult:
+    name: str
+    args: dict[str, Any]
+    text: str
+    data: dict[str, Any] = field(default_factory=dict)
+    citations: list[Citation] = field(default_factory=list)
+
+
+class ToolKit(Protocol):
+    def langchain_tools(self) -> list[Any]: ...
+
+    def run(self, name: str, args: dict[str, Any]) -> ToolResult: ...
+
+
+@dataclass
+class DecisionRequest:
+    """Everything a model needs. Text fields are already PII-redacted."""
+
+    mode: Mode
+    title: str
+    question: str
+    context: str
+    options: list[str]
+    citations: list[Citation]
+    injection_markers: list[str] = field(default_factory=list)
+    system_prompt: str = ""
+    investigate_prompt: str = ""
+    decide_prompt: str = ""
+    tool_results: list[ToolResult] = field(default_factory=list)
+
+
+class DecisionModel(Protocol):
+    provider: str
+    model: str
+
+    async def investigate(
+        self, req: DecisionRequest, toolkit: ToolKit, max_iterations: int
+    ) -> tuple[list[ToolResult], Usage]: ...
+
+    async def decide(self, req: DecisionRequest) -> tuple[VerdictDraft, Usage]: ...
+
+
+def add_usage(a: Usage, b: Usage) -> Usage:
+    """Sum tokens and cost; provider and model of the later usage (`b`) win."""
+    return Usage(
+        provider=b.provider,
+        model=b.model,
+        input_tokens=a.input_tokens + b.input_tokens,
+        output_tokens=a.output_tokens + b.output_tokens,
+        cost_usd=round(a.cost_usd + b.cost_usd, 6),
+    )
+
+
+def _usage_from_message(message: Any, provider: str, default_model: str) -> Usage:
+    meta = getattr(message, "usage_metadata", None) or {}
+    response_meta = getattr(message, "response_metadata", None) or {}
+    model = str(response_meta.get("model_name") or response_meta.get("model") or default_model)
+    tokens_in, tokens_out = int(meta.get("input_tokens", 0)), int(meta.get("output_tokens", 0))
+    return Usage(
+        provider=provider,
+        model=model,
+        input_tokens=tokens_in,
+        output_tokens=tokens_out,
+        cost_usd=cost_usd(model, tokens_in, tokens_out),
+    )
+
+
+class LangChainDecisionModel:
+    """Wraps LangChain chat models. Network errors fall through model fallbacks, then the offline fallback."""
+
+    def __init__(
+        self,
+        primary: Any,
+        *,
+        provider: str,
+        model: str,
+        fallbacks: list[Any] | None = None,
+        offline_fallback: DecisionModel | None = None,
+        callbacks: list[Any] | None = None,
+    ) -> None:
+        self.provider = provider
+        self.model = model
+        self._primary = primary
+        self._fallbacks = fallbacks or []
+        self._offline = offline_fallback
+        self._config: dict[str, Any] = {"callbacks": callbacks or [], "run_name": "verdict"}
+
+    def _with_fallbacks(self, build: Any) -> Any:
+        runnable = build(self._primary)
+        if self._fallbacks:
+            runnable = runnable.with_fallbacks([build(m) for m in self._fallbacks])
+        return runnable
+
+    async def investigate(
+        self, req: DecisionRequest, toolkit: ToolKit, max_iterations: int
+    ) -> tuple[list[ToolResult], Usage]:
+        from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+
+        tools = toolkit.langchain_tools()
+        runnable = self._with_fallbacks(lambda m: m.bind_tools(tools))
+        messages: list[Any] = [SystemMessage(req.system_prompt), HumanMessage(req.investigate_prompt)]
+        results: list[ToolResult] = []
+        usage = Usage(provider=self.provider, model=self.model)
+        try:
+            for _ in range(max(0, max_iterations)):
+                ai = await runnable.ainvoke(messages, config=self._config)
+                usage = add_usage(usage, _usage_from_message(ai, self.provider, self.model))
+                tool_calls = list(getattr(ai, "tool_calls", None) or [])
+                if not tool_calls:
+                    break
+                messages.append(ai)
+                for call in tool_calls[:4]:
+                    result = toolkit.run(call["name"], dict(call.get("args") or {}))
+                    results.append(result)
+                    messages.append(ToolMessage(result.text[:4000], tool_call_id=call["id"]))
+        except Exception as exc:
+            if self._offline is None:
+                raise
+            log.warning("llm_investigate_fallback", error=type(exc).__name__)
+            extra, offline_usage = await self._offline.investigate(
+                req, toolkit, max_iterations - len(results)
+            )
+            return results + extra, add_usage(usage, offline_usage)
+        return results, usage
+
+    async def decide(self, req: DecisionRequest) -> tuple[VerdictDraft, Usage]:
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        runnable = self._with_fallbacks(lambda m: m.with_structured_output(VerdictDraft, include_raw=True))
+        messages = [SystemMessage(req.system_prompt), HumanMessage(req.decide_prompt)]
+        try:
+            out = await runnable.ainvoke(messages, config=self._config)
+        except Exception as exc:
+            if self._offline is None:
+                raise
+            log.warning("llm_decide_fallback", error=type(exc).__name__)
+            return await self._offline.decide(req)
+        usage = _usage_from_message(out.get("raw"), self.provider, self.model)
+        parsed = out.get("parsed")
+        if not isinstance(parsed, VerdictDraft):
+            raise MalformedOutputError(f"model output could not be parsed: {out.get('parsing_error')!s:.200}")
+        return parsed, usage
+
+
+def _chat_model(provider: str, settings: Settings, model: str | None = None) -> Any | None:
+    """Build a LangChain chat model with explicit timeout and bounded retries, or None if not configured."""
+    if provider == "anthropic" and settings.anthropic_api_key:
+        from langchain_anthropic import ChatAnthropic
+
+        return ChatAnthropic(  # type: ignore[call-arg]
+            model=model or settings.anthropic_model,
+            api_key=settings.anthropic_api_key,
+            timeout=settings.llm_timeout_s,
+            max_retries=settings.llm_max_retries,
+            max_tokens=2048,
+            temperature=0,
+        )
+    if provider == "google" and settings.google_api_key:
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        return ChatGoogleGenerativeAI(
+            model=model or settings.google_model,
+            google_api_key=settings.google_api_key,
+            timeout=settings.llm_timeout_s,
+            max_retries=settings.llm_max_retries,
+            temperature=0,
+        )
+    return None
+
+
+def build_decision_model(settings: Settings) -> tuple[DecisionModel, list[str]]:
+    """Provider factory. Returns the model plus notes (e.g. why it downgraded to heuristic)."""
+    from app.core.heuristic import HeuristicDecisionModel
+
+    heuristic = HeuristicDecisionModel()
+    if settings.llm_provider == "heuristic":
+        return heuristic, []
+    primary = _chat_model(settings.llm_provider, settings)
+    if primary is None:
+        return heuristic, [f"missing_api_key:{settings.llm_provider}"]
+
+    fallbacks: list[Any] = []
+    if settings.llm_provider == "anthropic" and settings.anthropic_fallback_model:
+        fallbacks.append(_chat_model("anthropic", settings, settings.anthropic_fallback_model))
+    if settings.fallback_provider not in ("heuristic", settings.llm_provider):
+        fallbacks.append(_chat_model(settings.fallback_provider, settings))
+    model_name = settings.anthropic_model if settings.llm_provider == "anthropic" else settings.google_model
+    model = LangChainDecisionModel(
+        primary,
+        provider=settings.llm_provider,
+        model=model_name,
+        fallbacks=[f for f in fallbacks if f is not None],
+        offline_fallback=heuristic if settings.fallback_provider == "heuristic" else None,
+        callbacks=langfuse_callbacks(settings),
+    )
+    return model, []

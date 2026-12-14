@@ -1,0 +1,73 @@
+"""Application settings. Every value comes from the environment (or `.env`); nothing secret lives in code."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+Provider = Literal["heuristic", "anthropic", "google"]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # LLM providers
+    llm_provider: Provider = "heuristic"
+    fallback_provider: Provider = "heuristic"
+    anthropic_api_key: SecretStr | None = None
+    anthropic_model: str = "claude-sonnet-5-5"
+    anthropic_fallback_model: str = "claude-haiku-5-5"
+    google_api_key: SecretStr | None = None
+    google_model: str = "gemini-2.5-flash"
+    llm_timeout_s: float = 60
+    llm_max_retries: int = 2
+    max_tool_iterations: int = 3
+    min_confidence: float = 0.75
+    daily_budget_usd: float = 2.0
+
+    # Retrieval
+    embedding_backend: Literal["fastembed", "hashing"] = "fastembed"
+    qdrant_url: str | None = None
+    qdrant_api_key: SecretStr | None = None
+    qdrant_path: str = "data/qdrant"
+
+    # Storage / knowledge
+    data_dir: str = "data"
+    knowledge_dir: str = "knowledge"
+    seed_on_startup: bool = True
+
+    # API
+    verdict_api_keys: Annotated[list[str], NoDecode] = []
+    public_demo: bool = False
+    idempotency_ttl_s: int = 86_400
+    rate_limit_per_minute: int = 20
+
+    # Observability
+    langfuse_public_key: SecretStr | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_host: str = "https://cloud.langfuse.com"
+    log_level: str = "INFO"
+
+    @field_validator("verdict_api_keys", mode="before")
+    @classmethod
+    def _split_keys(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [k.strip() for k in value.split(",") if k.strip()]
+        return value
+
+    @property
+    def data_path(self) -> Path:
+        return Path(self.data_dir)
+
+    @property
+    def in_memory(self) -> bool:
+        return self.data_dir == ":memory:"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
