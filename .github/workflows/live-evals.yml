@@ -1,0 +1,75 @@
+name: Live evals
+
+# Measures real model quality. Offline CI only gates the pipeline and guardrails (heuristic provider).
+# Costs cents per run (16 cases) and is capped by DAILY_BUDGET_USD.
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: LLM provider to evaluate
+        type: choice
+        options: [anthropic, google]
+        default: anthropic
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-evals
+  cancel-in-progress: false
+
+jobs:
+  live-evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LLM_PROVIDER: ${{ inputs.provider || 'anthropic' }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+      EMBEDDING_BACKEND: fastembed
+      DAILY_BUDGET_USD: "3"
+      VERDICT_EVAL_LIVE: "1"
+      UV_PYTHON: "3.12"
+    steps:
+      - name: Check provider secret
+        id: guard
+        shell: bash
+        run: |
+          if [ "$LLM_PROVIDER" = "google" ]; then key="$GOOGLE_API_KEY"; name=GOOGLE_API_KEY
+          else key="$ANTHROPIC_API_KEY"; name=ANTHROPIC_API_KEY; fi
+          if [ -z "$key" ]; then
+            echo "::notice title=Live evals skipped::Secret $name is not configured."
+            echo "### Live evals skipped: secret \`$name\` is not configured." >> "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.guard.outputs.run == 'true'
+        uses: actions/checkout@v4
+
+      - if: steps.guard.outputs.run == 'true'
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - if: steps.guard.outputs.run == 'true'
+        name: Install dependencies
+        run: uv sync --frozen
+
+      - if: steps.guard.outputs.run == 'true'
+        name: Run live evals (report + step summary; non-zero exit if a gate fails)
+        run: uv run python -m tests.evals.harness --live --out eval-report.json
+
+      - if: always() && steps.guard.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report-live-${{ env.LLM_PROVIDER }}
+          path: eval-report.json
+          if-no-files-found: warn
+          retention-days: 90

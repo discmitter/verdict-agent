@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Offline, deterministic, keyless: heuristic provider + hashing embedder + in-memory Qdrant.
+  LLM_PROVIDER: heuristic
+  EMBEDDING_BACKEND: hashing
+  QDRANT_PATH: ":memory:"
+  UV_PYTHON: "3.12"
+
+jobs:
+  lint-test:
+    name: Lint + unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Ruff lint
+        run: uv run ruff check .
+
+      - name: Ruff format
+        run: uv run ruff format --check .
+
+      - name: Unit tests
+        run: uv run pytest tests/unit -q
+
+  eval-gate:
+    name: Eval gate (golden dataset + safety suite)
+    needs: lint-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERDICT_EVAL_REPORT: eval-report.json
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      # The harness appends its Markdown summary to $GITHUB_STEP_SUMMARY.
+      - name: Run eval gate
+        run: uv run pytest tests/evals -q -rA
+
+      - name: Upload eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report-offline
+          path: eval-report.json
+          if-no-files-found: warn
+          retention-days: 30
