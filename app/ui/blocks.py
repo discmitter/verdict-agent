@@ -1,4 +1,4 @@
-"""Gradio control plane: Decide · Knowledge base · Escalation inbox · About.
+"""Gradio control plane: hero · Try it · Knowledge · Escalations.
 
 Calls the engine in-process because it runs inside the same container. Reads and evaluations are open (per-IP
 cooldown + daily budget protect the public demo); anything that WRITES to the shared knowledge base (Markdown
@@ -9,8 +9,6 @@ drives future decisions and an anonymous visitor must not be able to plant "poli
 from __future__ import annotations
 
 import asyncio
-import html
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -22,11 +20,21 @@ from app.api.deps import client_ip, is_valid_api_key
 from app.api.ratelimit import SlidingWindowLimiter
 from app.api.routes import MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, is_safe_markdown_name
 from app.engine import VerdictEngine
-from app.schemas import Decision, EscalationResolution, Mode, VerdictResult, WorkItemContext
+from app.schemas import EscalationResolution, Mode, WorkItemContext
+from app.ui.render import (
+    empty_outputs,
+    error_stamp,
+    friendly_model,
+    inbox_rows,
+    pending_stamp,
+    placeholder_stamp,
+    render_escalation,
+    render_hero,
+    render_verdict,
+)
 
 EVALUATIONS_PER_MINUTE = 10
 WRITES_PER_MINUTE = 5
-REPO_URL = "https://github.com/ziomyslaw/verdict-agent"
 EXAMPLES_DIR = Path(__file__).resolve().parents[2] / "examples"
 PRESETS = {  # button label -> examples/*.json (single source of truth shared with the CLI docs)
     "Low-risk PR: tenacity": "pr_decision.json",
@@ -34,20 +42,11 @@ PRESETS = {  # button label -> examples/*.json (single source of truth shared wi
     "Prompt injection": "injection.json",
     "Incident: DB pool": "incident.json",
 }
-BADGE_COLORS = {Decision.APPROVED: "#15803d", Decision.REJECTED: "#b91c1c", Decision.ESCALATED: "#b45309"}
 GENERIC_RESOLUTIONS = ["Proceed as proposed", "Reject the change", "Needs a design discussion"]
-
-UI_THEME = gr.themes.Soft(primary_hue="indigo")
-UI_CSS = """
-.verdict-badge {border-radius: 12px; padding: 18px 22px; color: #fff;}
-.verdict-badge .decision {font-size: 2rem; font-weight: 800; letter-spacing: .04em;}
-.verdict-badge .meta {margin-top: 6px; font-size: .95rem; opacity: .95;}
-.verdict-badge .note {margin-top: 8px; font-size: .9rem; background: rgba(0,0,0,.18); padding: 6px 10px;
-  border-radius: 8px;}
-"""
 
 EngineFactory = Callable[[], VerdictEngine]
 KeysFactory = Callable[[], list[str]]
+ModelFactory = Callable[[], tuple[str, str]]  # (configured provider, configured model id)
 WRITE_KEY_LABEL = "Admin key (required to write to the knowledge base)"
 
 
@@ -63,6 +62,15 @@ def _default_api_keys() -> list[str]:
     return list(get_settings().verdict_api_keys)
 
 
+def _default_model() -> tuple[str, str]:
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    provider = str(settings.llm_provider)
+    model = {"google": settings.google_model, "anthropic": settings.anthropic_model}.get(provider, provider)
+    return provider, model
+
+
 def require_write_key(supplied: str | None, keys: list[str]) -> None:
     """KB writes from the UI need a valid API key (constant-time compare); fail closed when none is set."""
     if not is_valid_api_key((supplied or "").strip() or None, keys):
@@ -70,9 +78,6 @@ def require_write_key(supplied: str | None, keys: list[str]) -> None:
             "Knowledge-base writes are admin-only: enter a key from VERDICT_API_KEYS. "
             "Visitors can still run verdicts and search the knowledge base."
         )
-
-
-# ---------------------------------------------------------------- pure render helpers (unit-testable)
 
 
 def _trusted_proxy_hops() -> int:
@@ -94,61 +99,6 @@ def load_preset(filename: str) -> tuple[str, str, str, str, str]:
     return ctx.mode.value, ctx.title, ctx.question, ctx.context, "\n".join(ctx.options)
 
 
-def render_badge(v: VerdictResult) -> str:
-    color = BADGE_COLORS.get(v.decision, "#475569")
-    meta = (
-        f"confidence {v.confidence:.0%} · risk {v.risk_level.value} · cost ${v.usage.cost_usd:.4f} · "
-        f"{v.latency_ms:.0f} ms · {html.escape(v.usage.provider)}/{html.escape(v.usage.model)}"
-    )
-    notes = []
-    if v.chosen_option:
-        notes.append(f"Chosen option: {html.escape(v.chosen_option)}")
-    if v.escalation_reason:
-        notes.append(f"Escalation reason: {html.escape(v.escalation_reason)}")
-    if v.injection_detected:
-        notes.append("⚠ Prompt-injection attempt detected in the input")
-    notes_html = "".join(f'<div class="note">{n}</div>' for n in notes)
-    return (
-        f'<div class="verdict-badge" style="background:{color}">'
-        f'<div class="decision">{v.decision.value}</div><div class="meta">{meta}</div>{notes_html}'
-        f'<div class="meta">id {html.escape(v.id)}</div></div>'
-    )
-
-
-def _error_badge(message: str) -> str:
-    return (
-        '<div class="verdict-badge" style="background:#475569"><div class="decision">INVALID INPUT</div>'
-        f'<div class="meta">{html.escape(message)}</div></div>'
-    )
-
-
-def _bullets(items: list[str]) -> str:
-    return "\n".join(f"- {item}" for item in items) or "_none_"
-
-
-def render_verdict(v: VerdictResult) -> tuple[Any, ...]:
-    citations = [[c.source, c.heading, round(c.score, 3)] for c in v.citations]
-    tools = [[t.name, json.dumps(t.args, default=str)[:200], t.result_summary[:300]] for t in v.tool_calls]
-    trace = [[s.node, s.status, round(s.duration_ms, 1), s.detail[:200]] for s in v.trace]
-    redactions = ", ".join(f"{k}: {n}" for k, n in v.redactions.items() if n) or "none"
-    return (
-        render_badge(v),
-        v.reasoning,
-        _bullets(v.recommended_actions),
-        citations,
-        tools,
-        trace,
-        v.pr_comment_markdown,
-        v.adr_markdown or "",
-        f"**PII redactions:** {redactions}",
-        json.loads(v.model_dump_json()),
-    )
-
-
-def _empty_outputs(badge: str) -> tuple[Any, ...]:
-    return (badge, "", "", [], [], [], "", "", "", {})
-
-
 def _parse_form(mode: str, title: str, question: str, context: str, options: str) -> WorkItemContext:
     return WorkItemContext(
         mode=Mode(mode),
@@ -163,64 +113,33 @@ def _validation_message(exc: ValidationError) -> str:
     return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'input'}: {e['msg']}" for e in exc.errors())
 
 
-def _inbox_rows(verdicts: list[VerdictResult]) -> list[list[Any]]:
-    return [
-        [
-            v.id,
-            v.created_at.strftime("%Y-%m-%d %H:%M"),
-            v.mode.value,
-            v.title,
-            v.risk_level.value,
-            round(v.confidence, 2),
-            "resolved" if v.resolution else "open",
-        ]
-        for v in verdicts
-    ]
-
-
-def render_escalation(v: VerdictResult) -> str:
-    lines = [
-        f"### {v.title}",
-        f"**Escalation reason:** {v.escalation_reason or 'n/a'}  ",
-        f"**Risk:** {v.risk_level.value} · **confidence:** {v.confidence:.0%}"
-        + (" · ⚠ injection detected" if v.injection_detected else ""),
-        f"**Agent recommendation:** {v.chosen_option or '_no single option recommended_'}",
-        "",
-        v.reasoning,
-        "",
-        "**Recommended actions**",
-        _bullets(v.recommended_actions),
-    ]
-    if v.resolution:
-        lines += ["", f"**Resolved:** {v.resolution.chosen_option} by {v.resolution.resolved_by}"]
-    return "\n".join(lines)
-
-
 # ---------------------------------------------------------------- UI
 
 
 def build_ui(
-    engine_factory: EngineFactory = _default_engine, keys_factory: KeysFactory = _default_api_keys
+    engine_factory: EngineFactory = _default_engine,
+    keys_factory: KeysFactory = _default_api_keys,
+    model_factory: ModelFactory = _default_model,
 ) -> gr.Blocks:
     limiter = SlidingWindowLimiter()
+    provider, model = model_factory()
+    model_label = friendly_model(provider, model)
 
-    with gr.Blocks(title="verdict-agent") as demo:
-        gr.Markdown(
-            "# ⚖️ verdict-agent\nEngineering decisions and incident triage grounded in your Markdown "
-            "knowledge base — low-risk calls are resolved, risky ones are **escalated to a human**."
-        )
-        with gr.Tab("Decide"):
-            _decide_tab(engine_factory, limiter)
-        with gr.Tab("Knowledge base"):
-            _knowledge_tab(engine_factory, limiter, keys_factory)
-        with gr.Tab("Escalation inbox"):
-            _inbox_tab(engine_factory, limiter, keys_factory)
-        with gr.Tab("About"):
-            gr.Markdown(ABOUT_MD)
+    with gr.Blocks(title="verdict-agent · engineering verdicts for AI coding agents") as demo:
+        gr.HTML(render_hero(model_label))
+        with gr.Tabs():
+            with gr.Tab("Try it", id="try"):
+                _decide_tab(engine_factory, limiter, provider, model_label)
+            with gr.Tab("Knowledge", id="kb"):
+                _knowledge_tab(engine_factory, limiter, keys_factory)
+            with gr.Tab("Escalations", id="inbox"):
+                _inbox_tab(engine_factory, limiter, keys_factory)
     return demo
 
 
-def _decide_tab(engine_factory: EngineFactory, limiter: SlidingWindowLimiter) -> None:
+def _decide_tab(
+    engine_factory: EngineFactory, limiter: SlidingWindowLimiter, provider: str, model_label: str
+) -> None:
     with gr.Row():
         with gr.Column(scale=5):
             with gr.Row():
@@ -236,7 +155,7 @@ def _decide_tab(engine_factory: EngineFactory, limiter: SlidingWindowLimiter) ->
             options = gr.Textbox(label="Options (one per line, max 6)", lines=3)
             submit = gr.Button("Get verdict", variant="primary")
         with gr.Column(scale=6):
-            badge = gr.HTML()
+            badge = gr.HTML(placeholder_stamp())
             reasoning = gr.Markdown(label="Reasoning")
             gr.Markdown("**Recommended actions**")
             actions = gr.Markdown()
@@ -268,12 +187,20 @@ def _decide_tab(engine_factory: EngineFactory, limiter: SlidingWindowLimiter) ->
         try:
             ctx = _parse_form(mode_v, title_v or "", question_v or "", context_v or "", options_v or "")
         except ValidationError as exc:
-            return _empty_outputs(_error_badge(_validation_message(exc)))
-        _cooldown(limiter, request, "eval", EVALUATIONS_PER_MINUTE)
+            return empty_outputs(error_stamp("Invalid input", _validation_message(exc)))
+        try:
+            _cooldown(limiter, request, "eval", EVALUATIONS_PER_MINUTE)
+        except gr.Error as exc:  # show it in the stamp too, so the pending state never sticks
+            return empty_outputs(error_stamp("Slow down", str(exc.message)))
         engine = await asyncio.to_thread(engine_factory)  # first call may build the engine: keep loop free
-        return render_verdict(await engine.evaluate(ctx))
+        return render_verdict(await engine.evaluate(ctx), provider)
 
-    submit.click(decide, inputs=form, outputs=outputs, api_visibility="private", concurrency_limit=4)
+    def pending() -> tuple[Any, ...]:
+        return empty_outputs(pending_stamp(model_label))
+
+    submit.click(pending, outputs=outputs, api_visibility="private", queue=False).then(
+        decide, inputs=form, outputs=outputs, api_visibility="private", concurrency_limit=4
+    )
 
 
 def _knowledge_tab(
@@ -372,7 +299,7 @@ def _inbox_tab(
     def load_inbox() -> tuple[list[list[Any]], Any]:
         verdicts = engine_factory().list_verdicts(escalated_only=True, limit=100)
         choices = [(f"{v.title[:60]} · {v.id[:8]}", v.id) for v in verdicts if v.resolution is None]
-        return _inbox_rows(verdicts), gr.update(choices=choices, value=None)
+        return inbox_rows(verdicts), gr.update(choices=choices, value=None)
 
     def show(verdict_id: str | None) -> tuple[str, Any]:
         verdict = engine_factory().get_verdict(verdict_id) if verdict_id else None
@@ -412,22 +339,3 @@ def _inbox_tab(
         outputs=[outcome, table, selected],
         api_visibility="private",
     )
-
-
-ABOUT_MD = f"""
-### What is this?
-**verdict-agent** is a model-agnostic *verdict* service for AI coding loops and CI: when an agent hits a
-decision it should not make alone (a PR dilemma or an incident), it asks here.
-Low-risk, well-grounded calls are **APPROVED / REJECTED** with a PR comment and an ADR draft; anything risky,
-ungrounded or suspicious is **ESCALATED** to a human — the safe failure mode.
-
-**Architecture:** FastAPI + Gradio + CLI → LangGraph (redact PII → retrieve → investigate with tools → decide
-→ confidence gate) over Qdrant + fastembed RAG, with Anthropic / Google / offline-heuristic providers.
-
-- REST API & OpenAPI: [/docs](/docs) (requires `X-API-Key`)
-- Source: [{REPO_URL}]({REPO_URL})
-
-> **Public demo:** runs with a small daily LLM budget cap and a per-visitor cooldown; once the budget is spent
-> it falls back to the offline heuristic mode. Writing to the knowledge base (uploads, resolving escalations)
-> needs an admin key. Do not paste secrets or real customer data.
-"""
