@@ -24,6 +24,7 @@ class FakeSettings:
     idempotency_ttl_s: int = 86_400
     llm_provider: str = "heuristic"
     public_demo: bool = False
+    trusted_proxy_hops: int = 0
 
 
 class FakeEngine:

@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 Provider = Literal["heuristic", "anthropic", "google"]
@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     public_demo: bool = False
     idempotency_ttl_s: int = 86_400
     rate_limit_per_minute: int = 20
+    # Reverse proxies in front of the app that append to X-Forwarded-For. 0 = ignore the header (it is
+    # client-controlled and would let anyone rotate their rate-limit identity); 1 on Hugging Face Spaces.
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=5)
 
     # Observability
     langfuse_public_key: SecretStr | None = None

@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.api.deps import get_engine_dep, get_settings_dep
+from app.api.deps import client_ip, get_engine_dep, get_settings_dep
 from app.main import create_app
 from tests.unit.fakes import FakeEngine, FakeSettings
 
@@ -169,3 +169,26 @@ def test_unhandled_errors_do_not_leak(engine: FakeEngine) -> None:
     assert r.status_code == 500
     assert "secret" not in r.text
     assert r.json() == {"detail": "Internal server error"}
+
+
+@pytest.mark.parametrize(
+    ("forwarded", "hops", "expected"),
+    [
+        ("6.6.6.6, 1.2.3.4", 0, "10.0.0.1"),  # untrusted header ignored by default
+        ("6.6.6.6, 1.2.3.4", 1, "1.2.3.4"),  # one proxy appended the real client
+        ("6.6.6.6, 1.2.3.4, 10.9.9.9", 2, "1.2.3.4"),
+        ("1.2.3.4", 2, "10.0.0.1"),  # shorter than the proxy chain: do not trust it
+        (None, 1, "10.0.0.1"),
+    ],
+)
+def test_client_ip_trusts_only_configured_proxy_hops(forwarded: str | None, hops: int, expected: str) -> None:
+    assert client_ip("10.0.0.1", forwarded, hops) == expected
+
+
+def test_spoofed_forwarded_for_does_not_bypass_rate_limit(engine: FakeEngine) -> None:
+    with TestClient(_app(engine, FakeSettings(rate_limit_per_minute=2))) as c:
+        codes = [
+            c.get("/api/v1/knowledge", headers={"X-Forwarded-For": f"203.0.113.{i}"}).status_code
+            for i in range(4)
+        ]
+    assert codes[:2] == [401, 401] and codes[2:] == [429, 429]

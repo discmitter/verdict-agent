@@ -75,10 +75,16 @@ def require_write_key(supplied: str | None, keys: list[str]) -> None:
 # ---------------------------------------------------------------- pure render helpers (unit-testable)
 
 
+def _trusted_proxy_hops() -> int:
+    from app.core.config import get_settings
+
+    return get_settings().trusted_proxy_hops
+
+
 def _cooldown(limiter: SlidingWindowLimiter, request: gr.Request | None, bucket: str, limit: int) -> None:
     host = request.client.host if request is not None and request.client else None
     forwarded = request.headers.get("x-forwarded-for") if request is not None else None
-    wait_s = limiter.hit(f"{bucket}:{client_ip(host, forwarded)}", limit)
+    wait_s = limiter.hit(f"{bucket}:{client_ip(host, forwarded, _trusted_proxy_hops())}", limit)
     if wait_s:
         raise gr.Error(f"Public demo cooldown: try again in {int(wait_s) + 1}s.")
 

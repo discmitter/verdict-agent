@@ -36,12 +36,17 @@ SettingsDep = Annotated[Any, Depends(get_settings_dep)]
 EngineDep = Annotated[VerdictEngine, Depends(get_engine_dep)]
 
 
-def client_ip(host: str | None, forwarded_for: str | None) -> str:
-    """Rightmost X-Forwarded-For hop (appended by the nearest proxy, e.g. HF Spaces), else the socket peer."""
-    if forwarded_for:
+def client_ip(host: str | None, forwarded_for: str | None, trusted_hops: int = 0) -> str:
+    """Client address for rate limiting.
+
+    X-Forwarded-For is client-controlled: only the last `trusted_hops` entries come from our own proxies.
+    With N trusted proxies the client is the N-th entry from the right; anything left of it is attacker input.
+    With 0 trusted hops (or a header shorter than expected) the socket peer is used.
+    """
+    if trusted_hops > 0 and forwarded_for:
         hops = [h.strip() for h in forwarded_for.split(",") if h.strip()]
-        if hops:
-            return hops[-1]
+        if len(hops) >= trusted_hops:
+            return hops[-trusted_hops]
     return host or "unknown"
 
 
@@ -80,7 +85,9 @@ async def require_api_key(
         principal = "key:" + hashlib.sha256(x_api_key.encode()).hexdigest()[:16]
     else:
         principal = "ip:" + client_ip(
-            request.client.host if request.client else None, request.headers.get("x-forwarded-for")
+            request.client.host if request.client else None,
+            request.headers.get("x-forwarded-for"),
+            int(getattr(settings, "trusted_proxy_hops", 0)),
         )
     wait_s = _limiter(request).hit(principal, int(settings.rate_limit_per_minute))
     if wait_s:

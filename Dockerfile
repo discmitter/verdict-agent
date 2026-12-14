@@ -17,7 +17,7 @@ ENV HOME=/home/user \
     FASTEMBED_CACHE_PATH=/home/user/.cache/fastembed \
     HF_HOME=/home/user/.cache/huggingface \
     GRADIO_ANALYTICS_ENABLED=False \
-    PUBLIC_DEMO=true \
+    PUBLIC_DEMO=true     TRUSTED_PROXY_HOPS=1 \
     DATA_DIR=/home/user/app/data
 
 WORKDIR /home/user/app
