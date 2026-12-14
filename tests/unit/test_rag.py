@@ -48,6 +48,16 @@ def test_chunker_splits_long_sections() -> None:
     assert all(len(c.text) <= 800 for c in chunks)
 
 
+def test_search_returns_one_citation_per_section() -> None:
+    store = _store()
+    body = "\n\n".join(f"Retry budget rule {i}: " + "retry backoff jitter " * 15 for i in range(8))
+    store.ingest({"ADR-7.md": f"# ADR-7\n\n## Retries\n\n{body}\n\n## Timeouts\n\nretry timeouts"})
+    hits = store.search("retry backoff jitter budget", k=5, min_score=0.0)
+    keys = [(c.source, c.heading) for c in hits]
+    assert len(keys) == len(set(keys)) == 2  # the split "Retries" section is cited once
+    assert hits == sorted(hits, key=lambda c: -c.score)
+
+
 def test_hashing_embedder_is_deterministic_and_normalised() -> None:
     emb = HashingEmbedder()
     a, b = emb.embed_query("retry flaky calls"), emb.embed_query("retry flaky calls")

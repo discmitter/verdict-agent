@@ -40,6 +40,16 @@ def normalize_source(path: str) -> str | None:
     return "/".join(parts)
 
 
+def dedupe_citations(citations: list[Citation]) -> list[Citation]:
+    """One citation per (source, heading), keeping the best-scoring chunk; sorted by score, descending."""
+    best: dict[tuple[str, str], Citation] = {}
+    for c in citations:
+        key = (c.source, c.heading)
+        if key not in best or c.score > best[key].score:
+            best[key] = c
+    return sorted(best.values(), key=lambda c: -c.score)
+
+
 class KnowledgeStore:
     def __init__(self, client: QdrantClient, embedder: Embedder, redactor: PIIRedactor | None = None) -> None:
         self._client = client
@@ -124,12 +134,12 @@ class KnowledgeStore:
             response = self._client.query_points(
                 self.collection,
                 query=vector,
-                limit=k,
+                limit=k * 3,  # over-fetch: long sections are split into several chunks under one heading
                 score_threshold=threshold,
                 query_filter=self._source_filter(source) if source else None,
                 with_payload=True,
             )
-        return [self._citation(p.payload or {}, p.score) for p in response.points]
+        return dedupe_citations([self._citation(p.payload or {}, p.score) for p in response.points])[:k]
 
     @staticmethod
     def _citation(payload: dict[str, Any], score: float) -> Citation:

@@ -14,7 +14,7 @@ from app.core.logging import get_logger
 from app.core.redaction import PIIRedactor, merge_counts
 from app.graph import markdown, prompts
 from app.graph.tools import KnowledgeToolKit
-from app.rag.store import KnowledgeStore
+from app.rag.store import KnowledgeStore, dedupe_citations
 from app.schemas import Citation, Decision, Mode, RiskLevel, ToolCallRecord, TraceStep, Usage, WorkItemContext
 
 log = get_logger(__name__)
@@ -69,13 +69,7 @@ def _ms(start: float) -> float:
 
 
 def merge_citations(*groups: list[Citation], limit: int = MAX_CITATIONS) -> list[Citation]:
-    best: dict[tuple[str, str], Citation] = {}
-    for group in groups:
-        for c in group:
-            key = (c.source, c.heading)
-            if key not in best or c.score > best[key].score:
-                best[key] = c
-    return sorted(best.values(), key=lambda c: -c.score)[:limit]
+    return dedupe_citations([c for group in groups for c in group])[:limit]
 
 
 def select_citations(citations: list[Citation], cited_sources: list[str]) -> list[Citation]:
