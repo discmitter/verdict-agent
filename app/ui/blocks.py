@@ -198,7 +198,7 @@ def _decide_tab(
             run_buttons[EXTRA_SAMPLE] = gr.Button(
                 f"Run: {EXTRA_SAMPLE.title} {EXTRA_SAMPLE.expect}", size="sm", variant="secondary"
             )
-            with gr.Accordion("Ask your own (or edit the sample)", open=False):
+            with gr.Accordion("Ask your own (or edit the sample)", open=True):
                 mode = gr.Radio(
                     [
                         ("PR decision", Mode.PR_DECISION.value),

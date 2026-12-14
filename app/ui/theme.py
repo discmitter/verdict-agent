@@ -73,17 +73,17 @@ UI_CSS = """
 .verdict-stamp.approved{--c:var(--va-ok)}
 .verdict-stamp.rejected{--c:var(--va-no)}
 .verdict-stamp.escalated{--c:var(--va-esc)}
-.verdict-stamp .decision{display:inline-block;font:700 1.8rem/1 var(--font-mono);letter-spacing:.12em;
-               color:var(--c)!important;border:3px double var(--c);padding:6px 12px;transform:rotate(-2deg);
+.verdict-stamp .decision{display:inline-block;font:700 1rem/1 var(--font-mono);letter-spacing:.12em;
+               color:var(--c)!important;border:3px double var(--c);padding:6px 12px;
                text-transform:uppercase;max-width:100%}
 .verdict-stamp .meta,.verdict-stamp .note{color:var(--va-muted)!important;font-size:.9rem;margin-top:10px}
 .verdict-stamp .note strong{color:var(--va-ink)!important}
 .verdict-stamp .note.warn strong{color:var(--va-esc)!important}
 .verdict-stamp.placeholder{border-left-color:var(--va-line);color:var(--va-muted)}
-.verdict-stamp.placeholder .decision{font-size:1.1rem;border-style:dashed;border-width:2px}
+.verdict-stamp.placeholder .decision{border-style:dashed;border-width:2px}
 .verdict-stamp.pending .decision{animation:va-pulse 1.2s ease-in-out infinite}
 @keyframes va-pulse{50%{opacity:.35}}
-@media (max-width:480px){.verdict-stamp{padding:12px 14px}.verdict-stamp .decision{font-size:1.35rem}}
+@media (max-width:480px){.verdict-stamp{padding:12px 14px}}
 .va-table{--font-mono:var(--font)}
 .va-table table{font-size:.85rem!important}
 @media (max-width:640px){.va-table{overflow-x:auto!important}.va-table .table-container{min-width:560px}}
