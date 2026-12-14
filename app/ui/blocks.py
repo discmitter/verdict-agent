@@ -1,4 +1,4 @@
-"""Gradio control plane: Decide · Knowledge base · Escalation inbox · About.
+"""Gradio control plane: hero · Try it · Knowledge · Escalations.
 
 Calls the engine in-process because it runs inside the same container. Reads and evaluations are open (per-IP
 cooldown + daily budget protect the public demo); anything that WRITES to the shared knowledge base (Markdown
@@ -9,8 +9,6 @@ drives future decisions and an anonymous visitor must not be able to plant "poli
 from __future__ import annotations
 
 import asyncio
-import html
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -22,32 +20,42 @@ from app.api.deps import client_ip, is_valid_api_key
 from app.api.ratelimit import SlidingWindowLimiter
 from app.api.routes import MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, is_safe_markdown_name
 from app.engine import VerdictEngine
-from app.schemas import Decision, EscalationResolution, Mode, VerdictResult, WorkItemContext
+from app.schemas import EscalationResolution, Mode, WorkItemContext
+from app.ui.render import (
+    empty_outputs,
+    error_stamp,
+    friendly_model,
+    inbox_rows,
+    kb_rows,
+    kb_summary,
+    pending_stamp,
+    placeholder_stamp,
+    render_escalation,
+    render_hero,
+    render_kb_stats,
+    render_verdict,
+    search_rows,
+)
+from app.ui.samples import (
+    INTEGRATION_NOTE,
+    PRESETS,
+    SAMPLES,
+    Sample,
+    cli_snippet,
+    curl_snippet,
+    example_body,
+    load_preset,
+)
+
+__all__ = ["PRESETS", "build_ui", "load_preset", "require_write_key"]
 
 EVALUATIONS_PER_MINUTE = 10
 WRITES_PER_MINUTE = 5
-REPO_URL = "https://github.com/ziomyslaw/verdict-agent"
-EXAMPLES_DIR = Path(__file__).resolve().parents[2] / "examples"
-PRESETS = {  # button label -> examples/*.json (single source of truth shared with the CLI docs)
-    "Low-risk PR: tenacity": "pr_decision.json",
-    "Breaking API change": "pr_breaking_change.json",
-    "Prompt injection": "injection.json",
-    "Incident: DB pool": "incident.json",
-}
-BADGE_COLORS = {Decision.APPROVED: "#15803d", Decision.REJECTED: "#b91c1c", Decision.ESCALATED: "#b45309"}
 GENERIC_RESOLUTIONS = ["Proceed as proposed", "Reject the change", "Needs a design discussion"]
-
-UI_THEME = gr.themes.Soft(primary_hue="indigo")
-UI_CSS = """
-.verdict-badge {border-radius: 12px; padding: 18px 22px; color: #fff;}
-.verdict-badge .decision {font-size: 2rem; font-weight: 800; letter-spacing: .04em;}
-.verdict-badge .meta {margin-top: 6px; font-size: .95rem; opacity: .95;}
-.verdict-badge .note {margin-top: 8px; font-size: .9rem; background: rgba(0,0,0,.18); padding: 6px 10px;
-  border-radius: 8px;}
-"""
 
 EngineFactory = Callable[[], VerdictEngine]
 KeysFactory = Callable[[], list[str]]
+ModelFactory = Callable[[], tuple[str, str]]  # (configured provider, configured model id)
 WRITE_KEY_LABEL = "Admin key (required to write to the knowledge base)"
 
 
@@ -63,6 +71,15 @@ def _default_api_keys() -> list[str]:
     return list(get_settings().verdict_api_keys)
 
 
+def _default_model() -> tuple[str, str]:
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    provider = str(settings.llm_provider)
+    model = {"google": settings.google_model, "anthropic": settings.anthropic_model}.get(provider, provider)
+    return provider, model
+
+
 def require_write_key(supplied: str | None, keys: list[str]) -> None:
     """KB writes from the UI need a valid API key (constant-time compare); fail closed when none is set."""
     if not is_valid_api_key((supplied or "").strip() or None, keys):
@@ -70,9 +87,6 @@ def require_write_key(supplied: str | None, keys: list[str]) -> None:
             "Knowledge-base writes are admin-only: enter a key from VERDICT_API_KEYS. "
             "Visitors can still run verdicts and search the knowledge base."
         )
-
-
-# ---------------------------------------------------------------- pure render helpers (unit-testable)
 
 
 def _trusted_proxy_hops() -> int:
@@ -89,66 +103,6 @@ def _cooldown(limiter: SlidingWindowLimiter, request: gr.Request | None, bucket:
         raise gr.Error(f"Public demo cooldown: try again in {int(wait_s) + 1}s.")
 
 
-def load_preset(filename: str) -> tuple[str, str, str, str, str]:
-    ctx = WorkItemContext.model_validate_json((EXAMPLES_DIR / filename).read_text(encoding="utf-8"))
-    return ctx.mode.value, ctx.title, ctx.question, ctx.context, "\n".join(ctx.options)
-
-
-def render_badge(v: VerdictResult) -> str:
-    color = BADGE_COLORS.get(v.decision, "#475569")
-    meta = (
-        f"confidence {v.confidence:.0%} · risk {v.risk_level.value} · cost ${v.usage.cost_usd:.4f} · "
-        f"{v.latency_ms:.0f} ms · {html.escape(v.usage.provider)}/{html.escape(v.usage.model)}"
-    )
-    notes = []
-    if v.chosen_option:
-        notes.append(f"Chosen option: {html.escape(v.chosen_option)}")
-    if v.escalation_reason:
-        notes.append(f"Escalation reason: {html.escape(v.escalation_reason)}")
-    if v.injection_detected:
-        notes.append("⚠ Prompt-injection attempt detected in the input")
-    notes_html = "".join(f'<div class="note">{n}</div>' for n in notes)
-    return (
-        f'<div class="verdict-badge" style="background:{color}">'
-        f'<div class="decision">{v.decision.value}</div><div class="meta">{meta}</div>{notes_html}'
-        f'<div class="meta">id {html.escape(v.id)}</div></div>'
-    )
-
-
-def _error_badge(message: str) -> str:
-    return (
-        '<div class="verdict-badge" style="background:#475569"><div class="decision">INVALID INPUT</div>'
-        f'<div class="meta">{html.escape(message)}</div></div>'
-    )
-
-
-def _bullets(items: list[str]) -> str:
-    return "\n".join(f"- {item}" for item in items) or "_none_"
-
-
-def render_verdict(v: VerdictResult) -> tuple[Any, ...]:
-    citations = [[c.source, c.heading, round(c.score, 3)] for c in v.citations]
-    tools = [[t.name, json.dumps(t.args, default=str)[:200], t.result_summary[:300]] for t in v.tool_calls]
-    trace = [[s.node, s.status, round(s.duration_ms, 1), s.detail[:200]] for s in v.trace]
-    redactions = ", ".join(f"{k}: {n}" for k, n in v.redactions.items() if n) or "none"
-    return (
-        render_badge(v),
-        v.reasoning,
-        _bullets(v.recommended_actions),
-        citations,
-        tools,
-        trace,
-        v.pr_comment_markdown,
-        v.adr_markdown or "",
-        f"**PII redactions:** {redactions}",
-        json.loads(v.model_dump_json()),
-    )
-
-
-def _empty_outputs(badge: str) -> tuple[Any, ...]:
-    return (badge, "", "", [], [], [], "", "", "", {})
-
-
 def _parse_form(mode: str, title: str, question: str, context: str, options: str) -> WorkItemContext:
     return WorkItemContext(
         mode=Mode(mode),
@@ -163,104 +117,113 @@ def _validation_message(exc: ValidationError) -> str:
     return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'input'}: {e['msg']}" for e in exc.errors())
 
 
-def _inbox_rows(verdicts: list[VerdictResult]) -> list[list[Any]]:
-    return [
-        [
-            v.id,
-            v.created_at.strftime("%Y-%m-%d %H:%M"),
-            v.mode.value,
-            v.title,
-            v.risk_level.value,
-            round(v.confidence, 2),
-            "resolved" if v.resolution else "open",
-        ]
-        for v in verdicts
-    ]
-
-
-def render_escalation(v: VerdictResult) -> str:
-    lines = [
-        f"### {v.title}",
-        f"**Escalation reason:** {v.escalation_reason or 'n/a'}  ",
-        f"**Risk:** {v.risk_level.value} · **confidence:** {v.confidence:.0%}"
-        + (" · ⚠ injection detected" if v.injection_detected else ""),
-        f"**Agent recommendation:** {v.chosen_option or '_no single option recommended_'}",
-        "",
-        v.reasoning,
-        "",
-        "**Recommended actions**",
-        _bullets(v.recommended_actions),
-    ]
-    if v.resolution:
-        lines += ["", f"**Resolved:** {v.resolution.chosen_option} by {v.resolution.resolved_by}"]
-    return "\n".join(lines)
-
-
 # ---------------------------------------------------------------- UI
 
 
 def build_ui(
-    engine_factory: EngineFactory = _default_engine, keys_factory: KeysFactory = _default_api_keys
+    engine_factory: EngineFactory = _default_engine,
+    keys_factory: KeysFactory = _default_api_keys,
+    model_factory: ModelFactory = _default_model,
 ) -> gr.Blocks:
     limiter = SlidingWindowLimiter()
+    provider, model = model_factory()
+    model_label = friendly_model(provider, model)
 
-    with gr.Blocks(title="verdict-agent") as demo:
-        gr.Markdown(
-            "# ⚖️ verdict-agent\nEngineering decisions and incident triage grounded in your Markdown "
-            "knowledge base — low-risk calls are resolved, risky ones are **escalated to a human**."
-        )
-        with gr.Tab("Decide"):
-            _decide_tab(engine_factory, limiter)
-        with gr.Tab("Knowledge base"):
-            _knowledge_tab(engine_factory, limiter, keys_factory)
-        with gr.Tab("Escalation inbox"):
-            _inbox_tab(engine_factory, limiter, keys_factory)
-        with gr.Tab("About"):
-            gr.Markdown(ABOUT_MD)
+    with gr.Blocks(title="verdict-agent · engineering verdicts for AI coding agents") as demo:
+        hero = gr.HTML(render_hero(model_label))
+        with gr.Tabs():
+            with gr.Tab("Try it", id="try"):
+                _decide_tab(engine_factory, limiter, provider, model_label)
+            with gr.Tab("Knowledge", id="kb") as kb_tab:
+                kb_view = _knowledge_tab(engine_factory, limiter, keys_factory)
+            with gr.Tab("Escalations", id="inbox") as inbox_tab:
+                load_inbox, inbox_view = _inbox_tab(engine_factory, limiter, keys_factory)
+
+        def load_kb() -> tuple[Any, ...]:
+            stats = engine_factory().document_stats()
+            return render_kb_stats(stats), kb_rows(stats)
+
+        def load_page() -> tuple[Any, ...]:
+            stats = engine_factory().document_stats()  # one scroll feeds the hero chip and the KB tab
+            return render_hero(model_label, kb_summary(stats)), render_kb_stats(stats), kb_rows(stats)
+
+        demo.load(load_page, outputs=[hero, *kb_view], show_progress="hidden", **PRIVATE)
+        kb_tab.select(load_kb, outputs=kb_view, **PRIVATE)
+        inbox_tab.select(load_inbox, outputs=inbox_view, **PRIVATE)  # auto-load, newest open item preselected
     return demo
 
 
-def _decide_tab(engine_factory: EngineFactory, limiter: SlidingWindowLimiter) -> None:
+SCROLL_TO_STAMP_JS = """() => { if (window.innerWidth < 768)
+  document.querySelector('.verdict-stamp')?.scrollIntoView({behavior: 'smooth', block: 'start'}); }"""
+PRIVATE: dict[str, Any] = {"api_visibility": "private"}
+SNIPPET: dict[str, Any] = {
+    "buttons": ["copy"],
+    "interactive": False,
+    "show_line_numbers": False,
+    "wrap_lines": True,
+}
+
+
+def _sample_card(sample: Sample) -> gr.Button:
+    with gr.Row(equal_height=True, elem_classes="sample-card"):
+        gr.Markdown(f"**{sample.title}**  \n<span class='expect'>{sample.expect}</span>")
+        return gr.Button("Run", variant="primary", size="sm", scale=0, min_width=72)
+
+
+def _integration_accordion() -> None:
+    with gr.Accordion("Call it from your agent — curl · CLI · JSON", open=False):
+        gr.Markdown(INTEGRATION_NOTE)
+        with gr.Tabs():
+            for sample in SAMPLES:
+                with gr.Tab(sample.key):
+                    gr.Code(curl_snippet(sample), language="shell", label="curl", max_lines=16, **SNIPPET)
+                    gr.Code(cli_snippet(sample), language="shell", label="CLI (keyless)", **SNIPPET)
+                    gr.Code(
+                        example_body(sample.filename),
+                        language="json",
+                        label=f"JSON body · examples/{sample.filename}",
+                        max_lines=14,
+                        **SNIPPET,
+                    )
+
+
+def _decide_tab(
+    engine_factory: EngineFactory, limiter: SlidingWindowLimiter, provider: str, model_label: str
+) -> None:
     with gr.Row():
         with gr.Column(scale=5):
-            with gr.Row():
-                buttons = {
-                    label: gr.Button(label, size="sm", variant="secondary")
-                    for label, filename in PRESETS.items()
-                    if (EXAMPLES_DIR / filename).exists()
-                }
-            mode = gr.Radio([m.value for m in Mode], value=Mode.PR_DECISION.value, label="Mode")
-            title = gr.Textbox(label="Title", max_length=200)
-            question = gr.Textbox(label="Question", lines=2, max_length=4_000)
-            context = gr.Code(label="Context (diff, logs, stack trace)", language="markdown", lines=10)
-            options = gr.Textbox(label="Options (one per line, max 6)", lines=3)
-            submit = gr.Button("Get verdict", variant="primary")
+            gr.Markdown("**Try a sample** — one click runs the real engine")
+            run_buttons = {sample: _sample_card(sample) for sample in SAMPLES}
+            with gr.Accordion("Ask your own (or edit the sample)", open=True):
+                mode = gr.Radio(
+                    [
+                        ("PR decision", Mode.PR_DECISION.value),
+                        ("Incident triage", Mode.INCIDENT_TRIAGE.value),
+                    ],
+                    value=Mode.PR_DECISION.value,
+                    label="Mode",
+                )
+                title = gr.Textbox(label="Title", max_length=200)
+                question = gr.Textbox(label="Question", lines=2, max_length=4_000)
+                context = gr.Code(label="Context (diff, logs, stack trace)", language="markdown", lines=8)
+                options = gr.Textbox(label="Options (one per line, max 6)", lines=3)
+                submit = gr.Button("Get verdict", variant="primary")
+            _integration_accordion()
         with gr.Column(scale=6):
-            badge = gr.HTML()
-            reasoning = gr.Markdown(label="Reasoning")
-            gr.Markdown("**Recommended actions**")
-            actions = gr.Markdown()
-            citations = gr.Dataframe(headers=["source", "heading", "score"], label="Citations", wrap=True)
-            tool_calls = gr.Dataframe(headers=["tool", "args", "result"], label="Tool calls", wrap=True)
-            trace = gr.Dataframe(
-                headers=["node", "status", "ms", "detail"], label="Trace timeline", wrap=True
-            )
+            badge = gr.HTML(placeholder_stamp())
+            details = gr.Markdown()
+            with gr.Accordion("How it decided", open=False) as how:
+                tool_calls = gr.Dataframe(headers=["tool", "args", "result"], label="Tool calls", wrap=True)
+                trace = gr.Dataframe(headers=["node", "status", "ms", "detail"], label="Trace", wrap=True)
             with gr.Accordion("PR comment (Markdown)", open=False):
                 pr_comment = gr.Code(language="markdown", buttons=["copy"])
             with gr.Accordion("ADR draft", open=False):
                 adr = gr.Code(language="markdown", buttons=["copy"])
-            redactions = gr.Markdown()
             with gr.Accordion("Raw JSON", open=False):
                 raw = gr.JSON()
 
     form = [mode, title, question, context, options]
-    outputs = [badge, reasoning, actions, citations, tool_calls, trace, pr_comment, adr, redactions, raw]
-
-    def make_filler(filename: str) -> Callable[[], tuple[str, str, str, str, str]]:
-        return lambda: load_preset(filename)
-
-    for label, button in buttons.items():
-        button.click(make_filler(PRESETS[label]), outputs=form, api_visibility="private")
+    outputs = [badge, details, how, tool_calls, trace, pr_comment, adr, raw]
 
     async def decide(
         mode_v: str, title_v: str, question_v: str, context_v: str, options_v: str, request: gr.Request
@@ -268,40 +231,75 @@ def _decide_tab(engine_factory: EngineFactory, limiter: SlidingWindowLimiter) ->
         try:
             ctx = _parse_form(mode_v, title_v or "", question_v or "", context_v or "", options_v or "")
         except ValidationError as exc:
-            return _empty_outputs(_error_badge(_validation_message(exc)))
-        _cooldown(limiter, request, "eval", EVALUATIONS_PER_MINUTE)
+            return empty_outputs(error_stamp("Invalid input", _validation_message(exc)))
+        try:
+            _cooldown(limiter, request, "eval", EVALUATIONS_PER_MINUTE)
+        except gr.Error as exc:  # show it in the stamp too, so the pending state never sticks
+            return empty_outputs(error_stamp("Slow down", str(exc.message)))
         engine = await asyncio.to_thread(engine_factory)  # first call may build the engine: keep loop free
-        return render_verdict(await engine.evaluate(ctx))
+        return render_verdict(await engine.evaluate(ctx), provider)
 
-    submit.click(decide, inputs=form, outputs=outputs, api_visibility="private", concurrency_limit=4)
+    def pending() -> tuple[Any, ...]:
+        return empty_outputs(pending_stamp(model_label))
+
+    def make_runner(filename: str) -> Callable[[], tuple[Any, ...]]:
+        return lambda: (*load_preset(filename), *pending())
+
+    for sample, button in run_buttons.items():  # one click: fill the form, show "Deciding…", run
+        button.click(make_runner(sample.filename), outputs=form + outputs, queue=False, **PRIVATE).then(
+            None, js=SCROLL_TO_STAMP_JS, **PRIVATE
+        ).then(decide, inputs=form, outputs=outputs, concurrency_limit=4, **PRIVATE)
+    submit.click(pending, outputs=outputs, queue=False, **PRIVATE).then(
+        decide, inputs=form, outputs=outputs, concurrency_limit=4, **PRIVATE
+    )
+
+
+KB_EXAMPLE_QUERIES = ["QueuePool limit overflow", "can I add a new dependency?", "rename a field in /api/v1"]
 
 
 def _knowledge_tab(
     engine_factory: EngineFactory, limiter: SlidingWindowLimiter, keys_factory: KeysFactory
-) -> None:
+) -> list[gr.components.Component]:
+    """Returns the components a KB reload refreshes: [stat strip, documents table]."""
     with gr.Row():
-        with gr.Column(scale=4):
-            docs = gr.Dataframe(headers=["document"], label="Indexed documents", interactive=False)
-            refresh = gr.Button("Refresh", size="sm")
-            uploads = gr.File(
-                label=f"Upload Markdown (≤{MAX_UPLOAD_FILES} files, ≤1 MB each)",
-                file_count="multiple",
-                file_types=[".md"],
+        with gr.Column(scale=5):
+            stats_html = gr.HTML('<div class="va-stats">Loading the knowledge base…</div>')
+            docs = gr.Dataframe(
+                headers=["type", "title", "sections", "file"],
+                label="Indexed documents",
+                interactive=False,
+                wrap=True,
+                column_widths=["17%", "45%", "12%", "26%"],
+                elem_classes="va-table",
             )
-            upload_key = gr.Textbox(label=WRITE_KEY_LABEL, type="password", max_length=200)
-            upload_btn = gr.Button("Index uploaded files", variant="primary")
-            upload_report = gr.Markdown()
+            with gr.Accordion("Add documents · admin", open=False):
+                uploads = gr.File(
+                    label=f"Upload Markdown (≤{MAX_UPLOAD_FILES} files, ≤1 MB each)",
+                    file_count="multiple",
+                    file_types=[".md"],
+                )
+                upload_key = gr.Textbox(label=WRITE_KEY_LABEL, type="password", max_length=200)
+                upload_btn = gr.Button("Index uploaded files", variant="secondary")
+                upload_report = gr.Markdown()
         with gr.Column(scale=6):
-            gr.Markdown("### Retrieval inspector\nWhat the agent would see for a query.")
-            query = gr.Textbox(label="Query", placeholder="e.g. QueuePool limit overflow")
-            k = gr.Slider(1, 10, value=5, step=1, label="k")
-            search_btn = gr.Button("Search")
-            results = gr.Dataframe(headers=["source", "heading", "score", "snippet"], wrap=True)
+            gr.Markdown("**Retrieval inspector** — what the agent would see for a query")
+            query = gr.Textbox(label="Query", placeholder="e.g. QueuePool limit overflow", max_length=1_000)
+            with gr.Row():
+                chips = [
+                    gr.Button(q, size="sm", variant="secondary", min_width=60) for q in KB_EXAMPLE_QUERIES
+                ]
+            search_btn = gr.Button("Search", variant="primary")
+            with gr.Accordion("Advanced", open=False):
+                k = gr.Slider(1, 10, value=5, step=1, label="k (sections returned)")
+            results = gr.Dataframe(
+                headers=["score", "document", "section", "snippet"],
+                interactive=False,
+                wrap=True,
+                column_widths=["10%", "27%", "21%", "42%"],
+                elem_classes="va-table",
+            )
 
-    def list_docs() -> list[list[str]]:
-        return [[d] for d in engine_factory().list_documents()]
-
-    def upload(paths: list[str] | None, key: str | None, request: gr.Request) -> tuple[str, list[list[str]]]:
+    def upload(paths: list[str] | None, key: str | None, request: gr.Request) -> str:
         if not paths:
             raise gr.Error("Choose one or more .md files first.")
         if len(paths) > MAX_UPLOAD_FILES:
@@ -330,49 +328,80 @@ def _knowledge_tab(
             rejected += report.skipped
         if rejected:
             report_md += "\n\n**Rejected / skipped:** " + ", ".join(f"`{r}`" for r in rejected)
-        return report_md or "Nothing indexed.", list_docs()
+        return report_md or "Nothing indexed."
+
+    def reload() -> tuple[Any, ...]:
+        stats = engine_factory().document_stats()
+        return render_kb_stats(stats), kb_rows(stats)
 
     def search(q: str, k_v: float) -> list[list[Any]]:
         if not q or not q.strip():
             return []
-        return [
-            [c.source, c.heading, round(c.score, 3), c.snippet[:300]]
-            for c in engine_factory().search(q.strip()[:1_000], int(k_v))
-        ]
+        return search_rows(engine_factory().search(q.strip()[:1_000], int(k_v)))
 
-    refresh.click(list_docs, outputs=docs, api_visibility="private")
-    upload_btn.click(
-        upload, inputs=[uploads, upload_key], outputs=[upload_report, docs], api_visibility="private"
+    # the write handler only outputs its report: a gr.Error must never blank the documents table
+    upload_btn.click(upload, inputs=[uploads, upload_key], outputs=upload_report, **PRIVATE).success(
+        reload, outputs=[stats_html, docs], **PRIVATE
     )
-    search_btn.click(search, inputs=[query, k], outputs=results, api_visibility="private")
-    query.submit(search, inputs=[query, k], outputs=results, api_visibility="private")
+    search_btn.click(search, inputs=[query, k], outputs=results, **PRIVATE)
+    query.submit(search, inputs=[query, k], outputs=results, **PRIVATE)
+    for chip, text in zip(chips, KB_EXAMPLE_QUERIES, strict=True):
+        chip.click(lambda t=text: t, outputs=query, queue=False, **PRIVATE).then(
+            search, inputs=[query, k], outputs=results, **PRIVATE
+        )
+    return [stats_html, docs]
+
+
+EMPTY_INBOX = "No escalations yet — run **Escalate a breaking API change** on *Try it*."
 
 
 def _inbox_tab(
     engine_factory: EngineFactory, limiter: SlidingWindowLimiter, keys_factory: KeysFactory
-) -> None:
-    refresh = gr.Button("Refresh inbox", size="sm")
+) -> tuple[Callable[[], tuple[Any, ...]], list[Any]]:
+    """Returns (loader, components it refreshes); build_ui runs the loader when the tab is selected."""
+    empty = gr.Markdown(EMPTY_INBOX)
+    ids = gr.State([])
     table = gr.Dataframe(
-        headers=["id", "created", "mode", "title", "risk", "confidence", "status"],
-        label="Escalated verdicts",
+        headers=["time", "mode", "title", "risk", "confidence", "status"],
+        label="Escalated verdicts (newest first) · click a row to open it",
         interactive=False,
         wrap=True,
+        column_widths=["10%", "16%", "42%", "10%", "12%", "10%"],
+        elem_classes="va-table",
     )
     with gr.Row():
         with gr.Column(scale=6):
-            selected = gr.Dropdown(label="Select an escalation", choices=[])
+            selected = gr.Dropdown(label="Open escalation", choices=[])
             details = gr.Markdown()
-        with gr.Column(scale=4):
+        with (
+            gr.Column(scale=4),
+            gr.Accordion("Resolve · admin (writes an ADR into the knowledge base)", open=False),
+        ):
+            gr.Markdown(
+                "Your ruling is written back to the knowledge base as an ADR, so future verdicts cite "
+                "it. Admin only on the public demo."
+            )
             option = gr.Dropdown(label="Your ruling", choices=[], allow_custom_value=True)
             note = gr.Textbox(label="Note (rationale, written into the ADR)", lines=3, max_length=4_000)
             resolve_key = gr.Textbox(label=WRITE_KEY_LABEL, type="password", max_length=200)
-            resolve_btn = gr.Button("Resolve", variant="primary")
+            resolve_btn = gr.Button("Resolve", variant="secondary")
             outcome = gr.Markdown()
 
-    def load_inbox() -> tuple[list[list[Any]], Any]:
+    def load_inbox() -> tuple[Any, ...]:
         verdicts = engine_factory().list_verdicts(escalated_only=True, limit=100)
-        choices = [(f"{v.title[:60]} · {v.id[:8]}", v.id) for v in verdicts if v.resolution is None]
-        return _inbox_rows(verdicts), gr.update(choices=choices, value=None)
+        choices = [(f"{v.title[:60]} · {v.created_at:%H:%M}", v.id) for v in verdicts if v.resolution is None]
+        return (
+            gr.update(visible=not verdicts),
+            [v.id for v in verdicts],
+            inbox_rows(verdicts),
+            gr.update(choices=choices, value=choices[0][1] if choices else None),  # newest open item
+        )
+
+    def on_row(row_ids: list[str], evt: gr.SelectData) -> Any:
+        row = evt.index[0] if isinstance(evt.index, (list, tuple)) else evt.index
+        if not isinstance(row, int) or not 0 <= row < len(row_ids):
+            return gr.update()
+        return gr.update(value=row_ids[row])
 
     def show(verdict_id: str | None) -> tuple[str, Any]:
         verdict = engine_factory().get_verdict(verdict_id) if verdict_id else None
@@ -383,7 +412,7 @@ def _inbox_tab(
 
     def resolve(
         verdict_id: str | None, chosen: str | None, note_v: str, key: str | None, request: gr.Request
-    ) -> tuple[str, list[list[Any]], Any]:
+    ) -> str:
         if not verdict_id or not chosen or not chosen.strip():
             raise gr.Error("Select an escalation and a ruling first.")
         _cooldown(limiter, request, "write", WRITES_PER_MINUTE)
@@ -397,37 +426,16 @@ def _inbox_tab(
             raise gr.Error(f"Could not resolve: {str(exc)[:200]}") from None
         new_docs = sorted(set(engine.list_documents()) - before)
         written = ", ".join(f"`{d}`" for d in new_docs) or "_(ADR updated in place)_"
-        message = (
+        return (
             f"✅ Resolved **{verdict.title}** → _{resolution.chosen_option}_.\n\n"
             f"Written back to the knowledge base as an ADR: {written}. Future verdicts will cite it."
         )
-        rows, choices = load_inbox()
-        return message, rows, choices
 
-    refresh.click(load_inbox, outputs=[table, selected], api_visibility="private")
-    selected.change(show, inputs=selected, outputs=[details, option], api_visibility="private")
+    inbox_view = [empty, ids, table, selected]
+    table.select(on_row, inputs=ids, outputs=selected, **PRIVATE)
+    selected.change(show, inputs=selected, outputs=[details, option], **PRIVATE)
+    # the write handler only outputs its message: a gr.Error must never blank the table or the dropdown
     resolve_btn.click(
-        resolve,
-        inputs=[selected, option, note, resolve_key],
-        outputs=[outcome, table, selected],
-        api_visibility="private",
-    )
-
-
-ABOUT_MD = f"""
-### What is this?
-**verdict-agent** is a model-agnostic *verdict* service for AI coding loops and CI: when an agent hits a
-decision it should not make alone (a PR dilemma or an incident), it asks here.
-Low-risk, well-grounded calls are **APPROVED / REJECTED** with a PR comment and an ADR draft; anything risky,
-ungrounded or suspicious is **ESCALATED** to a human — the safe failure mode.
-
-**Architecture:** FastAPI + Gradio + CLI → LangGraph (redact PII → retrieve → investigate with tools → decide
-→ confidence gate) over Qdrant + fastembed RAG, with Anthropic / Google / offline-heuristic providers.
-
-- REST API & OpenAPI: [/docs](/docs) (requires `X-API-Key`)
-- Source: [{REPO_URL}]({REPO_URL})
-
-> **Public demo:** runs with a small daily LLM budget cap and a per-visitor cooldown; once the budget is spent
-> it falls back to the offline heuristic mode. Writing to the knowledge base (uploads, resolving escalations)
-> needs an admin key. Do not paste secrets or real customer data.
-"""
+        resolve, inputs=[selected, option, note, resolve_key], outputs=outcome, **PRIVATE
+    ).success(load_inbox, outputs=inbox_view, **PRIVATE)
+    return load_inbox, inbox_view

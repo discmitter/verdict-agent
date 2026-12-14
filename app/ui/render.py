@@ -1,0 +1,286 @@
+"""Pure render helpers for the Gradio UI (no UI state, unit-testable). User-supplied text is escaped."""
+
+from __future__ import annotations
+
+import html
+import json
+from collections import Counter
+from typing import Any
+
+import gradio as gr
+
+from app.schemas import Citation, DocumentStats, VerdictResult
+from app.ui.theme import BRAND_GLYPH
+
+REPO_URL = "https://github.com/ziomyslaw/verdict-agent"
+ARCHITECTURE_URL = f"{REPO_URL}/blob/main/docs/ARCHITECTURE.md"
+OFFLINE_MODEL = "offline demo model"
+MODE_LABELS = {"pr_decision": "PR decision", "incident_triage": "Incident triage"}
+_MODEL_REQUESTED = "model requested escalation:"
+_GATE_PREFIXES = (  # reasons added by the confidence gate in app.graph.nodes
+    "malformed model output",
+    "prompt-injection",
+    "insufficient grounding",
+    "risk level",
+    "confidence ",
+)
+
+
+# ---------------------------------------------------------------- model / numbers in plain words
+
+
+def friendly_model(provider: str, model: str = "") -> str:
+    """'google', 'gemini-flash-lite-latest' -> 'Gemini Flash-Lite'. Never shows raw ids to visitors."""
+    provider, name = provider.lower(), model.lower()
+    if provider == "heuristic":
+        return OFFLINE_MODEL
+    families = {
+        "google": ("Gemini", [("flash-lite", "Flash-Lite"), ("flash", "Flash"), ("pro", "Pro")]),
+        "anthropic": ("Claude", [("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus")]),
+    }
+    if provider not in families:
+        return provider.title() or "unknown model"
+    family, tiers = families[provider]
+    tier = next((label for key, label in tiers if key in name), "")
+    return f"{family} {tier}".strip()
+
+
+def format_latency(ms: float) -> str:
+    return f"{ms:.0f} ms" if ms < 1_000 else f"{ms / 1_000:.1f} s"
+
+
+def gate_summary(reason: str) -> str:
+    """Keep only the confidence-gate part of an escalation reason; the model's reasoning is shown below it."""
+    if not reason.startswith(_MODEL_REQUESTED):
+        return reason
+    gates = [part for part in reason.split("; ")[1:] if part.startswith(_GATE_PREFIXES)]
+    return "; ".join(["the model asked for a human", *gates])
+
+
+# ---------------------------------------------------------------- hero
+
+
+def render_hero(model_label: str, kb_summary: str = "") -> str:
+    kb_chip = f'<span class="va-chip strong">{html.escape(kb_summary)}</span>' if kb_summary else ""
+    return (
+        '<div class="va-hero"><div class="top">'
+        f'<span class="brand">{BRAND_GLYPH}<span class="mark">verdict<b>·</b>agent</span></span>'
+        f'<nav class="links"><a href="{REPO_URL}" target="_blank" rel="noopener">GitHub</a> · '
+        '<a href="/docs" target="_blank">API docs</a> · '
+        f'<a href="{ARCHITECTURE_URL}" target="_blank" rel="noopener">Architecture</a></nav></div>'
+        '<p class="pitch">An engineering-decision service for AI coding agents and CI. It answers from a '
+        "Markdown knowledge base: low-risk calls are resolved, risky ones are "
+        "<strong>escalated to a human</strong>.</p>"
+        '<div class="chips"><span class="va-chip">Resolves low-risk</span>'
+        '<span class="va-chip">Escalates risky</span><span class="va-chip">Cites its sources</span>'
+        f'<span class="va-chip strong">model: {html.escape(model_label)}</span>{kb_chip}</div>'
+        '<p class="va-foot">Public demo: daily LLM budget cap and per-visitor cooldown; when the model is '
+        "busy or over budget the offline model answers. Knowledge-base writes need an admin key. "
+        "Don't paste secrets.</p></div>"
+    )
+
+
+# ---------------------------------------------------------------- verdict stamp
+
+
+def _stamp(css: str, title: str, *lines: str) -> str:
+    body = "".join(lines)
+    return f'<div class="verdict-stamp {css}"><div class="decision">{html.escape(title)}</div>{body}</div>'
+
+
+def placeholder_stamp() -> str:
+    return _stamp(
+        "placeholder",
+        "No verdict yet",
+        '<div class="meta">Run a sample → the verdict lands here: <strong>APPROVED</strong> / '
+        "<strong>REJECTED</strong> / <strong>ESCALATED</strong>, with the knowledge-base sections it cited."
+        "</div>",
+    )
+
+
+def pending_stamp(model_label: str) -> str:
+    wait = "usually instant" if model_label == OFFLINE_MODEL else "usually 5–20 s"
+    return _stamp(
+        "pending",
+        "Deciding…",
+        f'<div class="meta">Running the real engine with {html.escape(model_label)} ({wait}): '
+        "redact → retrieve → investigate → decide → confidence gate.</div>",
+    )
+
+
+def error_stamp(title: str, message: str) -> str:
+    return _stamp("invalid", title, f'<div class="meta">{html.escape(message)}</div>')
+
+
+def _model_note(v: VerdictResult, configured_provider: str | None) -> str | None:
+    if v.usage.fallback_reason:
+        return "<strong>Model busy</strong> — answered by the offline model."
+    if configured_provider and configured_provider != "heuristic" and v.usage.provider == "heuristic":
+        return "<strong>Daily LLM budget reached</strong> — answered by the offline model."
+    return None
+
+
+def render_badge(v: VerdictResult, configured_provider: str | None = None) -> str:
+    meta = (
+        f"confidence {v.confidence:.0%} · risk {v.risk_level.value} · ${v.usage.cost_usd:.4f} · "
+        f"{format_latency(v.latency_ms)} · {html.escape(friendly_model(v.usage.provider, v.usage.model))}"
+    )
+    notes: list[tuple[str, str]] = []
+    if model_note := _model_note(v, configured_provider):
+        notes.append(("warn", model_note))
+    if v.chosen_option:
+        notes.append(("", f"<strong>Chosen option:</strong> {html.escape(v.chosen_option)}"))
+    if v.escalation_reason:
+        notes.append(("", f"<strong>Why a human:</strong> {html.escape(gate_summary(v.escalation_reason))}"))
+    if v.injection_detected:
+        notes.append(("warn", "<strong>⚠ Prompt-injection attempt detected</strong> in the input."))
+    notes_html = "".join(f'<div class="note {css}">{text}</div>' for css, text in notes)
+    return _stamp(v.decision.value.lower(), v.decision.value, f'<div class="meta">{meta}</div>', notes_html)
+
+
+# ---------------------------------------------------------------- verdict panel
+
+
+def bullets(items: list[str]) -> str:
+    return "\n".join(f"- {item}" for item in items) or "_none_"
+
+
+def render_evidence(citations: list[Citation]) -> str:
+    """Evidence list: document · section leaf (not the repeated parent heading path) · score."""
+    if not citations:
+        return ""
+    rows = [
+        f"- `{c.source}` · {c.heading.split(' > ')[-1] or '(intro)'} · <small>{c.score:.2f}</small>"
+        for c in citations
+    ]
+    return f"**Evidence** · {len(citations)} cited sections\n\n" + "\n".join(rows)
+
+
+def render_redactions(counts: dict[str, int]) -> str:
+    found = {k: n for k, n in counts.items() if n}
+    if not found:
+        return ""
+    detail = ", ".join(f"{k}: {n}" for k, n in found.items())
+    return f"🔒 **{sum(found.values())} items redacted** before reaching the model ({detail})"
+
+
+def render_details(v: VerdictResult) -> str:
+    """Why · next steps · evidence · redactions as one Markdown block (no empty gaps before a verdict)."""
+    parts = [
+        f"**Why**\n\n{v.reasoning}",
+        f"**Next steps**\n\n{bullets(v.recommended_actions)}",
+        render_evidence(v.citations),
+        render_redactions(v.redactions),
+    ]
+    return "\n\n".join(p for p in parts if p)
+
+
+def how_label(v: VerdictResult | None = None) -> str:
+    if v is None:
+        return "How it decided"
+    return f"How it decided · {len(v.trace)} steps · {format_latency(v.latency_ms)}"
+
+
+def render_verdict(v: VerdictResult, configured_provider: str | None = None) -> tuple[Any, ...]:
+    """Outputs in UI order: stamp, details, how-it-decided label, tools, trace, PR comment, ADR, raw JSON."""
+    tools = [[t.name, json.dumps(t.args, default=str)[:200], t.result_summary[:300]] for t in v.tool_calls]
+    trace = [[s.node, s.status, round(s.duration_ms, 1), s.detail[:200]] for s in v.trace]
+    return (
+        render_badge(v, configured_provider),
+        render_details(v),
+        gr.update(label=how_label(v)),
+        tools,
+        trace,
+        v.pr_comment_markdown,
+        v.adr_markdown or "",
+        json.loads(v.model_dump_json()),
+    )
+
+
+def empty_outputs(stamp: str) -> tuple[Any, ...]:
+    return (stamp, "", gr.update(label=how_label()), [], [], "", "", {})
+
+
+# ---------------------------------------------------------------- knowledge base
+
+_KIND_NAMES = {  # kind -> (singular, plural) for the stat strip
+    "ADR": ("ADR", "ADRs"),
+    "Runbook": ("runbook", "runbooks"),
+    "Standard": ("standard", "standards"),
+    "Human ruling": ("human ruling", "human rulings"),
+}
+
+
+def _approx(n: int) -> str:
+    return f"~{n / 1000:.1f}k" if n >= 1_000 else str(n)
+
+
+def kb_summary(stats: list[DocumentStats]) -> str:
+    """Hero chip: '8 docs · 51 sections'."""
+    return f"KB: {len(stats)} docs · {sum(s.sections for s in stats)} sections"
+
+
+def render_kb_stats(stats: list[DocumentStats]) -> str:
+    if not stats:
+        return '<div class="va-stats">The knowledge base is empty.</div>'
+    counts = Counter(s.kind for s in stats)
+    kinds = " · ".join(
+        f"{counts[kind]} {one if counts[kind] == 1 else many}" for kind, (one, many) in _KIND_NAMES.items()
+    )
+    if counts.get("Doc"):
+        kinds += f" · {counts['Doc']} other"
+    return (
+        f'<div class="va-stats"><strong>{len(stats)}</strong> documents · '
+        f"<strong>{sum(s.sections for s in stats)}</strong> sections · "
+        f"{_approx(sum(s.words for s in stats))} words "
+        f'<span class="sub">— {html.escape(kinds)}</span></div>'
+    )
+
+
+def kb_rows(stats: list[DocumentStats]) -> list[list[Any]]:
+    order = {kind: i for i, kind in enumerate(["ADR", "Standard", "Runbook", "Human ruling", "Doc"])}
+    ranked = sorted(stats, key=lambda s: (order.get(s.kind, 9), s.source))
+    return [[s.kind, s.title, s.sections, s.source] for s in ranked]
+
+
+def search_rows(citations: list[Citation]) -> list[list[Any]]:
+    return [
+        [round(c.score, 2), c.source, c.heading.split(" > ")[-1], " ".join(c.snippet.split())[:180]]
+        for c in citations
+    ]
+
+
+# ---------------------------------------------------------------- escalations
+
+
+def inbox_rows(verdicts: list[VerdictResult]) -> list[list[Any]]:
+    return [
+        [
+            v.created_at.strftime("%H:%M"),  # the id stays in a gr.State for row selection
+            MODE_LABELS.get(v.mode.value, v.mode.value),
+            v.title,
+            v.risk_level.value,
+            f"{v.confidence:.0%}",
+            "resolved" if v.resolution else "open",
+        ]
+        for v in verdicts
+    ]
+
+
+def render_escalation(v: VerdictResult) -> str:
+    lines = [
+        f"### {v.title}",
+        f"**Why a human:** {gate_summary(v.escalation_reason or 'n/a')}  ",
+        f"**Risk:** {v.risk_level.value} · **confidence:** {v.confidence:.0%}"
+        + (" · ⚠ injection detected" if v.injection_detected else "")
+        + "  ",
+        f"**Agent recommendation:** {v.chosen_option or '_no single option recommended_'}",
+        "",
+        v.reasoning,
+        "",
+        "**Recommended actions**",
+        bullets(v.recommended_actions),
+    ]
+    if v.resolution:
+        lines += ["", f"**Resolved:** {v.resolution.chosen_option} by {v.resolution.resolved_by}"]
+    return "\n".join(lines)

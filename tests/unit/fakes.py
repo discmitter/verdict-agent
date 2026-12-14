@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from app.schemas import (
     Citation,
     Decision,
+    DocumentStats,
     EscalationResolution,
     IngestedDocument,
     IngestReport,
@@ -69,6 +70,12 @@ class FakeEngine:
 
     def list_documents(self) -> list[str]:
         return sorted(self.documents)
+
+    def document_stats(self) -> list[DocumentStats]:
+        return [
+            DocumentStats(source=name, title=name, kind="Doc", sections=1, chunks=1, words=len(text.split()))
+            for name, text in sorted(self.documents.items())
+        ]
 
     def get_verdict(self, verdict_id: str) -> VerdictResult | None:
         return self.verdicts.get(verdict_id)

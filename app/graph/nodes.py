@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import operator
+import textwrap
 from collections.abc import Awaitable, Callable
 from time import perf_counter
 from typing import Annotated, Any, TypedDict
@@ -189,7 +190,8 @@ class VerdictNodes:
             reasons.append("insufficient grounding: no knowledge base citation above the score threshold")
         if draft is not None:
             if draft.decision == Decision.ESCALATED:
-                reasons.insert(0, f"model requested escalation: {draft.reasoning[:200].rstrip('.')}")
+                summary = textwrap.shorten(draft.reasoning, 200, placeholder="…").rstrip(".")
+                reasons.insert(0, f"model requested escalation: {summary}")
             if draft.risk_level == RiskLevel.HIGH:
                 reasons.append("risk level HIGH")
             if draft.confidence < self.settings.min_confidence:

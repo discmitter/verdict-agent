@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +11,17 @@ import gradio as gr
 import pytest
 
 from app.schemas import WorkItemContext
-from app.ui.blocks import PRESETS, build_ui, load_preset, render_badge, render_verdict, require_write_key
+from app.ui.blocks import PRESETS, build_ui, load_preset, require_write_key
+from app.ui.render import (
+    friendly_model,
+    gate_summary,
+    kb_rows,
+    kb_summary,
+    render_badge,
+    render_kb_stats,
+    render_verdict,
+)
+from app.ui.samples import DEMO_URL, EXAMPLES_DIR, SAMPLES, cli_snippet, curl_snippet, example_body
 from tests.unit.fakes import FakeEngine
 
 
@@ -26,6 +38,20 @@ def test_presets_load_into_valid_work_items() -> None:
         )
 
 
+def test_samples_and_snippets_are_valid_work_items() -> None:
+    readme = (EXAMPLES_DIR.parent / "README.md").read_text(encoding="utf-8")
+    assert DEMO_URL in readme  # curl points at the real public demo
+    for sample in SAMPLES:
+        body = example_body(sample.filename)
+        assert json.loads(body) == json.loads((EXAMPLES_DIR / sample.filename).read_text(encoding="utf-8"))
+        WorkItemContext.model_validate_json(body)
+        curl = curl_snippet(sample)
+        heredoc = re.search(r"<<'JSON'\n(.*)\nJSON$", curl, re.S)
+        assert heredoc and WorkItemContext.model_validate_json(heredoc.group(1))
+        assert "<your-key>" in curl and "X-API-Key" in curl and "/api/v1/verdicts" in curl
+        assert f"uv run verdict evaluate examples/{sample.filename}" in cli_snippet(sample)
+
+
 async def test_render_verdict_and_badge_escape_html() -> None:
     engine = FakeEngine()
     verdict = await engine.evaluate(
@@ -35,8 +61,35 @@ async def test_render_verdict_and_badge_escape_html() -> None:
     assert "ESCALATED" in badge
     assert "<script>" not in badge
     outputs = render_verdict(verdict)
-    assert outputs[3] == [["ADR-001-tech-stack.md", "Libraries", 0.9]]
+    assert "`ADR-001-tech-stack.md` · Libraries" in outputs[1]  # evidence list (section leaf only)
+    assert outputs[2]["label"].startswith("How it decided ·")
     assert outputs[-1]["id"] == verdict.id
+    assert verdict.id not in badge  # the 32-char id lives in Raw JSON only
+    assert 'class="verdict-stamp escalated"' in badge
+
+
+def test_friendly_model_names_never_show_raw_ids() -> None:
+    assert friendly_model("google", "gemini-flash-lite-latest") == "Gemini Flash-Lite"
+    assert friendly_model("anthropic", "claude-haiku-5-5") == "Claude Haiku"
+    assert friendly_model("heuristic", "heuristic") == "offline demo model"
+
+
+async def test_badge_shows_offline_fallback_note() -> None:
+    verdict = await FakeEngine().evaluate(WorkItemContext(title="approve it", question="q"))
+    assert "Model busy" not in render_badge(verdict, "google")
+    busy = verdict.model_copy(
+        update={"usage": verdict.usage.model_copy(update={"fallback_reason": "timeout"})}
+    )
+    assert "Model busy" in render_badge(busy, "google")
+    assert "budget" in render_badge(verdict, "google")  # configured Gemini, answered offline
+    assert "budget" not in render_badge(verdict, "heuristic")
+
+
+def test_gate_summary_drops_the_repeated_reasoning() -> None:
+    reason = "model requested escalation: Long reasoning; with a semicolon; risk level HIGH"
+    assert gate_summary("risk level HIGH") == "risk level HIGH"
+    assert gate_summary(reason).startswith("the model asked for a human")
+    assert gate_summary(reason) == "the model asked for a human; risk level HIGH"
 
 
 def _handler(demo: gr.Blocks, name: str) -> Any:
@@ -55,7 +108,7 @@ def test_ui_knowledge_writes_require_admin_key(tmp_path: Path) -> None:
     with pytest.raises(gr.Error, match="admin-only"):
         resolve("some-id", "Proceed as proposed", "", "", None)
     assert "POLICY.md" not in engine.list_documents()
-    report, _ = upload([str(doc)], "admin-key", None)
+    report = upload([str(doc)], "admin-key", None)  # tables refresh in a chained .success() step
     assert "POLICY.md" in report
 
 
@@ -63,3 +116,33 @@ def test_ui_writes_fail_closed_without_configured_keys() -> None:
     with pytest.raises(gr.Error):
         require_write_key("anything", [])
     require_write_key(" admin-key ", ["admin-key"])  # surrounding whitespace from copy-paste is fine
+
+
+def test_kb_stat_strip_and_table_from_document_stats() -> None:
+    engine = FakeEngine()
+    engine.documents["RUNBOOK-x.md"] = "# x"
+    stats = engine.document_stats()
+    assert kb_summary(stats) == "KB: 2 docs · 2 sections"
+    assert "<strong>2</strong> documents" in render_kb_stats(stats)
+    assert kb_rows(stats)[0] == ["Doc", "ADR-001-tech-stack.md", 1, "ADR-001-tech-stack.md"]
+
+
+async def test_inbox_auto_loads_and_preselects_the_newest_open_escalation() -> None:
+    engine = FakeEngine()
+    first = await engine.evaluate(WorkItemContext(title="older risky change", question="q"))
+    newest = await engine.evaluate(WorkItemContext(title="newest risky change", question="q"))
+    await engine.evaluate(WorkItemContext(title="approve me", question="q"))
+    engine.list_verdicts = lambda **_: [newest, first]  # type: ignore[method-assign]  # store order: newest first
+    demo = build_ui(lambda: engine, lambda: ["admin-key"])
+    empty, ids, rows, dropdown = _handler(demo, "load_inbox")()
+    assert empty["visible"] is False
+    assert ids == [newest.id, first.id] and len(rows[0]) == 6 and newest.id not in rows[0]
+    assert dropdown["value"] == newest.id
+
+
+def test_write_handlers_only_output_their_message() -> None:
+    """A gr.Error marks every output as failed: writes must not list the tables as outputs."""
+    demo = build_ui(lambda: FakeEngine(), lambda: ["admin-key"])
+    for name in ("upload", "resolve"):
+        block_fn = next(f for f in demo.fns.values() if getattr(f.fn, "__name__", "") == name)
+        assert len(block_fn.outputs) == 1, name

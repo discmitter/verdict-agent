@@ -12,7 +12,15 @@ from pydantic import BaseModel
 
 from app.api.deps import EngineDep, Principal, get_idempotency_store, require_api_key
 from app.api.idempotency import IdempotencyConflictError, IdempotencyStore, IdempotentRunAbortedError
-from app.schemas import Citation, Decision, EscalationResolution, IngestReport, VerdictResult, WorkItemContext
+from app.schemas import (
+    Citation,
+    Decision,
+    DocumentStats,
+    EscalationResolution,
+    IngestReport,
+    VerdictResult,
+    WorkItemContext,
+)
 
 MAX_UPLOAD_BYTES = 1_000_000
 MAX_UPLOAD_FILES = 20
@@ -24,6 +32,7 @@ router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_key)])
 class DocumentList(BaseModel):
     documents: list[str]
     count: int
+    stats: list[DocumentStats] = []
 
 
 def _body_hash(ctx: WorkItemContext) -> str:
@@ -137,8 +146,8 @@ async def upload_knowledge(
 
 @router.get("/knowledge", response_model=DocumentList, tags=["knowledge"])
 async def list_knowledge(engine: EngineDep) -> DocumentList:
-    docs = await run_in_threadpool(engine.list_documents)
-    return DocumentList(documents=docs, count=len(docs))
+    stats = await run_in_threadpool(engine.document_stats)
+    return DocumentList(documents=[d.source for d in stats], count=len(stats), stats=stats)
 
 
 @router.get("/knowledge/search", response_model=list[Citation], tags=["knowledge"])

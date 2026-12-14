@@ -98,7 +98,7 @@ def create_app(*, with_ui: bool = True, warm_engine: bool = True) -> FastAPI:
 
         from app.ui import UI_CSS, UI_THEME, build_ui
 
-        app = gr.mount_gradio_app(app, build_ui(), path="/", theme=UI_THEME, css=UI_CSS, footer_links=["api"])
+        app = gr.mount_gradio_app(app, build_ui(), path="/", theme=UI_THEME, css=UI_CSS, footer_links=[])
     return app
 
 

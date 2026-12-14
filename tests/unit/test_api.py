@@ -115,7 +115,9 @@ def test_upload_accepts_markdown(client: TestClient, engine: FakeEngine) -> None
     r = client.post("/api/v1/knowledge", files=files, headers=AUTH)
     assert r.status_code == 200
     assert r.json()["documents"][0]["source"] == "ADR-009-queues.md"
-    assert "ADR-009-queues.md" in client.get("/api/v1/knowledge", headers=AUTH).json()["documents"]
+    listing = client.get("/api/v1/knowledge", headers=AUTH).json()
+    assert "ADR-009-queues.md" in listing["documents"]
+    assert {"ADR-009-queues.md": "Doc"}.items() <= {d["source"]: d["kind"] for d in listing["stats"]}.items()
 
 
 @pytest.mark.parametrize(
