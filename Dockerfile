@@ -1,5 +1,5 @@
 # verdict-agent — single container: FastAPI (/api/v1, /docs) + Gradio UI (/) on port 7860.
-# Hugging Face Spaces (Docker SDK) compatible: runs as uid 1000, writable $HOME, port 7860.
+# Runs as non-root uid 1000 with a writable $HOME; the embedding model is baked in for fast cold starts.
 FROM python:3.12-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.12 /uv /uvx /bin/

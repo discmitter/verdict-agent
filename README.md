@@ -8,7 +8,7 @@ It answers from **your** Markdown knowledge base (ADRs, runbooks, coding standar
 low-risk, well-grounded decisions on its own, and **escalates everything risky to a human**, with the options laid
 out, a recommendation and citations.
 
-**Live demo:** `https://<hf-user>-verdict-agent.hf.space` (UI) · `/docs` (OpenAPI) — see [docs/DEPLOY.md](docs/DEPLOY.md)
+**Live demo:** `https://verdict-agent.<env>.<region>.azurecontainerapps.io` (UI) · `/docs` (OpenAPI) — see [docs/DEPLOY.md](docs/DEPLOY.md)
 
 ## Why
 
@@ -49,7 +49,7 @@ flowchart LR
 | Economics | daily USD budget guard that degrades to the $0 offline model · cheap fallback model · free hosting |
 | Handover | [ARCHITECTURE](docs/ARCHITECTURE.md) (decisions + trade-offs) · [RUNBOOK](docs/RUNBOOK.md) (SLOs, alerts, rollback) · [INTEGRATION](docs/INTEGRATION.md) · [DEPLOY](docs/DEPLOY.md) |
 
-**Stack:** Python 3.12 · FastAPI · LangGraph · LangChain (Anthropic, Google) · Qdrant (embedded or Cloud) · fastembed · Gradio · structlog · Langfuse · pytest · GitHub Actions · Docker on Hugging Face Spaces.
+**Stack:** Python 3.12 · FastAPI · LangGraph · LangChain (Anthropic, Google) · Qdrant (embedded or Cloud) · fastembed · Gradio · structlog · Langfuse · pytest · GitHub Actions (OIDC) · Docker · GHCR · Azure Container Apps.
 
 ## Quickstart
 

@@ -30,7 +30,7 @@ coverage. An escalation rate near 0% is a safety smell: check the live eval repo
   reason, provider and fallback usage.
 - **Gradio UI** (`/`): recent verdicts, escalation queue, retrieval inspector (what the agent sees for a query).
 - **GitHub Actions**: CI eval summary per PR; the `live-evals` artifact gives weekly model quality.
-- **Logs:** structured JSON on stderr (HF Space "Logs" tab; stdout is reserved for CLI output), correlated by `verdict_id`.
+- **Logs:** structured JSON on stderr (`az containerapp logs show -n verdict-agent -g verdict-agent-rg --follow`; stdout is reserved for CLI output), correlated by `verdict_id`.
 
 ## Alerts and responses
 
@@ -58,16 +58,17 @@ Symptoms: all verdicts come from `provider=heuristic`, and the escalation rate r
    the API, revoke its key.
 2. To raise the limit, update the `DAILY_BUDGET_USD` secret and restart. The budget resets at 00:00 UTC.
 
-### Space asleep / cold start
-Free Spaces sleep after about 48 h without traffic. The first request wakes the Space, which takes 1-3 minutes
-(container start, fastembed model download, KB seeding). `/healthz` returns `starting` until warm-up finishes.
+### Cold start after scale to zero
+The app scales to zero replicas a few minutes after the last request (that is what keeps it free). The next
+request starts a replica: image pull, start, KB seeding (the embedding model is baked into the image), about
+20-60 s. `/healthz` returns `starting` until warm-up finishes.
 Callers should retry with backoff, and the CLI exit code 3 means "do not proceed". For a pilot with SLAs,
-upgrade the Space hardware or move to a host that does not sleep.
+set `--min-replicas 1` (billed at the idle rate, leaves the free grant).
 
 ### Knowledge base lost on restart
-Space disk is ephemeral. The `knowledge/` seed is re-indexed on start (`SEED_ON_STARTUP=true`), but documents
+The container disk is ephemeral. The `knowledge/` seed is re-indexed on start (`SEED_ON_STARTUP=true`), but documents
 uploaded at runtime and ADRs written by resolved escalations are lost.
-1. Re-ingest: `uv run verdict ingest path/to/kb --url https://<space>.hf.space` (needs `VERDICT_API_KEY`).
+1. Re-ingest: `uv run verdict ingest path/to/kb --url https://<app-fqdn>` (needs `VERDICT_API_KEY`).
 2. Permanent fix: set `QDRANT_URL`/`QDRANT_API_KEY` to a Qdrant Cloud free cluster, and commit important ADRs
    to `knowledge/` in Git.
 
@@ -77,31 +78,32 @@ to shadow mode. Add the case to `tests/evals/golden.json`, fix it, and prove the
 
 ## Rollback
 
-GitHub is the source of truth, and the Space only mirrors a commit.
-1. **Preferred:** `git revert <bad-sha>` on `main` and push. CI runs, and on success `deploy-hf` force-pushes
-   the reverted snapshot.
-2. **Fast path:** Actions, then "Deploy to Hugging Face Space", then "Run workflow" from an older commit or tag.
-3. **Space stuck:** Space Settings, then "Factory reboot" (rebuilds the image from the current Space repo).
-4. **Configuration rollback:** Space secrets are not versioned, so record changes in the PR or ticket that
+GitHub is the source of truth; every deploy is an immutable `ghcr.io/<owner>/verdict-agent:sha-<commit>` image.
+1. **Preferred:** `git revert <bad-sha>` on `main` and push. CI runs, and on success `deploy-azure` rolls the
+   app to the reverted image.
+2. **Fast path (seconds, no build):**
+   `az containerapp update -n verdict-agent -g verdict-agent-rg --image ghcr.io/<owner>/verdict-agent:sha-<good>`.
+3. **Revision history:** `az containerapp revision list -n verdict-agent -g verdict-agent-rg -o table`.
+4. **Configuration rollback:** Container App secrets are not versioned, so record changes in the PR or ticket that
    motivated them.
 
 ## Rotating secrets
 
 | Secret | Where | How |
 | --- | --- | --- |
-| `ANTHROPIC_API_KEY` / `GOOGLE_API_KEY` | Space secrets (+ GitHub secret for live evals) | Create a new key, update both places, restart the Space, verify with a verdict, then revoke the old key |
-| `VERDICT_API_KEYS` | Space secret | Add the new key alongside the old (comma-separated), migrate callers, then remove the old key |
-| `HF_TOKEN` | GitHub secret | New fine-grained write token for the Space, update the secret, re-run deploy, revoke the old token |
-| `LANGFUSE_*` | Space secrets | Rotate in Langfuse project settings, update, restart |
+| `ANTHROPIC_API_KEY` / `GOOGLE_API_KEY` | Container App secrets (+ GitHub secret for live evals) | Create a new key, `az containerapp secret set`, restart the revision, verify with a verdict, then revoke the old key |
+| `VERDICT_API_KEYS` | Container App secret | Add the new key alongside the old (comma-separated), migrate callers, then remove the old key |
+| Azure deploy identity | Entra app + federated credential (OIDC) | Nothing to rotate: no stored secret. To revoke, delete the federated credential |
+| `LANGFUSE_*` | Container App secrets | Rotate in Langfuse project settings, update, restart |
 
 After any rotation, check that the key does not appear in logs (the redactor masks token-like strings, but
 verify anyway).
 
 ## Re-indexing the knowledge base
 
-- Changed files in `knowledge/`: merge to `main`. The deploy restarts the Space, which re-seeds on start.
+- Changed files in `knowledge/`: merge to `main`. The deploy starts a new revision, which re-seeds on start.
 - External KB (Obsidian vault, wiki export):
-  `uv run verdict ingest ./vault --url https://<space>.hf.space` (re-ingesting the same file replaces its chunks).
+  `uv run verdict ingest ./vault --url https://<app-fqdn>` (re-ingesting the same file replaces its chunks).
 - Check retrieval in the UI's retrieval inspector, or with
   `GET /api/v1/knowledge/search?q=...`.
 - After changing the embedding backend or model, wipe the index (delete `data/qdrant`, or recreate the

@@ -8,7 +8,7 @@ Exit codes (stable contract — loop scripts branch on them):
 
 Examples:
     verdict evaluate examples/pr_decision.json                       # run the engine in-process
-    verdict evaluate pr.json --url https://my-space.hf.space --json  # call a deployed instance
+    verdict evaluate pr.json --url https://<app>.azurecontainerapps.io --json  # call a deployed instance
     verdict ingest knowledge/ --url http://localhost:7860
     verdict serve
 """
@@ -211,7 +211,7 @@ def ingest(
 @app.command()
 def serve(
     host: Annotated[str, typer.Option(help="Bind address.")] = "127.0.0.1",
-    port: Annotated[int, typer.Option(help="Port (7860 = Hugging Face Spaces convention).")] = 7860,
+    port: Annotated[int, typer.Option(help="Port (7860 = container default).")] = 7860,
 ) -> None:
     """Run the API + UI (uvicorn)."""
     import uvicorn

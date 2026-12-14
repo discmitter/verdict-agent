@@ -13,7 +13,7 @@
 - **Cost per verdict:** roughly $0.02-0.04 on Claude Sonnet, about $0.01 on Haiku, and $0 on the offline
   heuristic provider. These are estimates; the measured value is in every verdict's `usage.cost_usd` and in the
   live eval report. A daily USD budget cap switches to the $0 provider automatically, and hosting costs $0
-  (Hugging Face Spaces free CPU).
+  (Azure Container Apps free monthly grant, scale to zero).
 
 ## System overview
 
@@ -74,10 +74,13 @@ flowchart TD
 ```mermaid
 flowchart LR
     DEV[git push / PR] --> GH[GitHub Actions CI<br/>ruff, unit tests,<br/>offline eval gate]
-    GH -- success on main --> DEP[deploy-hf workflow<br/>snapshot + Spaces front matter]
-    DEP -- git push --force --> HF[Hugging Face Space<br/>Docker, CPU basic, free]
+    GH -- success on main --> DEP[deploy-azure workflow]
+    DEP -- docker push sha-tag --> GHCR[GHCR image<br/>public, free]
+    DEP -- OIDC login, az containerapp update --> ACA[Azure Container Apps<br/>Consumption, 0.5 vCPU / 1 GiB, scale 0..1]
+    GHCR --> ACA
+    DEP -- smoke test --> HZ[/healthz/]
     SCHED[weekly / manual] --> LIVE[live-evals workflow<br/>real provider, report artifact]
-    HF --> SEC[Space secrets<br/>ANTHROPIC_API_KEY, VERDICT_API_KEYS,<br/>DAILY_BUDGET_USD, LANGFUSE_*]
+    ACA --> SEC[Container App secrets<br/>LLM keys, VERDICT_API_KEYS,<br/>DAILY_BUDGET_USD, LANGFUSE_*]
 ```
 
 ## Decisions and trade-offs (ADR style)
@@ -108,19 +111,24 @@ flowchart LR
   deterministic hashing embedder).
 - **Swap path:** set `QDRANT_URL` (+ `QDRANT_API_KEY`) to point at Qdrant Cloud (the 1 GB free cluster is
   enough) or a self-hosted server. The code path stays the same.
-- **Trade-off:** embedded mode allows a single writer process, and on Spaces the disk is ephemeral, so the
+- **Trade-off:** embedded mode allows a single writer process, and the container disk is ephemeral, so the
   index is re-seeded on start. fastembed downloads a small model on first boot, which adds to cold start. It is
   not suited to multi-instance deployments; see "What I'd do next".
 
-### ADR-A3: One container (FastAPI + Gradio) on Hugging Face Spaces
+### ADR-A3: One container (FastAPI + Gradio) on Azure Container Apps
 
 - **Options:** React SPA + API + worker as separate services (Vercel/Render/Fly) vs. one Python container.
 - **Decision:** one container. FastAPI serves `/api/v1` and `/docs`, and Gradio is mounted at `/` as the
-  control plane (evaluate, inspect retrieval, resolve escalations). HF Spaces runs Docker on free CPU with
-  HTTPS and secrets management.
+  control plane (evaluate, inspect retrieval, resolve escalations). The image is pushed to GHCR and runs on
+  Azure Container Apps (Consumption plan): HTTPS ingress, secrets, revisions and scale to zero. A 0.5 vCPU /
+  1 GiB replica (measured ~400 MB RSS) stays inside the monthly free grant (180k vCPU-s, 360k GiB-s, 2M
+  requests ≈ 100 active hours). The environment is created without Log Analytics, so it has no idle cost.
+- **History:** the first target was Hugging Face Spaces (Docker SDK, free CPU). In 2026 HF made Docker and
+  Gradio Spaces paid-only, so the deploy moved to ACA. Only the deploy workflow changed: the image is a plain
+  OCI container and also runs on Cloud Run, Render or any Kubernetes.
 - **Why:** a working demo with a public URL in a day, at $0, with one deploy artifact and no CORS or
   service-to-service auth.
-- **Trade-off:** Gradio is a control plane, not a product UI. Spaces sleep after inactivity (cold start), the
+- **Trade-off:** Gradio is a control plane, not a product UI. scale to zero means a cold start (~20-60 s) after idle, the
   disk is ephemeral, and there is no horizontal scaling. All of these are acceptable for a demo and a pilot. The
   API contract is what integrators depend on, so the UI can be replaced without touching callers.
 

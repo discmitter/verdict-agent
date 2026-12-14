@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     idempotency_ttl_s: int = 86_400
     rate_limit_per_minute: int = 20
     # Reverse proxies in front of the app that append to X-Forwarded-For. 0 = ignore the header (it is
-    # client-controlled and would let anyone rotate their rate-limit identity); 1 on Hugging Face Spaces.
+    # client-controlled and would let anyone rotate their rate-limit identity); 1 behind the ACA ingress.
     trusted_proxy_hops: int = Field(default=0, ge=0, le=5)
 
     # Observability

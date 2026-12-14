@@ -1,105 +1,110 @@
-# Deploying verdict-agent for free (GitHub + Hugging Face Spaces)
+# Deploying verdict-agent for free (GitHub + Azure Container Apps)
 
-Total cost is $0 for hosting. LLM spend is optional and capped by you: the service runs keyless on the offline
-heuristic provider, or on the Gemini free tier.
+Hosting costs $0 inside Azure's monthly free grant; LLM spend is optional and capped by you (the service runs
+keyless on the offline heuristic provider, or on the Gemini free tier).
 
 ```
-GitHub (source of truth) --CI green on main--> GitHub Actions --git push--> HF Space (Docker, CPU basic, free)
+git push -> CI (lint, tests, eval gate) -> deploy-azure: build image -> ghcr.io (public, free)
+                                                      -> OIDC login -> az containerapp update -> /healthz smoke test
 ```
 
-## 1. Create the GitHub repository
+> Why not Hugging Face Spaces? Since 2026 new Docker/Gradio Spaces require a paid plan. The image is a plain
+> OCI container, so Cloud Run, Render or Koyeb work too (see the end of this page).
 
-```bash
-git remote add origin https://github.com/<you>/verdict-agent.git
-git push -u origin main
-```
+## What is free, and the catches
 
-CI (`.github/workflows/ci.yml`) runs right away: lint, unit tests and the offline eval gate. No secrets are
-needed.
-
-## 2. Create the Hugging Face Space
-
-1. Sign up at <https://huggingface.co/join> (free).
-2. Go to **New Space** (<https://huggingface.co/new-space>).
-   - Owner: your user. Space name: `verdict-agent`.
-   - SDK: **Docker**, template **Blank**.
-   - Hardware: **CPU basic, free**.
-   - Visibility: Public (needed for a shareable demo) or Private.
-3. Leave the Space empty. The deploy workflow pushes the code, the `Dockerfile` and the README front matter
-   (`sdk: docker`, `app_port: 7860`).
-
-## 3. Connect GitHub to the Space
-
-1. Hugging Face: **Settings, Access Tokens, Create new token**. Use a **fine-grained** token with *write*
-   access to that one Space (or a classic "Write" token).
-2. GitHub repo: **Settings, Secrets and variables, Actions**.
-   - **Secrets** tab, add `HF_TOKEN` = the token.
-   - **Variables** tab, add `HF_SPACE` = `<hf-user>/verdict-agent`.
-
-If either one is missing, the deploy workflow skips with a notice instead of failing.
-
-## 4. Configure the Space secrets
-
-In the Space: **Settings, Variables and secrets, New secret**.
-
-| Name | Value | Notes |
+| Piece | Free allowance | Catch |
 | --- | --- | --- |
-| `VERDICT_API_KEYS` | one or more random keys, comma-separated | **Required for the API.** Generate with `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
-| `DAILY_BUDGET_USD` | `1` | Spend cap. Above it the service switches to the $0 heuristic provider |
-| `LLM_PROVIDER` | `anthropic`, `google` or `heuristic` | Default `heuristic` (keyless) |
-| `ANTHROPIC_API_KEY` | from <https://console.anthropic.com> | Also set a **monthly spend limit** in the Console (Settings, Limits) |
-| `GOOGLE_API_KEY` | from <https://aistudio.google.com/apikey> | Use with `LLM_PROVIDER=google` for the free tier |
-| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | from <https://cloud.langfuse.com> (Hobby plan, free) | Optional tracing; `LANGFUSE_HOST` if you are not on the EU cloud |
-| `QDRANT_URL`, `QDRANT_API_KEY` | Qdrant Cloud free 1 GB cluster | Optional persistent knowledge base (see caveats) |
+| GitHub repo + Actions + GHCR | unlimited for public repos | the image must be public so Azure can pull it without credentials |
+| Azure Container Apps (Consumption) | 180k vCPU-s, 360k GiB-s, 2M requests per month per subscription | ≈100 active hours at 0.5 vCPU / 1 GiB; scale to zero ⇒ 20-60 s cold start |
+| Container Apps environment | $0 when created without Log Analytics | logs via `az containerapp logs show` (live stream) instead of queries |
+| Azure subscription | free account / Visual Studio credits | needs a card on a free account; set a budget alert anyway |
+| Gemini API (optional) | free tier | rate-limited; Anthropic is paid (set a spend limit in the Console) |
+| Langfuse Cloud Hobby (optional) | free | 50k observations / month |
 
-See `.env.example` for every setting. Never put secrets in the repository.
-
-## 5. Deploy
-
-Push to `main` (or merge a PR). The sequence is:
-
-1. **CI** runs and must be green.
-2. **Deploy to Hugging Face Space** starts automatically (`workflow_run`). It checks out the exact commit that
-   passed CI, prepends the Spaces YAML front matter to `README.md` (in the CI workspace only), and force-pushes
-   a one-commit snapshot to the Space. A force-push is correct here because the Space is a deployment target,
-   not a place to edit code.
-3. The Space builds the Docker image (a few minutes the first time) and starts it on port 7860.
-
-You can also deploy manually: **Actions, Deploy to Hugging Face Space, Run workflow**.
-
-## 6. Verify
+## 1. Push to GitHub (builds the image)
 
 ```bash
-SPACE=https://<hf-user>-verdict-agent.hf.space
-curl -s $SPACE/healthz                     # {"status":"ok", "provider":..., "documents": 8}
-open $SPACE/docs                           # OpenAPI (Swagger UI)
-open $SPACE/                               # Gradio control plane
-curl -s -X POST $SPACE/api/v1/verdicts \
-  -H "X-API-Key: <one of VERDICT_API_KEYS>" -H "Content-Type: application/json" \
-  --data @examples/pr_decision.json | jq '.decision, .citations[].source'
+gh repo create verdict-agent --public --source . --push
 ```
 
-From the CLI:
+CI runs; when it is green, **Deploy to Azure Container Apps** builds and pushes
+`ghcr.io/<owner>/verdict-agent:latest` (+ `sha-<commit>`). The Azure part is skipped with a notice because it is
+not configured yet - that is expected.
+
+Make the package public once: GitHub → your profile → **Packages** → `verdict-agent` → **Package settings** →
+**Change visibility** → Public.
+
+## 2. Create the Azure resources (one script, Azure Cloud Shell)
+
+Open <https://shell.azure.com> (Bash) and run:
 
 ```bash
-VERDICT_API_KEY=<key> uv run verdict evaluate examples/pr_decision.json --url $SPACE; echo "exit=$?"
+curl -fsSL https://raw.githubusercontent.com/<owner>/verdict-agent/main/deploy/azure-setup.sh -o azure-setup.sh
+GITHUB_REPO=<owner>/verdict-agent bash azure-setup.sh        # optional: LOCATION=polandcentral
 ```
 
-## Free-tier caveats
+It asks (hidden input) for an Anthropic and/or Gemini key - press Enter to skip and run keyless - and creates:
+resource group `verdict-agent-rg`, a Container Apps environment without Log Analytics, the Container App
+(0.5 vCPU / 1 GiB, scale 0..1, HTTPS ingress on port 7860) with secrets `VERDICT_API_KEYS`, LLM keys and
+`DAILY_BUDGET_USD=1`, and an Entra app with a **GitHub OIDC federated credential** limited to `main` and the
+Contributor role on that resource group only. It prints the demo URL, the API key (shown once) and five
+`gh variable set ...` commands.
 
-- **Sleep:** free Spaces sleep after a period of inactivity (about 48 h). The first request wakes the Space and
-  takes 1-3 minutes. `/healthz` reports `starting` during warm-up.
-- **Ephemeral disk:** each restart starts from the image. The seed `knowledge/` is re-indexed on start
-  (`SEED_ON_STARTUP=true`). Runtime uploads, verdict history and ADRs from resolved escalations are lost. For
-  persistence, set `QDRANT_URL` to a **Qdrant Cloud free cluster (1 GB)** and commit important ADRs to
-  `knowledge/`. Spaces also sell persistent storage.
-- **CPU basic:** 2 vCPU and 16 GB RAM. That is enough for fastembed and the heuristic provider; LLM work happens
-  at the provider.
-- **Binary files:** HF rejects large or binary files pushed without Xet/LFS. Keep the repo text-only, or track
-  binaries with LFS.
-- **Public Space = public URL:** anyone can run verdicts from the UI (rate-limited; `DAILY_BUDGET_USD` caps LLM
-  spend, then the $0 offline model takes over). Knowledge-base writes from the UI need an admin key. Use a
-  **Private Space** (also free) for your own, non-public knowledge base.
+Re-running the script is safe (it updates instead of creating); use it to change LLM keys.
+
+## 3. Connect GitHub to Azure
+
+Run the printed `gh variable set` commands on your machine (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
+`AZURE_SUBSCRIPTION_ID`, `ACA_RESOURCE_GROUP`, `ACA_APP`). These are variables, not secrets: with OIDC there is
+no cloud password stored in GitHub at all.
+
+From now on every green push to `main` builds a new image and rolls the app to it, then smoke-tests `/healthz`.
+Manual deploy: **Actions → Deploy to Azure Container Apps → Run workflow**.
+
+## 4. Protect the budget (2 minutes)
+
+Azure portal → **Cost Management → Budgets → Add**: scope `verdict-agent-rg`, 1 USD monthly, e-mail alert at
+80 %. With an LLM key, also set a monthly limit in the Anthropic Console; the app's own `DAILY_BUDGET_USD`
+switches to the $0 offline model when the day's spend is reached.
+
+Optional tracing: create a project on <https://cloud.langfuse.com> (Hobby) and add its keys:
+
+```bash
+az containerapp secret set -n verdict-agent -g verdict-agent-rg --secrets lf-pk=<pk> lf-sk=<sk>
+az containerapp update -n verdict-agent -g verdict-agent-rg   --set-env-vars LANGFUSE_PUBLIC_KEY=secretref:lf-pk LANGFUSE_SECRET_KEY=secretref:lf-sk
+```
+
+## 5. Verify
+
+```bash
+URL=https://<printed-fqdn>
+curl -s $URL/healthz                       # {"status":"ok", "provider":..., "documents": 8}  (first call wakes it)
+open $URL/docs                             # OpenAPI (Swagger UI)
+open $URL/                                 # Gradio control plane
+curl -s -X POST $URL/api/v1/verdicts   -H "X-API-Key: <printed key>" -H "Content-Type: application/json"   --data @examples/pr_decision.json | jq '.decision, .citations[].source'
+VERDICT_API_KEY=<printed key> uv run verdict evaluate examples/pr_decision.json --url $URL; echo "exit=$?"
+```
+
+## Operational notes
+
+- **Cold start:** after a few idle minutes the app scales to zero; the next request takes ~20-60 s (`/healthz`
+  says `starting` until the knowledge base is seeded). Fine for a demo; `--min-replicas 1` removes it but is
+  billed at the idle rate.
+- **Ephemeral disk:** each new replica starts from the image and re-seeds `knowledge/`. Runtime uploads,
+  verdict history and ADRs from resolved escalations are lost. For persistence point `QDRANT_URL` at a Qdrant
+  Cloud free cluster (1 GB) and commit important ADRs to `knowledge/`.
+- **Public URL:** anyone can run verdicts from the UI (rate-limited; `DAILY_BUDGET_USD` caps LLM spend, then
+  the $0 offline model takes over). Knowledge-base writes from the UI need an admin key. For your own private
+  knowledge base run a separate instance (or locally) - never upload private notes to the public demo.
+- **Logs:** `az containerapp logs show -n verdict-agent -g verdict-agent-rg --follow` (JSON, one line per event).
+
+## Other free hosts for the same image
+
+- **Google Cloud Run:** free tier of 2M requests and 180k vCPU-s / 360k GiB-s per month; card required. Cloud Run
+  cannot pull from GHCR directly - mirror the image to Artifact Registry or Docker Hub.
+- **Render (free web service):** no card, but 512 MB RAM / 0.1 CPU and sleep after 15 min idle - tight for
+  fastembed + Gradio. Deploy from the GHCR image; set `PORT=7860`.
 
 ## Optional: live evals in GitHub Actions
 

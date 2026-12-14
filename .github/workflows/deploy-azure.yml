@@ -1,0 +1,104 @@
+name: Deploy to Azure Container Apps
+
+# GitHub is the source of truth. After CI is green on main:
+#   1. build the image and push it to GHCR, tagged with the commit SHA (free for public repos);
+#   2. if Azure is configured, roll the Container App to that exact image and smoke-test /healthz.
+# Auth to Azure is OIDC (federated credential): no long-lived cloud secret is stored in GitHub.
+# Rollback = re-run this workflow on an older commit, or `az containerapp update --image <older sha tag>`.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write   # push to ghcr.io/<owner>/<repo>
+  id-token: write   # OIDC token for azure/login
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ACA_RESOURCE_GROUP: ${{ vars.ACA_RESOURCE_GROUP }}
+      ACA_APP: ${{ vars.ACA_APP }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Build and push image to GHCR
+        id: image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          TAG="sha-$(git rev-parse --short=12 HEAD)"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            -t "$IMAGE:$TAG" -t "$IMAGE:latest" .
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:latest"
+          echo "ref=$IMAGE:$TAG" >> "$GITHUB_OUTPUT"
+          echo "### Image pushed: \`$IMAGE:$TAG\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check Azure configuration
+        id: guard
+        shell: bash
+        run: |
+          for v in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID ACA_RESOURCE_GROUP ACA_APP; do
+            if [ -z "${!v}" ]; then
+              echo "::notice title=Azure deploy skipped::Repository variable $v is not set (see docs/DEPLOY.md)."
+              echo "### Azure deploy skipped: variable \`$v\` is missing." >> "$GITHUB_STEP_SUMMARY"
+              echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          done
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+      - if: steps.guard.outputs.run == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - if: steps.guard.outputs.run == 'true'
+        name: Roll the Container App to the new image
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+        run: |
+          az extension add --name containerapp --upgrade --only-show-errors -y
+          az containerapp update -n "$ACA_APP" -g "$ACA_RESOURCE_GROUP" --image "$IMAGE_REF" -o none
+          FQDN="$(az containerapp show -n "$ACA_APP" -g "$ACA_RESOURCE_GROUP" \
+            --query properties.configuration.ingress.fqdn -o tsv)"
+          echo "url=https://$FQDN" >> "$GITHUB_ENV"
+
+      - if: steps.guard.outputs.run == 'true'
+        name: Smoke test /healthz (cold start can take a minute)
+        shell: bash
+        run: |
+          for i in $(seq 1 30); do
+            body="$(curl -fsS --max-time 20 "$url/healthz" || true)"
+            if echo "$body" | grep -q '"status":"ok"'; then
+              echo "### Deployed: $url — $body" >> "$GITHUB_STEP_SUMMARY"; exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::$url/healthz did not report ok within 5 minutes (last: $body)"; exit 1
