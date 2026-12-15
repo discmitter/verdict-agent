@@ -12,7 +12,7 @@ import gradio as gr
 from app.schemas import Citation, DocumentStats, VerdictResult
 from app.ui.theme import BRAND_GLYPH
 
-REPO_URL = "https://github.com/ziomyslaw/verdict-agent"
+REPO_URL = "https://github.com/discmitter/verdict-agent"
 ARCHITECTURE_URL = f"{REPO_URL}/blob/main/docs/ARCHITECTURE.md"
 OFFLINE_MODEL = "offline demo model"
 MODE_LABELS = {"pr_decision": "PR decision", "incident_triage": "Incident triage"}
