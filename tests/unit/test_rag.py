@@ -136,7 +136,7 @@ SCOPED_KB = {
 
 
 def test_normalize_scope_and_scope_of() -> None:
-    assert normalize_scope(" Payments\Checkout/ ") == "payments/checkout"
+    assert normalize_scope(" Payments\\Checkout/ ") == "payments/checkout"
     assert normalize_scope("payments/decisions") == "payments"
     for bad in ("", "..", "a/../b", "a//b", "decisions", "x;rm", "a/" + "b" * 70):
         with pytest.raises(ValueError):
