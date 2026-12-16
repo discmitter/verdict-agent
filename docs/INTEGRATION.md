@@ -103,6 +103,46 @@ uv run verdict evaluate question.json --scope payments                  # one te
 | 2 | ESCALATED | Stop; ask a human |
 | 3 | Error (bad input, auth, network, server) | Do not proceed (fail closed) |
 
+## MCP server
+
+`verdict mcp` is an MCP server over stdio with three tools:
+
+| Tool | Does | Annotations |
+| --- | --- | --- |
+| `request_verdict` | Rules on a decision or incident; returns `decision`, `next_step`, `chosen_option`, `citations`, `escalation_reason`, `pr_comment_markdown` and the verdict `id` | records the verdict, not destructive |
+| `search_knowledge` | Searches ADRs, runbooks and standards without asking for a verdict | read-only |
+| `list_scopes` | Lists the knowledge scopes and their document counts | read-only |
+
+The server's instructions tell the agent when to call it and that ESCALATED means stop and ask. Invalid input
+and an unreachable server come back as tool errors, never as a verdict.
+
+Two ways to run it:
+
+- **Remote (recommended for teams):** `verdict mcp --url "$VERDICT_URL"` with `VERDICT_API_KEY` set. Every
+  developer's agent talks to the one company service, its knowledge base and its escalation inbox.
+- **Local:** `verdict mcp` runs the engine inside the MCP server. It indexes `KNOWLEDGE_DIR` (default
+  `knowledge/`, relative to where the agent starts it) and needs no server and no key. Set
+  `DATA_DIR=:memory:` and `QDRANT_PATH=:memory:` to keep it from writing a `data/` folder into the repo.
+  The first start downloads the embedding model; after that the engine stays warm between calls.
+
+```bash
+# Claude Code
+claude mcp add verdict -e VERDICT_API_KEY=... -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url "$VERDICT_URL"
+```
+
+```json
+// .vscode/mcp.json (GitHub Copilot) · .cursor/mcp.json (Cursor) use the same command
+{
+  "servers": {
+    "verdict": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp", "--url", "https://verdict.example.com"],
+      "env": {"VERDICT_API_KEY": "${env:VERDICT_API_KEY}"}
+    }
+  }
+}
+```
+
 ## Dev → reviewer loop snippets
 
 ### Bash
@@ -184,7 +224,8 @@ verdict-agent does not need to know which agent is calling (set `source.agent` f
   tool runs the CLI. Exit codes are the only integration surface, so this survives tool upgrades.
 - **CI-only (no agent changes):** a workflow step on `pull_request` builds `question.json` from the PR
   description section "Open questions" plus the diff, then runs the Bash snippet.
-- **MCP:** a native MCP server is on the roadmap (see ARCHITECTURE.md). Until then the CLI is the adapter.
+- **MCP:** agents that support MCP can call `request_verdict` natively instead of shelling out
+  (see [MCP server](#mcp-server)). The CLI stays the adapter for agents and CI jobs without MCP.
 
 ## Rollout: shadow mode first
 
