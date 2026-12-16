@@ -54,7 +54,9 @@ PRESETS = {s.title: s.filename for s in SAMPLES}  # title -> examples/*.json
 INTEGRATION_NOTE = (
     "The public API requires an `X-API-Key` and visitors don't get one; the samples above run the same "
     "engine. "
-    "To call the API, run it locally (`VERDICT_API_KEYS=dev-key uv run uvicorn app.main:app --port 7860`) "
+    "To call the API, run it locally with a key you generate "
+    "(`export VERDICT_API_KEY=$(openssl rand -hex 32)`, "
+    "then `VERDICT_API_KEYS=$VERDICT_API_KEY uv run uvicorn app.main:app --port 7860`) "
     "or ask the author for a demo key. **The CLI needs no server and no key.** Keyless smoke test: "
     f"`curl -s {DEMO_URL}/healthz`"
 )

@@ -67,6 +67,21 @@ and set `LLM_PROVIDER=anthropic` + `ANTHROPIC_API_KEY` (or `LLM_PROVIDER=google`
 
 ## Plug it into a coding loop
 
+**MCP** (Claude Code, Codex, Gemini CLI, Cursor, Antigravity and other MCP clients): the agent gets
+`request_verdict`, `search_knowledge` and `list_scopes` as native tools. Setup for each client:
+[INTEGRATION.md](docs/INTEGRATION.md#install-in-your-agent).
+
+```bash
+# a verdict-agent server; the key comes from your environment, never from a file in the repo
+claude mcp add verdict -e VERDICT_API_KEY="$VERDICT_API_KEY" \
+  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url "$VERDICT_URL"
+# or fully local: the engine runs inside the MCP server on the repo's own docs
+claude mcp add verdict -e KNOWLEDGE_DIR=docs/adr -e DATA_DIR=:memory: -e QDRANT_PATH=:memory: \
+  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp
+```
+
+**CLI** (any agent with a terminal, CI scripts):
+
 ```bash
 verdict evaluate question.json --url "$VERDICT_URL"   # exit 0 approved · 1 rejected · 2 escalated · 3 error
 ```

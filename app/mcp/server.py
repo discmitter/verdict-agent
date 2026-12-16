@@ -1,0 +1,256 @@
+"""MCP server: verdict-agent as native tools for coding agents (Claude Code, Copilot, Cursor, Codex …).
+
+`verdict mcp` speaks MCP over stdio. By default the engine runs in-process on the local knowledge base (no
+server, no key). With `--url` every call goes to a deployed verdict-agent over REST, so a company runs one
+service and each developer's agent talks to it. stdout belongs to the protocol: logs go to stderr.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from collections.abc import Callable, Sequence
+from typing import Annotated, Any, Protocol
+
+import httpx
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel, Field, ValidationError
+
+from app.core.scopes import scope_tree
+from app.engine import VerdictEngine
+from app.schemas import Citation, Decision, DocumentStats, Mode, SourceRef, VerdictResult, WorkItemContext
+
+HTTP_TIMEOUT_S = 120.0
+NEXT_STEP = {
+    Decision.APPROVED: "Proceed with chosen_option.",
+    Decision.REJECTED: "Do not proceed. Change the approach as the reasoning explains.",
+    Decision.ESCALATED: "Stop and ask the user. Show escalation_reason, the options and the recommendation "
+    "(chosen_option). Do not decide yourself.",
+}
+INSTRUCTIONS = """verdict-agent rules on engineering decisions from the team's ADRs, runbooks and standards.
+Call request_verdict before you make a decision the team may have rules about: adding a dependency, changing a
+public API, schema migrations, security or PII handling, retries and timeouts, or triaging an incident from
+logs. Act on `next_step`. ESCALATED means a human decides: stop and ask, never work around it. If the tool
+fails, do not proceed with the risky change. Use list_scopes to find the team's scope when the repo belongs
+to one team; leave scopes empty to search the whole knowledge base."""
+
+
+class VerdictSummary(BaseModel):
+    """What an agent needs to act on a verdict. The full record is in the verdict-agent UI/API under `id`."""
+
+    id: str
+    decision: Decision
+    next_step: str
+    chosen_option: str | None
+    confidence: float
+    risk_level: str
+    reasoning: str
+    recommended_actions: list[str]
+    escalation_reason: str | None
+    citations: list[str] = Field(description="Knowledge base sections the verdict relied on")
+    scopes: list[str]
+    pr_comment_markdown: str
+
+
+class KnowledgeHit(BaseModel):
+    source: str
+    section: str
+    score: float
+    snippet: str
+
+
+class ScopeInfo(BaseModel):
+    scope: str = Field(description='Folder path; "" is the company-wide root')
+    documents: int = Field(description="Documents in this scope and below it")
+
+
+def summarize(v: VerdictResult) -> VerdictSummary:
+    return VerdictSummary(
+        id=v.id,
+        decision=v.decision,
+        next_step=NEXT_STEP[v.decision],
+        chosen_option=v.chosen_option,
+        confidence=v.confidence,
+        risk_level=v.risk_level.value,
+        reasoning=v.reasoning,
+        recommended_actions=v.recommended_actions,
+        escalation_reason=v.escalation_reason,
+        citations=[
+            f"{c.source} § {c.heading.split(' > ')[-1]}" if c.heading else c.source for c in v.citations
+        ],
+        scopes=v.scopes,
+        pr_comment_markdown=v.pr_comment_markdown,
+    )
+
+
+def scope_counts(stats: Sequence[DocumentStats]) -> list[ScopeInfo]:
+    counts: dict[str, int] = {"": len(stats)}
+    for s in stats:
+        for scope in scope_tree(s.scope):
+            counts[scope] = counts.get(scope, 0) + 1
+    return [ScopeInfo(scope=k, documents=n) for k, n in sorted(counts.items())]
+
+
+# ---------------------------------------------------------------- backends
+
+
+class Backend(Protocol):
+    async def evaluate(self, ctx: WorkItemContext) -> VerdictResult: ...
+
+    async def search(self, query: str, k: int, scopes: list[str]) -> list[Citation]: ...
+
+    async def document_stats(self) -> list[DocumentStats]: ...
+
+
+class LocalBackend:
+    """The in-process engine. It is built on a background thread at start, so the first call is fast."""
+
+    def __init__(self, engine_factory: Callable[[], VerdictEngine]) -> None:
+        self._factory = engine_factory
+
+    def warm_up(self) -> None:
+        threading.Thread(target=self._factory, name="verdict-engine-warmup", daemon=True).start()
+
+    async def _engine(self) -> VerdictEngine:
+        return await asyncio.to_thread(self._factory)
+
+    async def evaluate(self, ctx: WorkItemContext) -> VerdictResult:
+        return await (await self._engine()).evaluate(ctx)
+
+    async def search(self, query: str, k: int, scopes: list[str]) -> list[Citation]:
+        engine = await self._engine()
+        return await asyncio.to_thread(engine.search, query, k, scopes)
+
+    async def document_stats(self) -> list[DocumentStats]:
+        return await asyncio.to_thread((await self._engine()).document_stats)
+
+
+class RemoteBackend:
+    """A deployed verdict-agent over REST (`X-API-Key`). Errors become ToolErrors, never partial results."""
+
+    def __init__(
+        self, url: str, api_key: str | None, transport: httpx.AsyncBaseTransport | None = None
+    ) -> None:
+        headers = {"X-API-Key": api_key} if api_key else {}
+        self._client = httpx.AsyncClient(
+            base_url=f"{url.rstrip('/')}/api/v1", headers=headers, timeout=HTTP_TIMEOUT_S, transport=transport
+        )
+        self._url = url
+
+    async def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        try:
+            response = await self._client.request(method, path, **kwargs)
+        except httpx.HTTPError as exc:
+            raise ToolError(f"verdict-agent at {self._url} is unreachable ({type(exc).__name__})") from None
+        if response.status_code != 200:
+            raise ToolError(f"verdict-agent returned HTTP {response.status_code}: {response.text[:300]}")
+        return response.json()
+
+    async def evaluate(self, ctx: WorkItemContext) -> VerdictResult:
+        body = await self._request("POST", "/verdicts", json=ctx.model_dump(mode="json"))
+        return VerdictResult.model_validate(body)
+
+    async def search(self, query: str, k: int, scopes: list[str]) -> list[Citation]:
+        params: list[tuple[str, str | int]] = [("q", query), ("k", k), *(("scope", s) for s in scopes)]
+        body = await self._request("GET", "/knowledge/search", params=params)
+        return [Citation.model_validate(c) for c in body]
+
+    async def document_stats(self) -> list[DocumentStats]:
+        body = await self._request("GET", "/knowledge")
+        return [DocumentStats.model_validate(s) for s in body.get("stats", [])]
+
+
+# ---------------------------------------------------------------- server
+
+Scopes = Annotated[
+    list[str],
+    Field(description='Knowledge scopes (folders) such as ["payments"]; empty searches the whole base'),
+]
+
+
+def build_server(backend: Backend) -> MCPServer:
+    server = MCPServer(name="verdict-agent", instructions=INSTRUCTIONS)
+
+    @server.tool(
+        annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
+    )
+    async def request_verdict(
+        title: Annotated[str, Field(description="Short name of the decision or incident")],
+        question: Annotated[str, Field(description="The decision to make, as a question")],
+        context: Annotated[str, Field(description="Diff, logs or stack trace (secrets are redacted)")] = "",
+        options: Annotated[list[str], Field(description="The alternatives you are choosing between")] = [],  # noqa: B006
+        mode: Annotated[
+            Mode, Field(description="pr_decision, or incident_triage for logs")
+        ] = Mode.PR_DECISION,
+        scopes: Scopes = [],  # noqa: B006
+        repo: Annotated[str | None, Field(description="Repository, for the audit trail")] = None,
+        pr: Annotated[str | None, Field(description="Pull request or task id, for the audit trail")] = None,
+    ) -> VerdictSummary:
+        """Ask for a verdict on an engineering decision or incident before acting on it.
+
+        Answers from the team's ADRs, runbooks and standards. Returns APPROVED (proceed), REJECTED (do not)
+        or ESCALATED (stop and ask the user). Follow `next_step`.
+        """
+        try:
+            ctx = WorkItemContext(
+                mode=mode,
+                title=title,
+                question=question,
+                context=context,
+                options=options,
+                scopes=scopes,
+                source=SourceRef(agent="mcp", repo=repo, pr=pr),
+            )
+        except ValidationError as exc:
+            raise ToolError(_validation_message(exc)) from None
+        return summarize(await backend.evaluate(ctx))
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+    async def search_knowledge(
+        query: Annotated[str, Field(description="What to look up, e.g. 'retry policy for HTTP clients'")],
+        k: Annotated[int, Field(ge=1, le=20, description="Sections to return")] = 5,
+        scopes: Scopes = [],  # noqa: B006
+    ) -> list[KnowledgeHit]:
+        """Search the team's ADRs, runbooks and standards without asking for a verdict."""
+        if not query.strip():
+            raise ToolError("query is empty")
+        try:
+            normalized = WorkItemContext(title="search", question="search", scopes=scopes).scopes
+        except ValidationError as exc:
+            raise ToolError(_validation_message(exc)) from None
+        hits = await backend.search(query.strip()[:1_000], k, normalized)
+        return [
+            KnowledgeHit(
+                source=c.source,
+                section=c.heading.split(" > ")[-1],
+                score=round(c.score, 3),
+                snippet=" ".join(c.snippet.split())[:400],
+            )
+            for c in hits
+        ]
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+    async def list_scopes() -> list[ScopeInfo]:
+        """List the knowledge scopes (team, domain or project folders) and how many documents each holds."""
+        return scope_counts(await backend.document_stats())
+
+    return server
+
+
+def _validation_message(exc: ValidationError) -> str:
+    return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'input'}: {e['msg']}" for e in exc.errors())
+
+
+def run_stdio(url: str | None = None, api_key: str | None = None) -> None:
+    """Entry point of `verdict mcp`."""
+    if url:
+        backend: Backend = RemoteBackend(url, api_key)
+    else:
+        from app.engine import get_engine
+
+        local = LocalBackend(get_engine)
+        local.warm_up()
+        backend = local
+    build_server(backend).run("stdio")

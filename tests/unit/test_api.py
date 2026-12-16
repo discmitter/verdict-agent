@@ -13,9 +13,9 @@ from fastapi.testclient import TestClient
 from app.api.deps import client_ip, get_engine_dep, get_settings_dep
 from app.main import create_app
 from app.schemas import WorkItemContext
-from tests.unit.fakes import FakeEngine, FakeSettings
+from tests.unit.fakes import TEST_API_KEY, FakeEngine, FakeSettings
 
-AUTH = {"X-API-Key": "test-key"}
+AUTH = {"X-API-Key": TEST_API_KEY}
 BODY = {"title": "approve tenacity", "question": "Use tenacity?", "options": ["tenacity", "loop"]}
 
 

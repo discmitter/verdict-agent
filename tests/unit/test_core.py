@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import secrets
+import string
 from collections.abc import Callable
 from pathlib import Path
 
@@ -18,6 +20,11 @@ from app.schemas import Decision, Mode, RiskLevel, VerdictResult
 SettingsFactory = Callable[..., Settings]
 
 
+def _fake(prefix: str, length: int, alphabet: str = string.ascii_lowercase + string.digits) -> str:
+    """A random string shaped like a credential (prefix + charset), generated per test run."""
+    return prefix + "".join(secrets.choice(alphabet) for _ in range(length))
+
+
 @pytest.mark.parametrize(
     ("raw", "kind"),
     [
@@ -26,10 +33,11 @@ SettingsFactory = Callable[..., Settings]
         ("peer 2001:db8:85a3::8a2e:370:7334 lost", "ipv6"),
         ("Authorization: Bearer abcdefghijklmnop123456", "bearer_token"),
         ("token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.c2lnbmF0dXJlXzEyMw", "jwt"),
-        ("aws AKIAIOSFODNN7EXAMPLE key", "aws_key"),
-        ("key sk-ant-abcdefghijklmnopqrstuv", "api_key"),
-        ("gh ghp_abcdefghijklmnopqrstuvwxyz0123", "api_key"),
-        ("DB password=hunter2 in config", "secret"),
+        # Key-shaped samples are assembled at run time, so no key-like string is committed.
+        (f"aws {_fake('AKIA', 16, string.ascii_uppercase)} key", "aws_key"),
+        (f"key {_fake('sk-ant-', 22)}", "api_key"),
+        (f"gh {_fake('ghp_', 36)}", "api_key"),
+        (f"DB password={_fake('', 10)} in config", "secret"),
         ("card 4111 1111 1111 1111 charged", "credit_card"),
     ],
 )
@@ -89,7 +97,7 @@ def test_factory_defaults_to_heuristic_and_downgrades_without_key(settings_facto
 def test_factory_builds_langchain_model_with_fallbacks_without_network(
     settings_factory: SettingsFactory,
 ) -> None:
-    settings = settings_factory(llm_provider="anthropic", anthropic_api_key="test-key-not-real")
+    settings = settings_factory(llm_provider="anthropic", anthropic_api_key=secrets.token_hex(16))
     model, _ = build_decision_model(settings)
     assert isinstance(model, LangChainDecisionModel)
     assert model.provider == "anthropic"

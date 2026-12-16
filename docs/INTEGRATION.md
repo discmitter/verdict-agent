@@ -103,6 +103,117 @@ uv run verdict evaluate question.json --scope payments                  # one te
 | 2 | ESCALATED | Stop; ask a human |
 | 3 | Error (bad input, auth, network, server) | Do not proceed (fail closed) |
 
+## MCP server
+
+`verdict mcp` is an MCP server over stdio with three tools:
+
+| Tool | Does | Annotations |
+| --- | --- | --- |
+| `request_verdict` | Rules on a decision or incident; returns `decision`, `next_step`, `chosen_option`, `citations`, `escalation_reason`, `pr_comment_markdown` and the verdict `id` | records the verdict, not destructive |
+| `search_knowledge` | Searches ADRs, runbooks and standards without asking for a verdict | read-only |
+| `list_scopes` | Lists the knowledge scopes and their document counts | read-only |
+
+The server's instructions tell the agent when to call it and that ESCALATED means stop and ask. Invalid input
+and an unreachable server come back as tool errors, never as a verdict.
+
+Two ways to run it:
+
+- **Remote (recommended for teams):** `verdict mcp --url "$VERDICT_URL"` with `VERDICT_API_KEY` set. Every
+  developer's agent talks to the one company service, its knowledge base and its escalation inbox.
+- **Local:** `verdict mcp` runs the engine inside the MCP server. It indexes `KNOWLEDGE_DIR` (default
+  `knowledge/`, relative to where the agent starts it) and needs no server and no key. Set
+  `DATA_DIR=:memory:` and `QDRANT_PATH=:memory:` to keep it from writing a `data/` folder into the repo.
+  The first start downloads the embedding model; after that the engine stays warm between calls.
+
+### Install in your agent
+
+Every client starts the same command and reads the key from the `VERDICT_API_KEY` environment variable. No key
+is written into this repository or into a project file. To try it on your own machine, generate a key and
+start a local server with it:
+
+```bash
+export VERDICT_API_KEY="$(openssl rand -hex 32)"
+VERDICT_API_KEYS="$VERDICT_API_KEY" uv run uvicorn app.main:app --port 7860
+```
+
+For your company's server, replace `http://localhost:7860` with its URL and set `VERDICT_API_KEY` to the key
+its operator gave you (operators list the accepted keys in `VERDICT_API_KEYS` on the server, one per team or
+CI job). For the **local** mode drop `--url` and the key, and set `KNOWLEDGE_DIR`, `DATA_DIR=:memory:` and
+`QDRANT_PATH=:memory:` instead. `uvx` comes with [uv](https://docs.astral.sh/uv/); the first start installs
+verdict-agent (about 20 s), later starts use the cache.
+
+**Claude Code**: the shell fills in the key once, and Claude Code stores it in your user config
+(`~/.claude.json`), not in the repository.
+
+```bash
+claude mcp add verdict -e VERDICT_API_KEY="$VERDICT_API_KEY" \
+  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url http://localhost:7860
+```
+
+**OpenAI Codex** (CLI and IDE extension): `env_vars` forwards the variable from your shell on every start.
+Add it to `~/.codex/config.toml` (or `.codex/config.toml` in a trusted project):
+
+```toml
+[mcp_servers.verdict]
+command = "uvx"
+args = ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
+        "--url", "http://localhost:7860"]
+env_vars = ["VERDICT_API_KEY"]
+```
+
+**Gemini CLI**: `~/.gemini/settings.json` (user) or `.gemini/settings.json` (project). `$VERDICT_API_KEY` is
+resolved from your environment. Check it with `gemini mcp list`, or `/mcp` inside a session.
+
+```json
+{
+  "mcpServers": {
+    "verdict": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
+               "--url", "http://localhost:7860"],
+      "env": {"VERDICT_API_KEY": "$VERDICT_API_KEY"}
+    }
+  }
+}
+```
+
+**Cursor**: `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (this project). `${env:VERDICT_API_KEY}`
+is resolved from the environment Cursor was started with; if the server reports a missing key, start Cursor
+from a shell where `VERDICT_API_KEY` is set.
+
+```json
+{
+  "mcpServers": {
+    "verdict": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
+               "--url", "http://localhost:7860"],
+      "env": {"VERDICT_API_KEY": "${env:VERDICT_API_KEY}"}
+    }
+  }
+}
+```
+
+**Google Antigravity**: agent panel → MCP Servers → Manage MCP Servers → View raw config, which opens the
+global `~/.gemini/config/mcp_config.json`. Antigravity's docs do not describe environment variable references,
+so paste the key there in place of the placeholder. Use only this file in your home directory, never the
+per-workspace `.agents/mcp_config.json`, which lives in the repository.
+
+```json
+{
+  "mcpServers": {
+    "verdict": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
+               "--url", "http://localhost:7860"],
+      "env": {"VERDICT_API_KEY": "<paste your key here>"}
+    }
+  }
+}
+```
+
+Other MCP clients take the same `command` and `args`; only the file and the top-level key differ.
+
 ## Dev → reviewer loop snippets
 
 ### Bash
@@ -184,7 +295,8 @@ verdict-agent does not need to know which agent is calling (set `source.agent` f
   tool runs the CLI. Exit codes are the only integration surface, so this survives tool upgrades.
 - **CI-only (no agent changes):** a workflow step on `pull_request` builds `question.json` from the PR
   description section "Open questions" plus the diff, then runs the Bash snippet.
-- **MCP:** a native MCP server is on the roadmap (see ARCHITECTURE.md). Until then the CLI is the adapter.
+- **MCP:** agents that support MCP can call `request_verdict` natively instead of shelling out
+  (see [MCP server](#mcp-server)). The CLI stays the adapter for agents and CI jobs without MCP.
 
 ## Rollout: shadow mode first
 
