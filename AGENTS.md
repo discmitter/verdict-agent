@@ -41,6 +41,7 @@ CLI (verdict ...)          ─┘        redact_pii → retrieve_context → inv
 | `app/api/` | FastAPI routers, auth, idempotency, rate limiting |
 | `app/ui/` | Gradio control plane |
 | `app/cli/` | `verdict` CLI (typer) for coding-agent hooks |
+| `app/mcp/` | MCP server (`verdict mcp`): the engine as native tools for coding agents |
 | `knowledge/` | Seed knowledge base for the demo (ADRs, runbooks, standards) |
 | `tests/unit/` | Deterministic, offline tests (no network, no API keys) |
 | `tests/evals/` | Golden dataset + safety suite — the quality gate |

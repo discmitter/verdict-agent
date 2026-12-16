@@ -187,6 +187,19 @@ flowchart LR
   select what is relevant. They are not access control: a key that can call the API can query every scope.
   Per-team keys mapped to allowed scopes would be the next step if teams must not read each other's documents.
 
+### ADR-A10: MCP as a thin adapter over the same engine
+
+- **Decision:** `verdict mcp` is a stdio MCP server with three tools (`request_verdict`, `search_knowledge`,
+  `list_scopes`) built on the VerdictEngine protocol. It runs the engine in-process, or forwards to the REST
+  API with `--url`, so the verdict logic, redaction and the safe failure mode exist once.
+- **Why both MCP and the CLI:** an agent with a terminal can already run the CLI. MCP adds what the CLI
+  cannot: agents without a shell can call it, the tool comes with a schema and instructions so the agent knows
+  when to use it, a team can allow one tool instead of arbitrary shell commands, and the engine stays warm
+  between calls.
+- **Trade-offs:** tool definitions cost context tokens in every session, so there are only three tools, and
+  `request_verdict` returns a compact summary (`next_step` included) instead of the full trace. Resolving
+  escalations stays out of MCP on purpose: a human rules on an escalation, not the agent that raised it.
+
 ### ADR-A6: Security boundaries
 
 - **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through
@@ -248,8 +261,8 @@ CI runs the gate offline on every PR. The report is uploaded as an artifact and 
    in-memory store is correct only for a single instance.
 3. **OIDC / SSO** for the UI and for resolving escalations (who approved what), with keys scoped per caller
    in place of shared API keys.
-4. **MCP server** exposing `evaluate`, `search_knowledge` and `resolve` as tools, so agents call it natively
-   instead of shelling out.
+4. **Hosted MCP endpoint** (streamable HTTP on the API, behind the same keys), so agents connect to a URL
+   without installing anything. Today `verdict mcp --url` is a local stdio proxy to the API.
 5. **GitHub App** that comments verdicts on PRs, applies `needs-human` labels and reads diffs directly, starting
    in shadow mode (see INTEGRATION.md).
 6. **Prompt caching + model cascade** (Haiku first, then Sonnet), validated by live evals.

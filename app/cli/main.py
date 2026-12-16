@@ -12,6 +12,7 @@ Examples:
     verdict evaluate pr.json --url https://<app>.azurecontainerapps.io --json  # call a deployed instance
     verdict ingest knowledge/ --url http://localhost:7860
     verdict ingest payments-docs/ --scope payments                   # index a folder into one scope
+    verdict mcp                                                      # MCP server (stdio)
     verdict serve
 """
 
@@ -242,6 +243,21 @@ def ingest(
     typer.echo(f"indexed {len(report['documents'])} documents ({chunks} chunks)")
     if report["skipped"]:
         typer.echo("skipped: " + json.dumps(report["skipped"]))
+
+
+@app.command("mcp")
+def mcp_server(
+    url: Annotated[
+        str | None, typer.Option(help="Forward to a deployed verdict-agent; omit to run the engine locally.")
+    ] = None,
+    api_key: Annotated[
+        str | None, typer.Option(envvar="VERDICT_API_KEY", help="X-API-Key for --url.")
+    ] = None,
+) -> None:
+    """Run the MCP server over stdio for Claude Code, Copilot, Cursor, Codex and other agents."""
+    from app.mcp.server import run_stdio
+
+    run_stdio(url, api_key)
 
 
 @app.command()
