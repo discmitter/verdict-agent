@@ -80,6 +80,14 @@ claude mcp add verdict -e KNOWLEDGE_DIR=docs/adr -e DATA_DIR=:memory: -e QDRANT_
   -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp
 ```
 
+**Agent Skill** ([`skills/verdict-agent`](skills/verdict-agent/SKILL.md)): teaches the agent *when* to ask
+(dependencies, API and schema changes, security, retries, incidents), how to write the question and what to do
+with each answer. It uses the MCP tool when present and the CLI otherwise.
+
+```bash
+npx skills add discmitter/verdict-agent     # or copy skills/verdict-agent into .claude/skills/
+```
+
 **CLI** (any agent with a terminal, CI scripts):
 
 ```bash
