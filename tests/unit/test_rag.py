@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import pytest
 from qdrant_client import QdrantClient
 
+from app.core.scopes import normalize_scope, normalize_scopes, scope_of, scope_tree
 from app.rag import HashingEmbedder, KnowledgeStore, chunk_markdown
 from app.rag.store import normalize_source
 
@@ -122,3 +124,43 @@ def test_document_stats_titles_kinds_and_counts() -> None:
     assert stats["decisions/ADR-HUMAN-1234.md"].kind == "Human ruling"
     assert (stats["notes.md"].kind, stats["notes.md"].title) == ("Doc", "notes")
     assert sorted(stats) == store.list_documents()
+
+
+SCOPED_KB = {
+    "STANDARDS.md": "# Standards\n\nCompany-wide coding standards.",
+    "payments/ADR-P1.md": "# ADR-P1: Idempotent charges\n\nEvery charge carries an idempotency key.",
+    "payments/checkout/RUNBOOK-cart.md": "# RUNBOOK: Cart\n\nRestart the cart service.",
+    "payments/decisions/ADR-HUMAN-1.md": "# ADR-HUMAN-1: Keep v1\n\nHuman ruling for payments.",
+    "mobile/ADR-M1.md": "# ADR-M1: Offline first\n\nThe app works offline.",
+}
+
+
+def test_normalize_scope_and_scope_of() -> None:
+    assert normalize_scope(" Payments\\Checkout/ ") == "payments/checkout"
+    assert normalize_scope("payments/decisions") == "payments"
+    for bad in ("", "..", "a/../b", "a//b", "decisions", "x;rm", "a/" + "b" * 70):
+        with pytest.raises(ValueError):
+            normalize_scope(bad)
+    assert normalize_scopes(["a", "A/", "b"]) == ["a", "b"]
+    assert scope_of("payments/decisions/ADR-HUMAN-1.md") == "payments"
+    assert scope_of("decisions/ADR-HUMAN-2.md") == scope_of("ADR-1.md") == ""
+    assert scope_tree("a/b/c") == ["a", "a/b", "a/b/c"] and scope_tree("") == []
+
+
+def test_scopes_see_their_subtree_and_the_folders_above() -> None:
+    store = _store()
+    store.ingest(SCOPED_KB)
+    assert store.list_documents() == sorted(SCOPED_KB)  # no scope: the whole knowledge base
+    payments = {"STANDARDS.md", "payments/ADR-P1.md", "payments/checkout/RUNBOOK-cart.md"}
+    payments.add("payments/decisions/ADR-HUMAN-1.md")
+    assert set(store.list_documents(scopes=["payments"])) == payments
+    checkout = set(store.list_documents(scopes=["payments/checkout"]))
+    assert checkout == payments  # the parent scope, its rulings and the company-wide docs are visible
+    both = set(store.list_documents(scopes=["mobile", "payments/checkout"]))
+    assert both == payments | {"mobile/ADR-M1.md"}
+    hits = store.search("idempotency key charge", k=10, min_score=0.0, scopes=["mobile"])
+    assert {c.source for c in hits} <= {"STANDARDS.md", "mobile/ADR-M1.md"}
+    assert store.scope_exists("payments") and store.scope_exists("payments/checkout")
+    assert not store.scope_exists("pay") and not store.scope_exists("mobile/ios")
+    scopes = {s.source: s.scope for s in store.document_stats()}
+    assert scopes["payments/decisions/ADR-HUMAN-1.md"] == "payments" and scopes["STANDARDS.md"] == ""

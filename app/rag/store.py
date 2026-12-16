@@ -6,6 +6,7 @@ import re
 import threading
 import uuid
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -14,6 +15,7 @@ from qdrant_client.http import models as qm
 
 from app.core.config import Settings
 from app.core.redaction import PIIRedactor
+from app.core.scopes import scope_of, scope_tree
 from app.rag.chunker import chunk_markdown
 from app.rag.embeddings import Embedder
 from app.schemas import Citation, DocumentStats, IngestedDocument, IngestReport
@@ -70,6 +72,24 @@ def dedupe_citations(citations: list[Citation]) -> list[Citation]:
     return sorted(best.values(), key=lambda c: -c.score)
 
 
+def scope_filter(scopes: Sequence[str]) -> qm.Filter | None:
+    """Qdrant filter for documents visible from any of `scopes`; None (no filter) when no scope is given.
+
+    Payload per chunk: `scope` (its folder) and `scope_tree` (that folder and its ancestors). Chunks stored
+    before scopes existed have neither field and count as company-wide.
+    """
+    if not scopes:
+        return None
+    ancestors = sorted({a for s in scopes for a in scope_tree(s)[:-1]})
+    should: list[qm.Condition] = [
+        qm.IsEmptyCondition(is_empty=qm.PayloadField(key="scope_tree")),  # company-wide
+        qm.FieldCondition(key="scope_tree", match=qm.MatchAny(any=list(scopes))),  # the scope and below
+    ]
+    if ancestors:
+        should.append(qm.FieldCondition(key="scope", match=qm.MatchAny(any=ancestors)))  # folders above
+    return qm.Filter(should=should)
+
+
 class KnowledgeStore:
     def __init__(self, client: QdrantClient, embedder: Embedder, redactor: PIIRedactor | None = None) -> None:
         self._client = client
@@ -95,6 +115,14 @@ class KnowledgeStore:
     def _source_filter(source: str) -> qm.Filter:
         return qm.Filter(must=[qm.FieldCondition(key="source", match=qm.MatchValue(value=source))])
 
+    @classmethod
+    def _filter(cls, source: str | None = None, scopes: Sequence[str] = ()) -> qm.Filter | None:
+        by_scope = scope_filter(scopes)
+        if source is None:
+            return by_scope
+        by_source = cls._source_filter(source)
+        return by_source if by_scope is None else qm.Filter(must=by_source.must, should=by_scope.should)
+
     # ---- ingestion -------------------------------------------------------------------------------
     def ingest(self, files: dict[str, str]) -> IngestReport:
         report = IngestReport()
@@ -116,11 +144,19 @@ class KnowledgeStore:
         if not chunks:
             return None
         vectors = self._embedder.embed_documents([c.embedding_text for c in chunks])
+        scope = scope_of(source)
         points = [
             qm.PointStruct(
                 id=str(uuid.uuid5(_ID_NAMESPACE, f"{source}#{c.index}")),
                 vector=vec,
-                payload={"source": source, "heading": c.heading, "text": c.text, "index": c.index},
+                payload={
+                    "source": source,
+                    "scope": scope,
+                    "scope_tree": scope_tree(scope),
+                    "heading": c.heading,
+                    "text": c.text,
+                    "index": c.index,
+                },
             )
             for c, vec in zip(chunks, vectors, strict=True)
         ]
@@ -144,8 +180,15 @@ class KnowledgeStore:
 
     # ---- retrieval -------------------------------------------------------------------------------
     def search(
-        self, query: str, k: int = 5, *, min_score: float | None = None, source: str | None = None
+        self,
+        query: str,
+        k: int = 5,
+        *,
+        min_score: float | None = None,
+        source: str | None = None,
+        scopes: Sequence[str] = (),
     ) -> list[Citation]:
+        """Top-k citations; `scopes` limits them to what those scopes see (see app.rag.scopes)."""
         if not query.strip():
             return []
         vector = self._embedder.embed_query(self._redactor.redact(query).text)
@@ -156,7 +199,7 @@ class KnowledgeStore:
                 query=vector,
                 limit=k * 3,  # over-fetch: long sections are split into several chunks under one heading
                 score_threshold=threshold,
-                query_filter=self._source_filter(source) if source else None,
+                query_filter=self._filter(source, scopes),
                 with_payload=True,
             )
         return dedupe_citations([self._citation(p.payload or {}, p.score) for p in response.points])[:k]
@@ -170,14 +213,14 @@ class KnowledgeStore:
             score=round(float(score), 4),
         )
 
-    def _scroll(self, source: str | None = None) -> list[dict[str, Any]]:
+    def _scroll(self, source: str | None = None, scopes: Sequence[str] = ()) -> list[dict[str, Any]]:
         payloads: list[dict[str, Any]] = []
         offset: Any = None
         with self._lock:
             while True:
                 points, offset = self._client.scroll(
                     self.collection,
-                    scroll_filter=self._source_filter(source) if source else None,
+                    scroll_filter=self._filter(source, scopes),
                     limit=256,
                     offset=offset,
                     with_payload=True,
@@ -187,8 +230,14 @@ class KnowledgeStore:
                 if offset is None:
                     return payloads
 
-    def list_documents(self) -> list[str]:
-        return sorted({str(p.get("source")) for p in self._scroll()})
+    def list_documents(self, scopes: Sequence[str] = ()) -> list[str]:
+        return sorted({str(p.get("source")) for p in self._scroll(scopes=scopes)})
+
+    def scope_exists(self, scope: str) -> bool:
+        """True when at least one document lives in `scope` or below it."""
+        condition = qm.FieldCondition(key="scope_tree", match=qm.MatchValue(value=scope))
+        with self._lock:
+            return self._client.count(self.collection, count_filter=qm.Filter(must=[condition])).count > 0
 
     def document_stats(self) -> list[DocumentStats]:
         """Per-document title, kind, section/chunk/word counts from one scroll over the stored payloads."""
@@ -202,6 +251,7 @@ class KnowledgeStore:
             stats.append(
                 DocumentStats(
                     source=source,
+                    scope=scope_of(source),
                     title=document_title(source, headings[0]),
                     kind=document_kind(source),
                     sections=len(set(headings)),

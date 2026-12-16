@@ -117,7 +117,7 @@ async def test_payment_incident_escalates(engine: GraphVerdictEngine) -> None:
         )
     )
     assert v.decision == Decision.ESCALATED and v.risk_level == RiskLevel.HIGH
-    assert "RUNBOOK-payment-gateway-502.md" in {c.source for c in v.citations}
+    assert "payments/RUNBOOK-payment-gateway-502.md" in {c.source for c in v.citations}
 
 
 async def test_ungrounded_question_escalates(engine: GraphVerdictEngine) -> None:
@@ -296,3 +296,31 @@ async def test_blocking_store_and_tools_do_not_stall_the_event_loop(
         beat.cancel()
     assert verdict.decision == Decision.APPROVED
     assert max(gaps) < 0.12, f"event loop blocked for {max(gaps):.2f}s"
+
+
+async def test_scoped_request_sees_its_scope_and_company_wide_docs(engine: GraphVerdictEngine) -> None:
+    payments = await engine.evaluate(TENACITY.model_copy(update={"scopes": ["payments"]}))
+    assert payments.scopes == ["payments"]
+    assert payments.decision == Decision.APPROVED  # ADR-001 is company-wide, so it still applies
+    assert "scopes: payments" in next(t.detail for t in payments.trace if t.node == "retrieve_context")
+    hits = engine.search("502 bad gateway payments-gw upstream", k=10, scopes=["payments"])
+    assert "payments/RUNBOOK-payment-gateway-502.md" in {c.source for c in hits}
+
+
+async def test_unknown_scope_escalates_instead_of_answering_from_elsewhere(
+    engine: GraphVerdictEngine,
+) -> None:
+    v = await engine.evaluate(TENACITY.model_copy(update={"scopes": ["paymnets"]}))
+    assert v.decision == Decision.ESCALATED
+    assert v.escalation_reason and "unknown knowledge scope(s): paymnets" in v.escalation_reason
+
+
+async def test_human_ruling_lands_in_the_scope_it_was_asked_in(engine: GraphVerdictEngine) -> None:
+    v = await engine.evaluate(BREAKING.model_copy(update={"scopes": ["payments"]}))
+    assert v.decision == Decision.ESCALATED
+    engine.resolve_escalation(v.id, EscalationResolution(chosen_option="Ship client_id in /api/v2 only"))
+    path = f"decisions/payments/ADR-HUMAN-{v.id[:8]}.md"
+    stats = {s.source: s.scope for s in engine.document_stats()}
+    assert stats[path] == "payments"
+    assert path in engine.store.list_documents(scopes=["payments"])
+    assert path not in engine.store.list_documents(scopes=["mobile"])

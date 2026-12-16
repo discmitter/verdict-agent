@@ -94,3 +94,21 @@ def test_local_engine_logs_never_reach_stdout(tmp_path: Path) -> None:
     assert proc.returncode in (0, 1, 2), proc.stderr[-2000:]
     assert json.loads(proc.stdout)["decision"] in {"APPROVED", "REJECTED", "ESCALATED"}
     assert "verdict_completed" in proc.stderr  # logs still emitted, on stderr
+
+
+def test_evaluate_scope_overrides_the_file(engine: FakeEngine, tmp_path: Path) -> None:
+    item = _work_item(tmp_path, "approve it")
+    result = runner.invoke(cli.app, ["evaluate", str(item), "--scope", "Payments", "--scope", "mobile"])
+    assert result.exit_code == 0 and engine.last_ctx is not None
+    assert engine.last_ctx.scopes == ["payments", "mobile"]
+    assert runner.invoke(cli.app, ["evaluate", str(item), "--scope", "../x"]).exit_code == 3
+
+
+def test_ingest_into_a_scope_keeps_sub_folders(engine: FakeEngine, tmp_path: Path) -> None:
+    (tmp_path / "checkout").mkdir()
+    (tmp_path / "ADR-P1.md").write_text("# P1", encoding="utf-8")
+    (tmp_path / "checkout" / "RUNBOOK-cart.md").write_text("# Cart", encoding="utf-8")
+    assert runner.invoke(cli.app, ["ingest", str(tmp_path), "--scope", "payments"]).exit_code == 0
+    assert {"payments/ADR-P1.md", "payments/checkout/RUNBOOK-cart.md"} <= set(engine.documents)
+    groups = cli._by_folder({"ADR-P1.md": "a", "checkout/RUNBOOK-cart.md": "b", "checkout/x.md": "c"})
+    assert groups == {"": [("ADR-P1.md", "a")], "checkout": [("RUNBOOK-cart.md", "b"), ("x.md", "c")]}

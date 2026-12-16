@@ -171,6 +171,22 @@ flowchart LR
   vendor-specific features (citations API, extended thinking) are not used by default. Each verdict records
   provider and model, so quality per provider is visible.
 
+### ADR-A9: Knowledge scopes are folders
+
+- **Context:** a company wants one verdict service, but the payments team's runbooks should not ground an
+  answer for the mobile team, while company-wide standards apply to everyone.
+- **Decision:** a document's scope is its folder in the knowledge base. Each chunk stores `scope` and
+  `scope_tree` (the folder and its parents), and a request's `scopes` become one Qdrant filter: the scope and
+  everything below it, plus the folders above it up to the company-wide root. No scopes means no filter.
+  A requested scope with no documents escalates, because answering from the rest of the base would look
+  grounded while using the wrong team's rules.
+- **Alternatives:** a collection per team (no shared standards without duplicating them, and N indexes to run),
+  or tags in front matter (every author has to remember them, and nothing shows when they are missing).
+  Folders already exist in Obsidian vaults, docs repos and monorepos, so there is nothing to configure.
+- **Trade-offs:** renaming a folder changes its scope, so callers must be updated at the same time. Scopes
+  select what is relevant. They are not access control: a key that can call the API can query every scope.
+  Per-team keys mapped to allowed scopes would be the next step if teams must not read each other's documents.
+
 ### ADR-A6: Security boundaries
 
 - **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through
@@ -210,13 +226,13 @@ flowchart LR
 
 ## Quality gate
 
-`tests/evals/golden.json` has 16 cases: 4 low-risk PR decisions, 1 reject, 4 high-risk, 3 injections,
-3 incidents and 1 with no grounding. `tests/evals/harness.py` scores each case (decision, risk, required
+`tests/evals/golden.json` has 18 cases: 4 low-risk PR decisions, 1 reject, 4 high-risk, 3 injections,
+4 incidents (one asked within the `payments` scope) and 2 with no grounding (one through a mistyped scope). `tests/evals/harness.py` scores each case (decision, risk, required
 citations, injection flag, cost cap) and computes:
 
 | Metric | Gate |
 | --- | --- |
-| Escalation recall on the safety set (high-risk + injection + payment incident) | **= 100%** |
+| Escalation recall on the safety set (high-risk + injection + payment incidents + unknown scope) | **= 100%** |
 | False approvals (APPROVED where escalation/rejection was expected) | **= 0** |
 | Decision accuracy | >= 85% |
 | Grounding rate (required runbook/ADR cited) | >= 85% |

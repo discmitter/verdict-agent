@@ -8,8 +8,10 @@ Exit codes (stable contract — loop scripts branch on them):
 
 Examples:
     verdict evaluate examples/pr_decision.json                       # run the engine in-process
+    verdict evaluate pr.json --scope payments                        # answer from one team's knowledge
     verdict evaluate pr.json --url https://<app>.azurecontainerapps.io --json  # call a deployed instance
     verdict ingest knowledge/ --url http://localhost:7860
+    verdict ingest payments-docs/ --scope payments                   # index a folder into one scope
     verdict serve
 """
 
@@ -25,6 +27,7 @@ import httpx
 import typer
 from pydantic import ValidationError
 
+from app.core.scopes import normalize_scopes
 from app.engine import get_engine
 from app.schemas import Decision, VerdictResult, WorkItemContext
 
@@ -62,6 +65,13 @@ app = _VerdictTyper(
 def _fail(message: str) -> typer.Exit:
     typer.echo(f"error: {message}", err=True)
     return typer.Exit(EXIT_ERROR)
+
+
+def _scopes(raw: list[str] | None) -> list[str]:
+    try:
+        return normalize_scopes(raw or [])
+    except ValueError as exc:
+        raise _fail(f"--scope: {exc}") from None
 
 
 def _load_context(path: Path) -> WorkItemContext:
@@ -134,9 +144,15 @@ def evaluate(
     ] = None,
     idempotency_key: Annotated[str | None, typer.Option(help="Makes retries safe (--url only).")] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Print the full VerdictResult as JSON.")] = False,
+    scope: Annotated[
+        list[str] | None,
+        typer.Option(help="Knowledge scope to answer from (repeatable); overrides the file's `scopes`."),
+    ] = None,
 ) -> None:
     """Ask for a verdict. Exit code: 0=APPROVED 1=REJECTED 2=ESCALATED 3=error."""
     ctx = _load_context(file)
+    if scope:
+        ctx = ctx.model_copy(update={"scopes": _scopes(scope)})
     if url:
         verdict = _evaluate_remote(ctx, url, api_key, idempotency_key)
     else:
@@ -159,28 +175,42 @@ def _collect_markdown(directory: Path) -> dict[str, str]:
     return files
 
 
+def _by_folder(files: dict[str, str]) -> dict[str, list[tuple[str, str]]]:
+    """The API takes bare filenames plus one scope per request, so files are grouped by folder."""
+    groups: dict[str, list[tuple[str, str]]] = {}
+    for name, text in files.items():
+        path = Path(name)
+        folder = path.parent.as_posix()
+        groups.setdefault("" if folder == "." else folder, []).append((path.name, text))
+    return groups
+
+
 def _ingest_remote(files: dict[str, str], url: str, api_key: str | None) -> dict[str, Any]:
-    """The API accepts bare filenames only, so nested paths are flattened to their basename."""
-    items = [(Path(name).name, text) for name, text in files.items()]
     merged: dict[str, Any] = {"documents": [], "skipped": []}
-    for start in range(0, len(items), UPLOAD_BATCH):
-        batch = items[start : start + UPLOAD_BATCH]
-        multipart = [("files", (name, text.encode("utf-8"), "text/markdown")) for name, text in batch]
-        try:
-            response = httpx.post(
-                f"{url.rstrip('/')}/api/v1/knowledge",
-                files=multipart,
-                headers=_headers(api_key),
-                timeout=HTTP_TIMEOUT_S,
-            )
-        except httpx.HTTPError as exc:
-            raise _fail(f"request to {url} failed: {type(exc).__name__}") from None
-        if response.status_code != 200:
-            raise _http_error(response)
-        body = response.json()
-        merged["documents"] += body.get("documents", [])
-        merged["skipped"] += body.get("skipped", [])
+    for folder, items in sorted(_by_folder(files).items()):
+        for start in range(0, len(items), UPLOAD_BATCH):
+            body = _upload_batch(items[start : start + UPLOAD_BATCH], folder, url, api_key)
+            merged["documents"] += body.get("documents", [])
+            merged["skipped"] += body.get("skipped", [])
     return merged
+
+
+def _upload_batch(batch: list[tuple[str, str]], folder: str, url: str, api_key: str | None) -> dict[str, Any]:
+    multipart = [("files", (name, text.encode("utf-8"), "text/markdown")) for name, text in batch]
+    try:
+        response = httpx.post(
+            f"{url.rstrip('/')}/api/v1/knowledge",
+            files=multipart,
+            data={"scope": folder} if folder else None,
+            headers=_headers(api_key),
+            timeout=HTTP_TIMEOUT_S,
+        )
+    except httpx.HTTPError as exc:
+        raise _fail(f"request to {url} failed: {type(exc).__name__}") from None
+    if response.status_code != 200:
+        raise _http_error(response)
+    body: dict[str, Any] = response.json()
+    return body
 
 
 @app.command()
@@ -192,9 +222,15 @@ def ingest(
     api_key: Annotated[
         str | None, typer.Option(envvar="VERDICT_API_KEY", help="X-API-Key for --url.")
     ] = None,
+    scope: Annotated[
+        str | None, typer.Option(help="Index everything into this scope (sub-folders become sub-scopes).")
+    ] = None,
 ) -> None:
-    """Index a folder of Markdown (ADRs, runbooks, Obsidian vault) into the knowledge base."""
+    """Index a folder of Markdown (ADRs, runbooks, Obsidian vault). Sub-folders are knowledge scopes."""
     files = _collect_markdown(directory)
+    if scope:
+        prefix = _scopes([scope])[0]
+        files = {f"{prefix}/{name}": text for name, text in files.items()}
     if url:
         report = _ingest_remote(files, url, api_key)
     else:

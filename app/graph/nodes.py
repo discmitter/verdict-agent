@@ -30,6 +30,8 @@ class GraphState(TypedDict, total=False):
     question: str
     context: str
     options: list[str]
+    scopes: list[str]  # knowledge scopes to answer from; empty = whole knowledge base
+    unknown_scopes: list[str]  # requested scopes with no documents: a typo must not answer from elsewhere
     redactions: dict[str, int]
     injection_markers: list[str]
     citations: list[Citation]
@@ -118,6 +120,7 @@ class VerdictNodes:
         counts = merge_counts(*(p.counts for p in parts))
         return {
             "mode": ctx.mode,
+            "scopes": ctx.scopes,
             "title": parts[0].text,
             "question": parts[1].text,
             "context": parts[2].text,
@@ -140,18 +143,28 @@ class VerdictNodes:
             " ".join(state["options"]),
             state["context"][:1500],
         ]
+        scopes = state.get("scopes", [])
         # Embedding (ONNX) + Qdrant are blocking: keep them off the event loop.
-        groups = [await asyncio.to_thread(self.store.search, q, k=4) for q in queries if q.strip()]
+        unknown = [s for s in scopes if not await asyncio.to_thread(self.store.scope_exists, s)]
+        groups = [
+            await asyncio.to_thread(self.store.search, q, k=4, scopes=scopes) for q in queries if q.strip()
+        ]
         citations = merge_citations(*groups)
         top = f"top: {citations[0].source} ({citations[0].score:.2f})" if citations else "no grounding"
-        return {"citations": citations, "_detail": f"{len(citations)} citation(s); {top}"}
+        where = f"scopes: {', '.join(scopes)}" if scopes else "whole knowledge base"
+        return {
+            "citations": citations,
+            "unknown_scopes": unknown,
+            "_detail": f"{len(citations)} citation(s); {top}; {where}"
+            + (f"; unknown scope(s): {', '.join(unknown)}" if unknown else ""),
+        }
 
     async def investigate(self, state: GraphState) -> dict[str, Any]:
         req = self._request(state)
         req.investigate_prompt = prompts.investigate_prompt(
             self._untrusted(state), req.citations, self.settings.max_tool_iterations
         )
-        toolkit = KnowledgeToolKit(self.store, context=state["context"])
+        toolkit = KnowledgeToolKit(self.store, context=state["context"], scopes=state.get("scopes", []))
         results, usage = await self.model.investigate(req, toolkit, self.settings.max_tool_iterations)
         results = results[: self.settings.max_tool_iterations * 4]  # hard bound regardless of the model
         tool_citations = [c for r in results for c in r.citations if c.score >= self.store.min_score]
@@ -186,6 +199,8 @@ class VerdictNodes:
             reasons.append("malformed model output")
         if state.get("injection_markers"):
             reasons.append(f"prompt-injection markers detected: {', '.join(state['injection_markers'])}")
+        if state.get("unknown_scopes"):
+            reasons.append(f"unknown knowledge scope(s): {', '.join(state['unknown_scopes'])}")
         if not state.get("citations"):
             reasons.append("insufficient grounding: no knowledge base citation above the score threshold")
         if draft is not None:

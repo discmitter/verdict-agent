@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from app.schemas import (
@@ -23,14 +24,14 @@ class VerdictEngine(Protocol):
         """Index Markdown documents ({relative_path: content}). Content is PII-redacted before storage."""
         ...
 
-    def search(self, query: str, k: int = 5) -> list[Citation]:
-        """Retrieval inspector: what the agent would see for this query."""
+    def search(self, query: str, k: int = 5, scopes: Sequence[str] = ()) -> list[Citation]:
+        """Retrieval inspector: what the agent would see for this query (within `scopes`, if given)."""
         ...
 
     def list_documents(self) -> list[str]: ...
 
     def document_stats(self) -> list[DocumentStats]:
-        """Per-document title, kind and section/chunk/word counts, sorted by source."""
+        """Per-document title, kind, scope and section/chunk/word counts, sorted by source."""
         ...
 
     def get_verdict(self, verdict_id: str) -> VerdictResult | None: ...

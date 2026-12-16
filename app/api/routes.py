@@ -6,12 +6,13 @@ import hashlib
 import re
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from app.api.deps import EngineDep, Principal, get_idempotency_store, require_api_key
 from app.api.idempotency import IdempotencyConflictError, IdempotencyStore, IdempotentRunAbortedError
+from app.core.scopes import MAX_SCOPES, normalize_scopes
 from app.schemas import (
     Citation,
     Decision,
@@ -33,6 +34,13 @@ class DocumentList(BaseModel):
     documents: list[str]
     count: int
     stats: list[DocumentStats] = []
+
+
+def _scopes(raw: list[str]) -> list[str]:
+    try:
+        return normalize_scopes(raw)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
 
 
 def _body_hash(ctx: WorkItemContext) -> str:
@@ -132,15 +140,21 @@ async def _read_markdown(upload: UploadFile) -> tuple[str, str]:
 
 @router.post("/knowledge", response_model=IngestReport, tags=["knowledge"])
 async def upload_knowledge(
-    engine: EngineDep, files: Annotated[list[UploadFile], File(description="Markdown files")]
+    engine: EngineDep,
+    files: Annotated[list[UploadFile], File(description="Markdown files")],
+    scope: Annotated[
+        str | None,
+        Form(max_length=200, description="Knowledge scope (folder) for these files, e.g. 'payments'."),
+    ] = None,
 ) -> IngestReport:
-    """Index Markdown documents (≤20 files, ≤1 MB each). Content is PII-redacted by the engine."""
+    """Index Markdown documents (≤20 files, ≤1 MB each) company-wide or into one scope. PII-redacted."""
     if not files or len(files) > MAX_UPLOAD_FILES:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Send 1-{MAX_UPLOAD_FILES} files")
+    prefix = f"{_scopes([scope])[0]}/" if scope and scope.strip() else ""
     docs: dict[str, str] = {}
     for upload in files:
         name, text = await _read_markdown(upload)
-        docs[name] = text
+        docs[prefix + name] = text
     return await run_in_threadpool(engine.ingest_markdown, docs)
 
 
@@ -155,6 +169,7 @@ async def search_knowledge(
     engine: EngineDep,
     q: Annotated[str, Query(min_length=1, max_length=1_000)],
     k: Annotated[int, Query(ge=1, le=20)] = 5,
+    scope: Annotated[list[str] | None, Query(max_length=MAX_SCOPES)] = None,
 ) -> list[Citation]:
-    """Retrieval inspector: what the agent would see for this query."""
-    return await run_in_threadpool(engine.search, q, k)
+    """Retrieval inspector: what the agent would see for this query (`scope` may repeat)."""
+    return await run_in_threadpool(engine.search, q, k, _scopes(scope or []))

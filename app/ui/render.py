@@ -9,6 +9,7 @@ from typing import Any
 
 import gradio as gr
 
+from app.core.scopes import scope_tree
 from app.schemas import Citation, DocumentStats, VerdictResult
 from app.ui.theme import BRAND_GLYPH
 
@@ -237,10 +238,19 @@ def render_kb_stats(stats: list[DocumentStats]) -> str:
     )
 
 
+COMPANY_WIDE = "company-wide"
+
+
 def kb_rows(stats: list[DocumentStats]) -> list[list[Any]]:
     order = {kind: i for i, kind in enumerate(["ADR", "Standard", "Runbook", "Human ruling", "Doc"])}
-    ranked = sorted(stats, key=lambda s: (order.get(s.kind, 9), s.source))
-    return [[s.kind, s.title, s.sections, s.source] for s in ranked]
+    ranked = sorted(stats, key=lambda s: (s.scope, order.get(s.kind, 9), s.source))
+    return [[s.kind, s.title, s.scope or COMPANY_WIDE, s.sections, s.source] for s in ranked]
+
+
+def scope_choices(stats: list[DocumentStats]) -> list[tuple[str, str]]:
+    """Dropdown choices: the whole base, then every scope (and its parents) that holds a document."""
+    scopes = sorted({t for s in stats for t in scope_tree(s.scope)})
+    return [("Whole knowledge base", ""), *((f"{s} (+ shared docs above it)", s) for s in scopes)]
 
 
 def search_rows(citations: list[Citation]) -> list[list[Any]]:

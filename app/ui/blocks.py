@@ -19,8 +19,9 @@ from pydantic import ValidationError
 from app.api.deps import client_ip, is_valid_api_key
 from app.api.ratelimit import SlidingWindowLimiter
 from app.api.routes import MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, is_safe_markdown_name
+from app.core.scopes import normalize_scope
 from app.engine import VerdictEngine
-from app.schemas import EscalationResolution, Mode, WorkItemContext
+from app.schemas import DocumentStats, EscalationResolution, Mode, WorkItemContext
 from app.ui.render import (
     empty_outputs,
     error_stamp,
@@ -34,6 +35,7 @@ from app.ui.render import (
     render_hero,
     render_kb_stats,
     render_verdict,
+    scope_choices,
     search_rows,
 )
 from app.ui.samples import (
@@ -103,13 +105,16 @@ def _cooldown(limiter: SlidingWindowLimiter, request: gr.Request | None, bucket:
         raise gr.Error(f"Public demo cooldown: try again in {int(wait_s) + 1}s.")
 
 
-def _parse_form(mode: str, title: str, question: str, context: str, options: str) -> WorkItemContext:
+def _parse_form(
+    mode: str, title: str, question: str, context: str, options: str, scope: str = ""
+) -> WorkItemContext:
     return WorkItemContext(
         mode=Mode(mode),
         title=title.strip(),
         question=question.strip(),
         context=context or "",
         options=[line.strip() for line in (options or "").splitlines() if line.strip()],
+        scopes=[scope] if scope and scope.strip() else [],
     )
 
 
@@ -133,21 +138,21 @@ def build_ui(
         hero = gr.HTML(render_hero(model_label))
         with gr.Tabs():
             with gr.Tab("Try it", id="try"):
-                _decide_tab(engine_factory, limiter, provider, model_label)
+                scope_pick = _decide_tab(engine_factory, limiter, provider, model_label)
             with gr.Tab("Knowledge", id="kb") as kb_tab:
                 kb_view = _knowledge_tab(engine_factory, limiter, keys_factory)
             with gr.Tab("Escalations", id="inbox") as inbox_tab:
                 load_inbox, inbox_view = _inbox_tab(engine_factory, limiter, keys_factory)
 
         def load_kb() -> tuple[Any, ...]:
-            stats = engine_factory().document_stats()
-            return render_kb_stats(stats), kb_rows(stats)
+            return kb_outputs(engine_factory().document_stats())
 
         def load_page() -> tuple[Any, ...]:
-            stats = engine_factory().document_stats()  # one scroll feeds the hero chip and the KB tab
-            return render_hero(model_label, kb_summary(stats)), render_kb_stats(stats), kb_rows(stats)
+            stats = engine_factory().document_stats()  # one scroll feeds the hero chip, scopes and KB tab
+            scopes = gr.update(choices=scope_choices(stats))
+            return render_hero(model_label, kb_summary(stats)), scopes, *kb_outputs(stats)
 
-        demo.load(load_page, outputs=[hero, *kb_view], show_progress="hidden", **PRIVATE)
+        demo.load(load_page, outputs=[hero, scope_pick, *kb_view], show_progress="hidden", **PRIVATE)
         kb_tab.select(load_kb, outputs=kb_view, **PRIVATE)
         inbox_tab.select(load_inbox, outputs=inbox_view, **PRIVATE)  # auto-load, newest open item preselected
     return demo
@@ -187,9 +192,25 @@ def _integration_accordion() -> None:
                     )
 
 
+def kb_outputs(stats: list[DocumentStats]) -> tuple[Any, ...]:
+    """Values for the Knowledge tab's [stat strip, documents table, inspector scope dropdown]."""
+    return render_kb_stats(stats), kb_rows(stats), gr.update(choices=scope_choices(stats))
+
+
+def _scope_dropdown(label: str) -> gr.Dropdown:
+    return gr.Dropdown(
+        label=label,
+        choices=[("Whole knowledge base", "")],
+        value="",
+        allow_custom_value=True,
+        info="Folders per team or project. A scope also sees the shared docs above it.",
+    )
+
+
 def _decide_tab(
     engine_factory: EngineFactory, limiter: SlidingWindowLimiter, provider: str, model_label: str
-) -> None:
+) -> gr.Dropdown:
+    """Returns the scope dropdown, whose choices the page load fills from the knowledge base."""
     with gr.Row():
         with gr.Column(scale=5):
             gr.Markdown("**Try a sample** — one click runs the real engine")
@@ -207,6 +228,7 @@ def _decide_tab(
                 question = gr.Textbox(label="Question", lines=2, max_length=4_000)
                 context = gr.Code(label="Context (diff, logs, stack trace)", language="markdown", lines=8)
                 options = gr.Textbox(label="Options (one per line, max 6)", lines=3)
+                scope = _scope_dropdown("Knowledge scope")
                 submit = gr.Button("Get verdict", variant="primary")
             _integration_accordion()
         with gr.Column(scale=6):
@@ -226,10 +248,18 @@ def _decide_tab(
     outputs = [badge, details, how, tool_calls, trace, pr_comment, adr, raw]
 
     async def decide(
-        mode_v: str, title_v: str, question_v: str, context_v: str, options_v: str, request: gr.Request
+        mode_v: str,
+        title_v: str,
+        question_v: str,
+        context_v: str,
+        options_v: str,
+        scope_v: str | None,
+        request: gr.Request,
     ) -> tuple[Any, ...]:
         try:
-            ctx = _parse_form(mode_v, title_v or "", question_v or "", context_v or "", options_v or "")
+            ctx = _parse_form(
+                mode_v, title_v or "", question_v or "", context_v or "", options_v or "", scope_v or ""
+            )
         except ValidationError as exc:
             return empty_outputs(error_stamp("Invalid input", _validation_message(exc)))
         try:
@@ -248,10 +278,11 @@ def _decide_tab(
     for sample, button in run_buttons.items():  # one click: fill the form, show "Deciding…", run
         button.click(make_runner(sample.filename), outputs=form + outputs, queue=False, **PRIVATE).then(
             None, js=SCROLL_TO_STAMP_JS, **PRIVATE
-        ).then(decide, inputs=form, outputs=outputs, concurrency_limit=4, **PRIVATE)
+        ).then(decide, inputs=[*form, scope], outputs=outputs, concurrency_limit=4, **PRIVATE)
     submit.click(pending, outputs=outputs, queue=False, **PRIVATE).then(
-        decide, inputs=form, outputs=outputs, concurrency_limit=4, **PRIVATE
+        decide, inputs=[*form, scope], outputs=outputs, concurrency_limit=4, **PRIVATE
     )
+    return scope
 
 
 KB_EXAMPLE_QUERIES = ["QueuePool limit overflow", "can I add a new dependency?", "rename a field in /api/v1"]
@@ -260,16 +291,16 @@ KB_EXAMPLE_QUERIES = ["QueuePool limit overflow", "can I add a new dependency?",
 def _knowledge_tab(
     engine_factory: EngineFactory, limiter: SlidingWindowLimiter, keys_factory: KeysFactory
 ) -> list[gr.components.Component]:
-    """Returns the components a KB reload refreshes: [stat strip, documents table]."""
+    """Returns the components a KB reload refreshes: [stat strip, documents table, scope dropdown]."""
     with gr.Row():
         with gr.Column(scale=5):
             stats_html = gr.HTML('<div class="va-stats">Loading the knowledge base…</div>')
             docs = gr.Dataframe(
-                headers=["type", "title", "sections", "file"],
+                headers=["type", "title", "scope", "sections", "file"],
                 label="Indexed documents",
                 interactive=False,
                 wrap=True,
-                column_widths=["17%", "45%", "12%", "26%"],
+                column_widths=["15%", "35%", "14%", "10%", "26%"],
                 elem_classes="va-table",
             )
             with gr.Accordion("Add documents · admin", open=False):
@@ -277,6 +308,9 @@ def _knowledge_tab(
                     label=f"Upload Markdown (≤{MAX_UPLOAD_FILES} files, ≤1 MB each)",
                     file_count="multiple",
                     file_types=[".md"],
+                )
+                upload_scope = gr.Textbox(
+                    label="Scope (folder, optional)", placeholder="e.g. payments", max_length=200
                 )
                 upload_key = gr.Textbox(label=WRITE_KEY_LABEL, type="password", max_length=200)
                 upload_btn = gr.Button("Index uploaded files", variant="secondary")
@@ -289,6 +323,7 @@ def _knowledge_tab(
                     gr.Button(q, size="sm", variant="secondary", min_width=60) for q in KB_EXAMPLE_QUERIES
                 ]
             search_btn = gr.Button("Search", variant="primary")
+            inspect_scope = _scope_dropdown("Scope")
             with gr.Accordion("Advanced", open=False):
                 k = gr.Slider(1, 10, value=5, step=1, label="k (sections returned)")
             results = gr.Dataframe(
@@ -299,11 +334,15 @@ def _knowledge_tab(
                 elem_classes="va-table",
             )
 
-    def upload(paths: list[str] | None, key: str | None, request: gr.Request) -> str:
+    def upload(paths: list[str] | None, scope_v: str | None, key: str | None, request: gr.Request) -> str:
         if not paths:
             raise gr.Error("Choose one or more .md files first.")
         if len(paths) > MAX_UPLOAD_FILES:
             raise gr.Error(f"At most {MAX_UPLOAD_FILES} files per upload.")
+        try:
+            prefix = f"{normalize_scope(scope_v)}/" if scope_v and scope_v.strip() else ""
+        except ValueError as exc:
+            raise gr.Error(f"Scope: {exc}") from None
         _cooldown(limiter, request, "write", WRITES_PER_MINUTE)  # before the key check: throttles guessing
         require_write_key(key, keys_factory())
         files: dict[str, str] = {}
@@ -314,7 +353,7 @@ def _knowledge_tab(
                 rejected.append(path.name)
                 continue
             try:
-                files[path.name] = path.read_text(encoding="utf-8")
+                files[prefix + path.name] = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 rejected.append(path.name)
         report_md = ""
@@ -331,25 +370,29 @@ def _knowledge_tab(
         return report_md or "Nothing indexed."
 
     def reload() -> tuple[Any, ...]:
-        stats = engine_factory().document_stats()
-        return render_kb_stats(stats), kb_rows(stats)
+        return kb_outputs(engine_factory().document_stats())
 
-    def search(q: str, k_v: float) -> list[list[Any]]:
+    def search(q: str, k_v: float, scope_v: str | None) -> list[list[Any]]:
         if not q or not q.strip():
             return []
-        return search_rows(engine_factory().search(q.strip()[:1_000], int(k_v)))
+        try:
+            scopes = [normalize_scope(scope_v)] if scope_v and scope_v.strip() else []
+        except ValueError as exc:
+            raise gr.Error(f"Scope: {exc}") from None
+        return search_rows(engine_factory().search(q.strip()[:1_000], int(k_v), scopes))
 
     # the write handler only outputs its report: a gr.Error must never blank the documents table
-    upload_btn.click(upload, inputs=[uploads, upload_key], outputs=upload_report, **PRIVATE).success(
-        reload, outputs=[stats_html, docs], **PRIVATE
-    )
-    search_btn.click(search, inputs=[query, k], outputs=results, **PRIVATE)
-    query.submit(search, inputs=[query, k], outputs=results, **PRIVATE)
+    upload_btn.click(
+        upload, inputs=[uploads, upload_scope, upload_key], outputs=upload_report, **PRIVATE
+    ).success(reload, outputs=[stats_html, docs, inspect_scope], **PRIVATE)
+    search_inputs = [query, k, inspect_scope]
+    search_btn.click(search, inputs=search_inputs, outputs=results, **PRIVATE)
+    query.submit(search, inputs=search_inputs, outputs=results, **PRIVATE)
     for chip, text in zip(chips, KB_EXAMPLE_QUERIES, strict=True):
         chip.click(lambda t=text: t, outputs=query, queue=False, **PRIVATE).then(
-            search, inputs=[query, k], outputs=results, **PRIVATE
+            search, inputs=search_inputs, outputs=results, **PRIVATE
         )
-    return [stats_html, docs]
+    return [stats_html, docs, inspect_scope]
 
 
 EMPTY_INBOX = "No escalations yet — run **Escalate a breaking API change** on *Try it*."
