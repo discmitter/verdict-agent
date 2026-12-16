@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from typer.testing import CliRunner
+import typer
 
 from app.cli import main as cli
 from app.mcp.server import LocalBackend, build_server
@@ -38,9 +38,10 @@ async def test_tools_the_skill_relies_on_exist() -> None:
 
 def test_cli_usage_and_example_match_the_code() -> None:
     text = SKILL.read_text(encoding="utf-8")
-    help_text = CliRunner().invoke(cli.app, ["evaluate", "--help"]).output
-    for flag in ("--json", "--url", "--scope"):
-        assert flag in help_text
+    # Read the options from the Click command, not from --help: rich styles the help text (ANSI codes in CI).
+    evaluate = typer.main.get_command(cli.app).commands["evaluate"]  # type: ignore[attr-defined]
+    options = {opt for param in evaluate.params for opt in param.opts}
+    assert {"--json", "--url", "--scope"} <= options
     example = re.search(r"```json\n(.*?)```", text, re.DOTALL)
     assert example is not None
     WorkItemContext.model_validate_json(example.group(1))
