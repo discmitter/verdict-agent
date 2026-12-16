@@ -125,23 +125,86 @@ Two ways to run it:
   `DATA_DIR=:memory:` and `QDRANT_PATH=:memory:` to keep it from writing a `data/` folder into the repo.
   The first start downloads the embedding model; after that the engine stays warm between calls.
 
+### Install in your agent
+
+Every client starts the same command. The examples use the **remote** mode with a shared server; for the
+**local** mode drop `--url …` and the key, and set `KNOWLEDGE_DIR`, `DATA_DIR=:memory:` and
+`QDRANT_PATH=:memory:` instead. `uvx` comes with [uv](https://docs.astral.sh/uv/); the first start installs
+verdict-agent (about 20 s), later starts use the cache. Keep API keys in user-level config or the
+environment, not in a file you commit.
+
+**Claude Code**
+
 ```bash
-# Claude Code
-claude mcp add verdict -e VERDICT_API_KEY=... -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url "$VERDICT_URL"
+claude mcp add verdict -e VERDICT_API_KEY="$VERDICT_API_KEY" \
+  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url https://verdict.example.com
 ```
 
+**OpenAI Codex** (CLI and IDE extension)
+
+```bash
+codex mcp add verdict --env VERDICT_API_KEY="$VERDICT_API_KEY" \
+  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url https://verdict.example.com
+```
+
+or in `~/.codex/config.toml` (or `.codex/config.toml` in a trusted project):
+
+```toml
+[mcp_servers.verdict]
+command = "uvx"
+args = ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
+        "--url", "https://verdict.example.com"]
+env_vars = ["VERDICT_API_KEY"]  # forwarded from your shell
+```
+
+**Gemini CLI**: `~/.gemini/settings.json` (user) or `.gemini/settings.json` (project). Check it with
+`gemini mcp list`, or `/mcp` inside a session.
+
 ```json
-// .vscode/mcp.json (GitHub Copilot) · .cursor/mcp.json (Cursor) use the same command
 {
-  "servers": {
+  "mcpServers": {
     "verdict": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp", "--url", "https://verdict.example.com"],
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
+               "--url", "https://verdict.example.com"],
+      "env": {"VERDICT_API_KEY": "$VERDICT_API_KEY"}
+    }
+  }
+}
+```
+
+**Cursor**: `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (this project).
+
+```json
+{
+  "mcpServers": {
+    "verdict": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
+               "--url", "https://verdict.example.com"],
       "env": {"VERDICT_API_KEY": "${env:VERDICT_API_KEY}"}
     }
   }
 }
 ```
+
+**Google Antigravity**: agent panel → MCP Servers → Manage MCP Servers → View raw config, which opens
+`~/.gemini/config/mcp_config.json` (global; `.agents/mcp_config.json` is the per-workspace file).
+
+```json
+{
+  "mcpServers": {
+    "verdict": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
+               "--url", "https://verdict.example.com"],
+      "env": {"VERDICT_API_KEY": "<your key>"}
+    }
+  }
+}
+```
+
+Other MCP clients take the same `command` and `args`; only the file and the top-level key differ.
 
 ## Dev → reviewer loop snippets
 

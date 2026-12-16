@@ -67,8 +67,9 @@ and set `LLM_PROVIDER=anthropic` + `ANTHROPIC_API_KEY` (or `LLM_PROVIDER=google`
 
 ## Plug it into a coding loop
 
-**MCP** (Claude Code, GitHub Copilot, Cursor, Codex, Claude Desktop): the agent gets `request_verdict`,
-`search_knowledge` and `list_scopes` as native tools.
+**MCP** (Claude Code, Codex, Gemini CLI, Cursor, Antigravity and other MCP clients): the agent gets
+`request_verdict`, `search_knowledge` and `list_scopes` as native tools. Setup for each client:
+[INTEGRATION.md](docs/INTEGRATION.md#install-in-your-agent).
 
 ```bash
 # your company's verdict-agent
