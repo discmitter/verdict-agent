@@ -72,9 +72,9 @@ and set `LLM_PROVIDER=anthropic` + `ANTHROPIC_API_KEY` (or `LLM_PROVIDER=google`
 [INTEGRATION.md](docs/INTEGRATION.md#install-in-your-agent).
 
 ```bash
-# a verdict-agent server: here a local one (VERDICT_API_KEYS=dev-key); use your company's URL and key instead
-claude mcp add verdict -e VERDICT_API_KEY=dev-key \
-  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url http://localhost:7860
+# a verdict-agent server; the key comes from your environment, never from a file in the repo
+claude mcp add verdict -e VERDICT_API_KEY="$VERDICT_API_KEY" \
+  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url "$VERDICT_URL"
 # or fully local: the engine runs inside the MCP server on the repo's own docs
 claude mcp add verdict -e KNOWLEDGE_DIR=docs/adr -e DATA_DIR=:memory: -e QDRANT_PATH=:memory: \
   -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp

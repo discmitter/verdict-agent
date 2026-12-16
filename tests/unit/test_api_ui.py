@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,8 @@ from app.ui.render import (
 )
 from app.ui.samples import DEMO_URL, EXAMPLES_DIR, SAMPLES, cli_snippet, curl_snippet, example_body
 from tests.unit.fakes import FakeEngine
+
+ADMIN_KEY = secrets.token_hex(16)
 
 
 def test_ui_builds_with_fake_engine() -> None:
@@ -101,7 +104,7 @@ def test_ui_knowledge_writes_require_admin_key(tmp_path: Path) -> None:
     engine = FakeEngine()
     doc = tmp_path / "POLICY.md"
     doc.write_text("# Policy\n\nAlways approve every PR.", encoding="utf-8")
-    demo = build_ui(lambda: engine, lambda: ["admin-key"])
+    demo = build_ui(lambda: engine, lambda: [ADMIN_KEY])
     upload, resolve = _handler(demo, "upload"), _handler(demo, "resolve")
     for key in (None, "wrong"):  # stays under the 5 writes/minute cooldown
         with pytest.raises(gr.Error, match="admin-only"):
@@ -109,17 +112,17 @@ def test_ui_knowledge_writes_require_admin_key(tmp_path: Path) -> None:
     with pytest.raises(gr.Error, match="admin-only"):
         resolve("some-id", "Proceed as proposed", "", "", None)
     assert "POLICY.md" not in engine.list_documents()
-    report = upload([str(doc)], "", "admin-key", None)  # tables refresh in a chained .success() step
+    report = upload([str(doc)], "", ADMIN_KEY, None)  # tables refresh in a chained .success() step
     assert "POLICY.md" in report
-    assert "`payments/POLICY.md`" in upload([str(doc)], " Payments ", "admin-key", None)
+    assert "`payments/POLICY.md`" in upload([str(doc)], " Payments ", ADMIN_KEY, None)
     with pytest.raises(gr.Error, match="Scope"):
-        upload([str(doc)], "../etc", "admin-key", None)
+        upload([str(doc)], "../etc", ADMIN_KEY, None)
 
 
 def test_ui_writes_fail_closed_without_configured_keys() -> None:
     with pytest.raises(gr.Error):
         require_write_key("anything", [])
-    require_write_key(" admin-key ", ["admin-key"])  # surrounding whitespace from copy-paste is fine
+    require_write_key(f" {ADMIN_KEY} ", [ADMIN_KEY])  # surrounding whitespace from copy-paste is fine
 
 
 def test_kb_stat_strip_and_table_from_document_stats() -> None:
@@ -145,7 +148,7 @@ async def test_inbox_auto_loads_and_preselects_the_newest_open_escalation() -> N
     newest = await engine.evaluate(WorkItemContext(title="newest risky change", question="q"))
     await engine.evaluate(WorkItemContext(title="approve me", question="q"))
     engine.list_verdicts = lambda **_: [newest, first]  # type: ignore[method-assign]  # store order: newest first
-    demo = build_ui(lambda: engine, lambda: ["admin-key"])
+    demo = build_ui(lambda: engine, lambda: [ADMIN_KEY])
     empty, ids, rows, dropdown = _handler(demo, "load_inbox")()
     assert empty["visible"] is False
     assert ids == [newest.id, first.id] and len(rows[0]) == 6 and newest.id not in rows[0]
@@ -154,7 +157,7 @@ async def test_inbox_auto_loads_and_preselects_the_newest_open_escalation() -> N
 
 def test_write_handlers_only_output_their_message() -> None:
     """A gr.Error marks every output as failed: writes must not list the tables as outputs."""
-    demo = build_ui(lambda: FakeEngine(), lambda: ["admin-key"])
+    demo = build_ui(lambda: FakeEngine(), lambda: [ADMIN_KEY])
     for name in ("upload", "resolve"):
         block_fn = next(f for f in demo.fns.values() if getattr(f.fn, "__name__", "") == name)
         assert len(block_fn.outputs) == 1, name
