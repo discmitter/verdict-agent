@@ -279,6 +279,22 @@ else:  # ESCALATED
     comment_pr(verdict["pr_comment_markdown"])
 ```
 
+## Agent Skill
+
+[`skills/verdict-agent/SKILL.md`](../skills/verdict-agent/SKILL.md) packages the integration rules as an
+[Agent Skill](https://agentskills.io): when to ask, how to write a good question, how to pick a scope and what
+to do with APPROVED, REJECTED, ESCALATED and errors. It also forbids "verdict shopping" (rephrasing a question
+after ESCALATED) and editing context to dodge injection detection. The agent loads it only when a decision
+comes up, so it costs no context otherwise.
+
+```bash
+npx skills add discmitter/verdict-agent        # Claude Code, Codex, Cursor, Copilot and others
+cp -r skills/verdict-agent .claude/skills/     # or copy it by hand (Claude Code shown)
+```
+
+The skill calls `request_verdict` when the MCP server is configured and the CLI otherwise. A unit test keeps
+it in sync with the MCP tool names, the CLI flags and the input contract.
+
 ## Agent-specific notes
 
 All of these work the same way: the agent shells out to the CLI or calls REST, and branches on the result.
