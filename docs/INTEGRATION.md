@@ -127,46 +127,42 @@ Two ways to run it:
 
 ### Install in your agent
 
-Every client starts the same command. The examples run as they are against a verdict-agent on your own
-machine, started with the demo key `dev-key`:
+Every client starts the same command and reads the key from the `VERDICT_API_KEY` environment variable. No key
+is written into this repository or into a project file. To try it on your own machine, generate a key and
+start a local server with it:
 
 ```bash
-VERDICT_API_KEYS=dev-key uv run uvicorn app.main:app --port 7860
+export VERDICT_API_KEY="$(openssl rand -hex 32)"
+VERDICT_API_KEYS="$VERDICT_API_KEY" uv run uvicorn app.main:app --port 7860
 ```
 
-For your company's server, replace `http://localhost:7860` with its URL and `dev-key` with the key its
-operator gave you. Keys are set on the server in `VERDICT_API_KEYS` (comma-separated, one per team or CI
-job); generate one with `openssl rand -hex 32`. Keep real keys in user-level config or the environment,
-never in a file you commit. For the **local** mode drop `--url` and the key, and set `KNOWLEDGE_DIR`,
-`DATA_DIR=:memory:` and `QDRANT_PATH=:memory:` instead. `uvx` comes with [uv](https://docs.astral.sh/uv/);
-the first start installs verdict-agent (about 20 s), later starts use the cache.
+For your company's server, replace `http://localhost:7860` with its URL and set `VERDICT_API_KEY` to the key
+its operator gave you (operators list the accepted keys in `VERDICT_API_KEYS` on the server, one per team or
+CI job). For the **local** mode drop `--url` and the key, and set `KNOWLEDGE_DIR`, `DATA_DIR=:memory:` and
+`QDRANT_PATH=:memory:` instead. `uvx` comes with [uv](https://docs.astral.sh/uv/); the first start installs
+verdict-agent (about 20 s), later starts use the cache.
 
-**Claude Code**
+**Claude Code**: the shell fills in the key once, and Claude Code stores it in your user config
+(`~/.claude.json`), not in the repository.
 
 ```bash
-claude mcp add verdict -e VERDICT_API_KEY=dev-key \
+claude mcp add verdict -e VERDICT_API_KEY="$VERDICT_API_KEY" \
   -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url http://localhost:7860
 ```
 
-**OpenAI Codex** (CLI and IDE extension)
-
-```bash
-codex mcp add verdict --env VERDICT_API_KEY=dev-key \
-  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url http://localhost:7860
-```
-
-or in `~/.codex/config.toml` (or `.codex/config.toml` in a trusted project):
+**OpenAI Codex** (CLI and IDE extension): `env_vars` forwards the variable from your shell on every start.
+Add it to `~/.codex/config.toml` (or `.codex/config.toml` in a trusted project):
 
 ```toml
 [mcp_servers.verdict]
 command = "uvx"
 args = ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
         "--url", "http://localhost:7860"]
-env = { VERDICT_API_KEY = "dev-key" }
+env_vars = ["VERDICT_API_KEY"]
 ```
 
-**Gemini CLI**: `~/.gemini/settings.json` (user) or `.gemini/settings.json` (project). Check it with
-`gemini mcp list`, or `/mcp` inside a session.
+**Gemini CLI**: `~/.gemini/settings.json` (user) or `.gemini/settings.json` (project). `$VERDICT_API_KEY` is
+resolved from your environment. Check it with `gemini mcp list`, or `/mcp` inside a session.
 
 ```json
 {
@@ -175,13 +171,15 @@ env = { VERDICT_API_KEY = "dev-key" }
       "command": "uvx",
       "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
                "--url", "http://localhost:7860"],
-      "env": {"VERDICT_API_KEY": "dev-key"}
+      "env": {"VERDICT_API_KEY": "$VERDICT_API_KEY"}
     }
   }
 }
 ```
 
-**Cursor**: `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (this project).
+**Cursor**: `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (this project). `${env:VERDICT_API_KEY}`
+is resolved from the environment Cursor was started with; if the server reports a missing key, start Cursor
+from a shell where `VERDICT_API_KEY` is set.
 
 ```json
 {
@@ -190,14 +188,16 @@ env = { VERDICT_API_KEY = "dev-key" }
       "command": "uvx",
       "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
                "--url", "http://localhost:7860"],
-      "env": {"VERDICT_API_KEY": "dev-key"}
+      "env": {"VERDICT_API_KEY": "${env:VERDICT_API_KEY}"}
     }
   }
 }
 ```
 
-**Google Antigravity**: agent panel → MCP Servers → Manage MCP Servers → View raw config, which opens
-`~/.gemini/config/mcp_config.json` (global; `.agents/mcp_config.json` is the per-workspace file).
+**Google Antigravity**: agent panel → MCP Servers → Manage MCP Servers → View raw config, which opens the
+global `~/.gemini/config/mcp_config.json`. Antigravity's docs do not describe environment variable references,
+so paste the key there in place of the placeholder. Use only this file in your home directory, never the
+per-workspace `.agents/mcp_config.json`, which lives in the repository.
 
 ```json
 {
@@ -206,7 +206,7 @@ env = { VERDICT_API_KEY = "dev-key" }
       "command": "uvx",
       "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
                "--url", "http://localhost:7860"],
-      "env": {"VERDICT_API_KEY": "dev-key"}
+      "env": {"VERDICT_API_KEY": "<paste your key here>"}
     }
   }
 }

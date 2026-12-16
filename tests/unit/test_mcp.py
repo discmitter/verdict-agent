@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sys
 from pathlib import Path
 from typing import Any
@@ -122,10 +123,11 @@ async def test_remote_backend_forwards_to_the_rest_api() -> None:
             )
         return httpx.Response(401, json={"detail": "bad key"})
 
-    backend = RemoteBackend("https://verdict.example/", "k-123", transport=httpx.MockTransport(handler))
+    key = secrets.token_hex(16)
+    backend = RemoteBackend("https://verdict.example/", key, transport=httpx.MockTransport(handler))
     ctx = WorkItemContext(title="t", question="q", scopes=["payments"])
     assert (await backend.evaluate(ctx)).scopes == ["payments"]
-    assert json.loads(seen[0].content)["scopes"] == ["payments"] and seen[0].headers["X-API-Key"] == "k-123"
+    assert json.loads(seen[0].content)["scopes"] == ["payments"] and seen[0].headers["X-API-Key"] == key
     assert (await backend.search("q", 3, ["payments", "mobile"]))[0].source == "a.md"
     assert seen[1].url.params.get_list("scope") == ["payments", "mobile"]
     with pytest.raises(ToolError, match="HTTP 401"):

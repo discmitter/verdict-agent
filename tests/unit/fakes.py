@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -18,10 +19,12 @@ from app.schemas import (
     WorkItemContext,
 )
 
+TEST_API_KEY = secrets.token_hex(16)  # generated per run: no key is committed, not even a fake one
+
 
 @dataclass
 class FakeSettings:
-    verdict_api_keys: list[str] = field(default_factory=lambda: ["test-key"])
+    verdict_api_keys: list[str] = field(default_factory=lambda: [TEST_API_KEY])
     rate_limit_per_minute: int = 1_000
     idempotency_ttl_s: int = 86_400
     llm_provider: str = "heuristic"
