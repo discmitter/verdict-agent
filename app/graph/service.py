@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -136,6 +137,7 @@ class GraphVerdictEngine:
             trace=state.get("trace", []),
             usage=usage,
             latency_ms=round((perf_counter() - start) * 1000, 2),
+            scopes=ctx.scopes,
             **outcome,
         )
 
@@ -159,8 +161,8 @@ class GraphVerdictEngine:
     def ingest_markdown(self, files: dict[str, str]) -> IngestReport:
         return self.store.ingest(files)
 
-    def search(self, query: str, k: int = 5) -> list[Citation]:
-        return self.store.search(query, k=max(1, min(k, 20)))
+    def search(self, query: str, k: int = 5, scopes: Sequence[str] = ()) -> list[Citation]:
+        return self.store.search(query, k=max(1, min(k, 20)), scopes=scopes)
 
     def list_documents(self) -> list[str]:
         return self.store.list_documents()
@@ -191,7 +193,8 @@ class GraphVerdictEngine:
         )
         adr_id = f"ADR-HUMAN-{verdict.id[:8]}"
         adr = human_adr(verdict, resolution, adr_id)
-        path = f"decisions/{adr_id}.md"
+        # The ruling lands in the scope the question was asked in (the first one), else company-wide.
+        path = "/".join(["decisions", *verdict.scopes[:1], f"{adr_id}.md"])
         self.store.ingest({path: adr})
         self._write_decision_file(path, adr)
         updated = verdict.model_copy(update={"resolution": resolution, "adr_markdown": adr})
@@ -232,7 +235,8 @@ def build_engine(
         decisions = settings.data_path / "decisions"
         if not in_memory and decisions.is_dir():  # re-index human rulings persisted by earlier runs
             files = {
-                f"decisions/{p.name}": p.read_text(encoding="utf-8") for p in sorted(decisions.glob("*.md"))
+                f"decisions/{p.relative_to(decisions).as_posix()}": p.read_text(encoding="utf-8")
+                for p in sorted(decisions.rglob("*.md"))
             }
             store.ingest(files)
         log.info("knowledge_seeded", documents=len(report.documents), chunks=report.total_chunks)

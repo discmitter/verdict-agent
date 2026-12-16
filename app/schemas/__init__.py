@@ -6,7 +6,9 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from app.core.scopes import MAX_SCOPES, normalize_scopes
 
 MAX_CONTEXT_CHARS = 60_000
 
@@ -47,6 +49,17 @@ class WorkItemContext(BaseModel):
     context: str = Field(default="", max_length=MAX_CONTEXT_CHARS, description="Diff, logs, stack trace…")
     options: list[str] = Field(default_factory=list, max_length=6)
     source: SourceRef = Field(default_factory=SourceRef)
+    scopes: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_SCOPES,
+        description="Knowledge scopes (folders) to answer from, e.g. ['payments']. Empty: the whole base.",
+        examples=[["payments"], ["payments/checkout", "platform"]],
+    )
+
+    @field_validator("scopes")
+    @classmethod
+    def _normalize_scopes(cls, value: list[str]) -> list[str]:
+        return normalize_scopes(value)
 
 
 class Citation(BaseModel):
@@ -100,6 +113,7 @@ class VerdictResult(BaseModel):
     latency_ms: float = 0.0
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     resolution: EscalationResolution | None = None
+    scopes: list[str] = Field(default_factory=list)  # knowledge scopes searched; empty = whole knowledge base
 
 
 class IngestedDocument(BaseModel):
@@ -114,6 +128,7 @@ class DocumentStats(BaseModel):
     source: str
     title: str
     kind: str  # ADR | Runbook | Standard | Human ruling | Doc
+    scope: str = ""  # folder-based knowledge scope; "" = company-wide
     sections: int
     chunks: int
     words: int

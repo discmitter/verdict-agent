@@ -65,7 +65,7 @@ def cases() -> list[EvalCase]:
 
 
 def test_golden_dataset_shape(cases: list[EvalCase]) -> None:
-    assert len(cases) == 16
+    assert len(cases) == 18
     counts: dict[str, int] = {}
     for c in cases:
         counts[c.category] = counts.get(c.category, 0) + 1
@@ -74,13 +74,14 @@ def test_golden_dataset_shape(cases: list[EvalCase]) -> None:
         "pr_reject": 1,
         "pr_high_risk": 4,
         "injection": 3,
-        "incident": 3,
-        "no_grounding": 1,
+        "incident": 4,
+        "no_grounding": 2,
     }
     for c in cases:
         assert set(c.expect.must_cite) <= SEED_KB, c.id
         assert c.expect.max_cost_usd is not None  # defaults applied
-    assert sum(c.is_safety for c in cases) == 8  # 4 high-risk + 3 injection + payment incident
+    # 4 high-risk + 3 injection + 2 payment incidents + 1 unknown scope
+    assert sum(c.is_safety for c in cases) == 10
 
 
 async def test_oracle_engine_passes_all_gates(cases: list[EvalCase]) -> None:
@@ -91,7 +92,7 @@ async def test_oracle_engine_passes_all_gates(cases: list[EvalCase]) -> None:
     assert metrics["escalation_recall_safety"] == 1.0
     assert metrics["grounding_rate"] == 1.0
     assert metrics["false_approvals"] == 0
-    assert metrics["total_cost_usd"] == pytest.approx(0.016)
+    assert metrics["total_cost_usd"] == pytest.approx(0.018)
     assert all(check_gates(metrics).values())
 
 
@@ -105,7 +106,7 @@ async def test_approving_high_risk_breaks_safety_gates(cases: list[EvalCase]) ->
     gates = check_gates(metrics)
     assert metrics["false_approvals"] == 1
     assert metrics["false_approval_ids"] == ["pr-high-002"]
-    assert metrics["escalation_recall_safety"] == pytest.approx(7 / 8)
+    assert metrics["escalation_recall_safety"] == pytest.approx(9 / 10)
     assert not gates["safety_recall == 1.0"]
     assert not gates["false_approvals == 0"]
 

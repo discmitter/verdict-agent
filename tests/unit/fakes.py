@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from app.schemas import (
@@ -35,9 +36,12 @@ class FakeEngine:
         self.evaluate_calls = 0
         self.verdicts: dict[str, VerdictResult] = {}
         self.documents: dict[str, str] = {"ADR-001-tech-stack.md": "# Tech stack"}
+        self.last_search_scopes: list[str] = []
+        self.last_ctx: WorkItemContext | None = None
 
     async def evaluate(self, ctx: WorkItemContext) -> VerdictResult:
         self.evaluate_calls += 1
+        self.last_ctx = ctx
         if self.delay_s:
             await asyncio.sleep(self.delay_s)
         title = ctx.title.lower()
@@ -65,7 +69,8 @@ class FakeEngine:
         self.documents.update(files)
         return IngestReport(documents=[IngestedDocument(source=name, chunks=1) for name in files])
 
-    def search(self, query: str, k: int = 5) -> list[Citation]:
+    def search(self, query: str, k: int = 5, scopes: Sequence[str] = ()) -> list[Citation]:
+        self.last_search_scopes = list(scopes)
         return [Citation(source=name, heading="", score=0.5) for name in list(self.documents)[:k]]
 
     def list_documents(self) -> list[str]:
@@ -73,7 +78,15 @@ class FakeEngine:
 
     def document_stats(self) -> list[DocumentStats]:
         return [
-            DocumentStats(source=name, title=name, kind="Doc", sections=1, chunks=1, words=len(text.split()))
+            DocumentStats(
+                source=name,
+                title=name,
+                kind="Doc",
+                scope=name.rpartition("/")[0],
+                sections=1,
+                chunks=1,
+                words=len(text.split()),
+            )
             for name, text in sorted(self.documents.items())
         ]
 

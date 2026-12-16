@@ -20,6 +20,7 @@ from app.ui.render import (
     render_badge,
     render_kb_stats,
     render_verdict,
+    scope_choices,
 )
 from app.ui.samples import DEMO_URL, EXAMPLES_DIR, SAMPLES, cli_snippet, curl_snippet, example_body
 from tests.unit.fakes import FakeEngine
@@ -104,12 +105,15 @@ def test_ui_knowledge_writes_require_admin_key(tmp_path: Path) -> None:
     upload, resolve = _handler(demo, "upload"), _handler(demo, "resolve")
     for key in (None, "wrong"):  # stays under the 5 writes/minute cooldown
         with pytest.raises(gr.Error, match="admin-only"):
-            upload([str(doc)], key, None)
+            upload([str(doc)], "", key, None)
     with pytest.raises(gr.Error, match="admin-only"):
         resolve("some-id", "Proceed as proposed", "", "", None)
     assert "POLICY.md" not in engine.list_documents()
-    report = upload([str(doc)], "admin-key", None)  # tables refresh in a chained .success() step
+    report = upload([str(doc)], "", "admin-key", None)  # tables refresh in a chained .success() step
     assert "POLICY.md" in report
+    assert "`payments/POLICY.md`" in upload([str(doc)], " Payments ", "admin-key", None)
+    with pytest.raises(gr.Error, match="Scope"):
+        upload([str(doc)], "../etc", "admin-key", None)
 
 
 def test_ui_writes_fail_closed_without_configured_keys() -> None:
@@ -124,7 +128,15 @@ def test_kb_stat_strip_and_table_from_document_stats() -> None:
     stats = engine.document_stats()
     assert kb_summary(stats) == "KB: 2 docs · 2 sections"
     assert "<strong>2</strong> documents" in render_kb_stats(stats)
-    assert kb_rows(stats)[0] == ["Doc", "ADR-001-tech-stack.md", 1, "ADR-001-tech-stack.md"]
+    assert kb_rows(stats)[0] == ["Doc", "ADR-001-tech-stack.md", "company-wide", 1, "ADR-001-tech-stack.md"]
+
+
+def test_scope_choices_list_every_scope_and_its_parents() -> None:
+    engine = FakeEngine()
+    engine.documents["payments/checkout/RUNBOOK-x.md"] = "# x"
+    choices = scope_choices(engine.document_stats())
+    assert [value for _, value in choices] == ["", "payments", "payments/checkout"]
+    assert kb_rows(engine.document_stats())[-1][2] == "payments/checkout"
 
 
 async def test_inbox_auto_loads_and_preselects_the_newest_open_escalation() -> None:

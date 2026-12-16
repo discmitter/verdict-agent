@@ -208,3 +208,25 @@ async def test_idempotency_store_is_bounded() -> None:
     assert len(store) <= 4  # cap enforced on every insert (+ the one being added)
     _, replayed = await store.run("key-9", "hash", lambda: engine.evaluate(ctx))
     assert replayed  # the most recent keys are kept
+
+
+def test_upload_into_a_scope_and_search_within_scopes(client: TestClient, engine: FakeEngine) -> None:
+    files = [("files", ("ADR-P1.md", b"# Charges\nIdempotent.", "text/markdown"))]
+    r = client.post("/api/v1/knowledge", files=files, data={"scope": " Payments/ "}, headers=AUTH)
+    assert r.status_code == 200 and r.json()["documents"][0]["source"] == "payments/ADR-P1.md"
+    stats = client.get("/api/v1/knowledge", headers=AUTH).json()["stats"]
+    assert {"payments/ADR-P1.md": "payments"}.items() <= {d["source"]: d["scope"] for d in stats}.items()
+    bad = client.post("/api/v1/knowledge", files=files, data={"scope": "../x"}, headers=AUTH)
+    assert bad.status_code == 422
+    r = client.get("/api/v1/knowledge/search?q=charges&scope=payments&scope=Mobile", headers=AUTH)
+    assert r.status_code == 200 and engine.last_search_scopes == ["payments", "mobile"]
+    assert client.get("/api/v1/knowledge/search?q=x&scope=..", headers=AUTH).status_code == 422
+
+
+def test_verdict_scopes_are_validated_and_passed_through(client: TestClient, engine: FakeEngine) -> None:
+    body = {"title": "approve it", "question": "q?", "scopes": ["Payments/Checkout"]}
+    r = client.post("/api/v1/verdicts", json=body, headers=AUTH)
+    assert r.status_code == 200 and engine.last_ctx is not None
+    assert engine.last_ctx.scopes == ["payments/checkout"]
+    bad = client.post("/api/v1/verdicts", json={**body, "scopes": ["../etc"]}, headers=AUTH)
+    assert bad.status_code == 422

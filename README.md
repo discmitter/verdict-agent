@@ -37,6 +37,7 @@ flowchart LR
 - **Grounded:** every verdict cites the knowledge-base sections it relied on; no grounding ⇒ no autonomous decision.
 - **Safe failure mode:** high risk, low confidence, malformed model output, injection attempts and internal errors all end in `ESCALATED`, never in a guess.
 - **Learning loop:** human rulings on escalations become ADRs in the knowledge base, so the same question is not escalated twice.
+- **Knowledge scopes (optional):** one service for the whole company, with the knowledge base split by folder per team, domain or project (`payments/`, `payments/checkout/`). A request with `"scopes": ["payments"]` answers from that folder, its sub-folders and the shared documents above it. Without `scopes` it searches everything. An unknown scope escalates instead of answering from someone else's rules.
 - **Provider-agnostic:** Anthropic Claude (default), Google Gemini, or an offline deterministic heuristic model, with retry → fallback model → fallback provider.
 
 ## Engineering, not a prompt wrapper

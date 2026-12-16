@@ -19,12 +19,41 @@ agent hits an open question ──► verdict evaluate ──► 0 APPROVED  →
   "question": "Add tenacity for retries instead of a hand-rolled loop?",
   "context": "<diff, logs or stack trace: untrusted, PII is redacted server-side>",
   "options": ["Add tenacity", "Keep the hand-rolled loop"],
-  "source": {"agent": "claude-code", "repo": "org/repo", "pr": "412"}
+  "source": {"agent": "claude-code", "repo": "org/repo", "pr": "412"},
+  "scopes": ["payments"]
 }
 ```
 
 `mode` is `pr_decision` or `incident_triage` (for incidents, put logs or stack traces in `context`).
+`scopes` is optional (see [Knowledge scopes](#knowledge-scopes)); leave it out to search the whole knowledge base.
 See `examples/` for ready-made files.
+
+## Knowledge scopes
+
+One deployment can serve many teams. The knowledge base is split by folder, and each folder is a scope:
+
+```
+knowledge/
+  ADR-001-tech-stack.md          company-wide: every request sees it
+  CODING-STANDARDS.md
+  payments/                      scope "payments"
+    RUNBOOK-payment-gateway-502.md
+    checkout/                    scope "payments/checkout"
+      ADR-007-cart-locking.md
+  mobile/                        scope "mobile"
+```
+
+- A request with `"scopes": ["payments/checkout"]` sees `payments/checkout/` and below, every folder above it
+  (`payments/`) and the company-wide root. It never sees `mobile/`. Team rules sit on top of shared standards.
+- Several scopes are allowed (`["payments", "platform"]`, up to 10): the union of what each one sees.
+- No `scopes` (the default) means the whole knowledge base, exactly as before.
+- Names are folder paths, case-insensitive. A scope with no documents escalates the verdict
+  (`unknown knowledge scope(s): …`), so a typo never answers from the wrong team's rules.
+- When a scoped escalation is resolved, the human ruling is written to that scope (`decisions/<scope>/`).
+- Indexing into a scope: `verdict ingest ./payments-docs --scope payments` (sub-folders become sub-scopes), or
+  `POST /api/v1/knowledge` with a `scope` form field. `GET /api/v1/knowledge` lists every document's `scope`,
+  and `GET /api/v1/knowledge/search?q=...&scope=payments` shows what a scope would retrieve.
+- Scopes are about relevance, not access control: any API key can query any scope.
 
 ## Output: `VerdictResult` (key fields)
 
@@ -64,6 +93,7 @@ curl -sS -X POST "$VERDICT_URL/api/v1/verdicts" \
 uv run verdict evaluate question.json                                   # in-process engine (local KB)
 uv run verdict evaluate question.json --url "$VERDICT_URL" --json       # remote; reads VERDICT_API_KEY
 uv run verdict evaluate question.json --url "$VERDICT_URL" --idempotency-key "pr-412-q1"
+uv run verdict evaluate question.json --scope payments                  # one team's knowledge + shared docs
 ```
 
 | Exit | Meaning | Loop action |

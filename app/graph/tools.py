@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from langchain_core.tools import StructuredTool
 
 from app.core.heuristic import normalize_package
 from app.core.llm import ToolResult
+from app.core.scopes import scope_of
 from app.rag.embeddings import tokenize
 from app.rag.store import KnowledgeStore
 from app.schemas import Citation
@@ -24,11 +25,12 @@ def _list_items(text: str) -> list[str]:
 
 
 class KnowledgeToolKit:
-    """Tools bound to one request: the knowledge store plus the request's (redacted) context."""
+    """Tools bound to one request: the knowledge store, the request's (redacted) context and its scopes."""
 
-    def __init__(self, store: KnowledgeStore, context: str = "") -> None:
+    def __init__(self, store: KnowledgeStore, context: str = "", scopes: Sequence[str] = ()) -> None:
         self._store = store
         self._context = context
+        self._scopes = list(scopes)
         self._tools: dict[str, tuple[Callable[..., ToolResult], str]] = {
             "search_knowledge_base": (
                 self.search_knowledge_base,
@@ -63,17 +65,30 @@ class KnowledgeToolKit:
 
     # ---- tools -----------------------------------------------------------------------------------
     def search_knowledge_base(self, query: str) -> ToolResult:
-        hits = self._store.search(query, k=4)
+        hits = self._store.search(query, k=4, scopes=self._scopes)
         lines = [
             f"- [{c.source} § {c.heading.split(' > ')[-1]}] ({c.score:.2f}) {c.snippet[:300]}" for c in hits
         ]
         text = "\n".join(lines) or "no matching documents"
         return ToolResult("search_knowledge_base", {"query": query}, text, {"hits": len(hits)}, hits)
 
+    def _documents(self) -> list[str]:
+        """Visible documents, best match first: a team's own ADR-001 wins over the company-wide one."""
+        return sorted(self._store.list_documents(scopes=self._scopes), key=self._rank)
+
+    def _rank(self, source: str) -> tuple[int, int, str]:
+        scope = scope_of(source)
+        depth = scope.count("/") + 1 if scope else 0
+        if not self._scopes:
+            return (0, depth, source)  # whole knowledge base: company-wide documents first
+        if scope in self._scopes:
+            return (0, 0, source)
+        if any(s.startswith(f"{scope}/") for s in self._scopes) or not scope:
+            return (1, -depth, source)  # a folder above the requested scope: nearest first
+        return (2, depth, source)  # a sub-scope below it
+
     def _find_source(self, prefix: str) -> str | None:
-        return next(
-            (d for d in self._store.list_documents() if d.split("/")[-1].upper().startswith(prefix)), None
-        )
+        return next((d for d in self._documents() if d.split("/")[-1].upper().startswith(prefix)), None)
 
     def check_dependency_policy(self, package: str) -> ToolResult:
         name = normalize_package(package)
@@ -123,7 +138,7 @@ class KnowledgeToolKit:
         )
 
     def get_runbook(self, service: str) -> ToolResult:
-        runbooks = [d for d in self._store.list_documents() if d.split("/")[-1].upper().startswith("RUNBOOK")]
+        runbooks = [d for d in self._documents() if d.split("/")[-1].upper().startswith("RUNBOOK")]
         args = {"service": service}
         if not runbooks:
             return ToolResult("get_runbook", args, "no runbooks in the knowledge base")
@@ -132,7 +147,7 @@ class KnowledgeToolKit:
         source = by_name if wanted & set(tokenize(by_name.removesuffix(".md"))) else None
         hits: list[Citation] = []
         if source is None:
-            hits = [c for c in self._store.search(service, k=8) if c.source in runbooks]
+            hits = [c for c in self._store.search(service, k=8, scopes=self._scopes) if c.source in runbooks]
             source = hits[0].source if hits else None
         if source is None:
             return ToolResult("get_runbook", args, f"no runbook matches {service!r}")
