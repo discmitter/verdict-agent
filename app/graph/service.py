@@ -220,7 +220,10 @@ def build_engine(
     settings = settings or get_settings()
     configure_logging(settings.log_level)
     redactor = PIIRedactor()
-    store = KnowledgeStore(make_qdrant_client(settings), make_embedder(settings.embedding_backend), redactor)
+    embedder = make_embedder(
+        settings.embedding_backend, settings.embedding_model, settings.embedding_min_score
+    )
+    store = KnowledgeStore(make_qdrant_client(settings), embedder, redactor)
     in_memory = settings.in_memory
     verdicts = VerdictStore(":memory:" if in_memory else settings.data_path / "verdicts.sqlite3")
     budget = BudgetGuard(settings.daily_budget_usd, None if in_memory else settings.data_path / "budget.json")

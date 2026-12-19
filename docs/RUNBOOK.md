@@ -109,5 +109,10 @@ verify anyway).
   `uv run verdict ingest ./vault --url https://<app-fqdn>` (re-ingesting the same file replaces its chunks).
 - Check retrieval in the UI's retrieval inspector, or with
   `GET /api/v1/knowledge/search?q=...`.
-- After changing the embedding backend or model, wipe the index (delete `data/qdrant`, or recreate the
-  collection in Qdrant Cloud) and re-ingest. Vectors from different embedders are not comparable.
+- After changing `EMBEDDING_MODEL` (or the backend), the service builds a new collection
+  (`knowledge_fastembed-<model-slug>_<dim>`) and re-seeds it. The old collection stays untouched, so switching
+  back is instant. Delete the old one once you are sure, to free disk or Qdrant Cloud quota. Re-ingest external
+  KBs (Obsidian vaults) into the new collection. Vectors from different models are never compared.
+- A model outside the calibrated list (`KNOWN_MODELS` in `app/rag/embeddings.py`) refuses to start without
+  `EMBEDDING_MIN_SCORE`. Measure it as ADR-A11 describes: on-topic questions must clear it, off-topic ones must
+  not. Then add the model to `KNOWN_MODELS` and the eval gate.

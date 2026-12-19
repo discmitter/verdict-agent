@@ -100,14 +100,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.cache/fastembed
-          key: fastembed-bge-small-en-v1.5-${{ hashFiles('uv.lock') }}
-          restore-keys: fastembed-bge-small-en-v1.5-
+          key: fastembed-${{ hashFiles('uv.lock', 'app/rag/embeddings.py') }}
+          restore-keys: fastembed-
 
       - name: Install dependencies
         run: uv sync --frozen
 
       - name: Run eval gate (fastembed)
-        run: uv run pytest tests/evals/test_quality_gate.py -q -rA
+        run: uv run pytest tests/evals/test_quality_gate.py tests/evals/test_multilingual_retrieval.py -q -rA
 
       - name: Upload eval report
         if: always()

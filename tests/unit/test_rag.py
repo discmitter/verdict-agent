@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from qdrant_client import QdrantClient
 
+from app.core.config import DEFAULT_EMBEDDING_MODEL
 from app.core.scopes import normalize_scope, normalize_scopes, scope_of, scope_tree
-from app.rag import HashingEmbedder, KnowledgeStore, chunk_markdown
+from app.rag import FastEmbedEmbedder, HashingEmbedder, KnowledgeStore, chunk_markdown, make_embedder
+from app.rag.embeddings import KNOWN_MODELS, _register_custom, model_slug, tokenize
 from app.rag.store import normalize_source
 
 DOC = """---
@@ -164,3 +168,58 @@ def test_scopes_see_their_subtree_and_the_folders_above() -> None:
     assert not store.scope_exists("pay") and not store.scope_exists("mobile/ios")
     scopes = {s.source: s.scope for s in store.document_stats()}
     assert scopes["payments/decisions/ADR-HUMAN-1.md"] == "payments" and scopes["STANDARDS.md"] == ""
+
+
+def test_tokenizer_keeps_non_ascii_letters() -> None:
+    assert tokenize("Zależność: łączenie kwot") == ["zależność", "łączenie", "kwot"]
+    assert tokenize("snake_case retries") == ["snake", "case", "retry"]  # unchanged for ASCII
+
+
+def test_hashing_retrieves_non_english_rule_in_top3() -> None:
+    kb = Path(__file__).resolve().parents[1] / "evals" / "multilingual"
+    store = _store()
+    store.ingest({p.relative_to(kb).as_posix(): p.read_text(encoding="utf-8") for p in kb.rglob("*.md")})
+    for question, expected in [
+        ("Czy wolno zapisać adres e-mail w logach?", "rules/logging.md"),
+        ("Usunięcie kolumny w migracji schematu", "rules/migrations.md"),
+        ("Znaczniki czasu w UTC czy w czasie lokalnym?", "rules/time.md"),
+    ]:
+        hits = store.search(question, k=3, min_score=0.0)
+        assert expected in [h.source for h in hits], (question, [h.source for h in hits])
+
+
+def test_each_embedding_model_gets_its_own_collection() -> None:
+    client = QdrantClient(location=":memory:")
+    english = KnowledgeStore(client, FastEmbedEmbedder("BAAI/bge-small-en-v1.5"))
+    multilingual = KnowledgeStore(client, FastEmbedEmbedder("paraphrase-multilingual-MiniLM-L12-v2-int8"))
+    assert english.collection == "knowledge_fastembed-baai-bge-small-en-v1-5_384"
+    assert multilingual.collection == "knowledge_fastembed-paraphrase-multilingual-minilm-l12-v2-int8_384"
+    assert client.collection_exists(english.collection)  # switching models leaves the old index untouched
+    assert model_slug("BAAI/bge-small-en-v1.5") == "baai-bge-small-en-v1-5"
+
+
+def test_known_models_carry_a_measured_threshold() -> None:
+    assert DEFAULT_EMBEDDING_MODEL in KNOWN_MODELS
+    emb = make_embedder("fastembed", DEFAULT_EMBEDDING_MODEL)
+    assert emb.min_score == KNOWN_MODELS[DEFAULT_EMBEDDING_MODEL].min_score
+    assert make_embedder("fastembed", DEFAULT_EMBEDDING_MODEL, 0.5).min_score == 0.5
+    assert make_embedder("hashing", min_score=0.3).min_score == 0.3
+
+
+def test_uncalibrated_model_requires_an_explicit_threshold() -> None:
+    with pytest.raises(ValueError, match="EMBEDDING_MIN_SCORE"):
+        FastEmbedEmbedder("BAAI/bge-base-en-v1.5")
+    emb = FastEmbedEmbedder("BAAI/bge-base-en-v1.5", min_score=0.7)  # dimension from fastembed's registry
+    assert (emb.dim, emb.min_score) == (768, 0.7)
+    with pytest.raises(ValueError, match="does not support"):
+        FastEmbedEmbedder("no/such-model", min_score=0.5)
+
+
+def test_custom_model_registration_is_idempotent() -> None:
+    from fastembed import TextEmbedding
+
+    custom = KNOWN_MODELS[DEFAULT_EMBEDDING_MODEL]
+    _register_custom(custom)
+    _register_custom(custom)
+    names = [m["model"] for m in TextEmbedding.list_supported_models()]
+    assert names.count(custom.name) == 1

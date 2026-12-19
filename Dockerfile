@@ -28,8 +28,9 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY --chown=user . .
 RUN uv sync --frozen --no-dev && mkdir -p data "$FASTEMBED_CACHE_PATH"
 
-# Pre-download the embedding model at build time so cold starts are fast (no network needed at runtime).
-RUN python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='BAAI/bge-small-en-v1.5')"
+# Pre-download the default embedding model at build time so cold starts are fast (no network needed at runtime).
+# Another EMBEDDING_MODEL set at runtime is downloaded on first start instead.
+RUN python -c "from app.rag.embeddings import make_embedder; make_embedder('fastembed').embed_query('warm-up')"
 
 EXPOSE 7860
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860"]

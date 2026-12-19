@@ -10,6 +10,8 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 Provider = Literal["heuristic", "anthropic", "google"]
+# Multilingual (~50 languages), INT8: ~690 MB peak app RSS fits the 1 GiB demo container. See ADR-A11.
+DEFAULT_EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2-int8"
 
 
 class Settings(BaseSettings):
@@ -32,6 +34,9 @@ class Settings(BaseSettings):
 
     # Retrieval
     embedding_backend: Literal["fastembed", "hashing"] = "fastembed"
+    embedding_model: str = DEFAULT_EMBEDDING_MODEL  # fastembed model; part of the Qdrant collection name
+    # Overrides the measured threshold of a known model; required for a model outside KNOWN_MODELS.
+    embedding_min_score: float | None = Field(default=None, ge=0.0, le=1.0)
     qdrant_url: str | None = None
     qdrant_api_key: SecretStr | None = None
     qdrant_path: str = "data/qdrant"

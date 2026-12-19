@@ -1,4 +1,4 @@
-"""Embedding backends: fastembed (bge-small, local ONNX) and a deterministic offline hashing embedder."""
+"""Embedding backends: fastembed (local ONNX models) and a deterministic offline hashing embedder."""
 
 from __future__ import annotations
 
@@ -6,19 +6,25 @@ import hashlib
 import math
 import re
 import threading
+from dataclasses import dataclass
 from typing import Any, Protocol
 
-_TOKEN = re.compile(r"[a-z0-9]+")
+from app.core.config import DEFAULT_EMBEDDING_MODEL
+
+# Unicode-aware: letters and digits of any script, so "zależność" stays one token instead of "zale" + "no".
+_TOKEN = re.compile(r"[^\W_]+")
+# English only. Other languages still match on exact word forms; they just keep their function words.
 _STOPWORDS_WORDS = (
     "a an and are as at be by can do does for from has have how i in is it its of on or our should so "
     "that the their then there these this to was we what when which will with without you your into "
     "not no any all us use using used"
 )
 STOPWORDS = frozenset(_STOPWORDS_WORDS.split())
+_SLUG = re.compile(r"[^a-z0-9]+")
 
 
 def stem(token: str) -> str:
-    """Tiny suffix stripper so 'retries', 'retrying' and 'retry' share a bucket."""
+    """Tiny English suffix stripper so 'retries', 'retrying' and 'retry' share a bucket."""
     for suffix, repl in (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", "")):
         if token.endswith(suffix) and len(token) - len(suffix) >= 3:
             return token[: -len(suffix)] + repl
@@ -30,7 +36,7 @@ def tokenize(text: str) -> list[str]:
 
 
 class Embedder(Protocol):
-    name: str
+    name: str  # part of the Qdrant collection name: vectors from different models must never mix
     dim: int
     min_score: float  # retrieval score threshold appropriate for this backend
 
@@ -68,18 +74,65 @@ class HashingEmbedder:
         return self._vector(text)
 
 
+@dataclass(frozen=True)
+class EmbeddingModel:
+    """A fastembed model with a retrieval threshold measured on this project's knowledge base."""
+
+    name: str
+    dim: int
+    min_score: float
+    languages: str
+    # Set for models fastembed does not ship: registered as a custom ONNX model (mean pooling, normalised).
+    hf_repo: str | None = None
+    model_file: str = "onnx/model.onnx"
+
+
+# Cosine scores are model-specific, so each threshold is measured, never copied: on-topic queries must clear
+# it and off-topic ones ("choose a CSS framework") must not. See docs/ARCHITECTURE.md (ADR-A11).
+KNOWN_MODELS: dict[str, EmbeddingModel] = {
+    m.name: m
+    for m in (
+        # Seed KB: on-topic 0.68-0.91, off-topic 0.52-0.61. bge-small compresses scores into ~0.5-0.9.
+        # English only: off-topic Polish queries score 0.64-0.74, so no threshold works for other languages.
+        EmbeddingModel("BAAI/bge-small-en-v1.5", 384, 0.65, "English"),
+        # Seed KB: on-topic 0.55-0.78, off-topic 0.11-0.26. Polish KB (tests/evals/multilingual): on-topic
+        # 0.37-0.73, off-topic 0.14-0.35. The eval gate passes from 0.30 to 0.45. fp16, ~800 MB peak app RSS.
+        EmbeddingModel(
+            "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2", 384, 0.40, "~50 languages"
+        ),
+        # Same model, INT8 weights (112 MB instead of 224 MB): scores within ~0.03 of fp16, same gate band.
+        EmbeddingModel(
+            "paraphrase-multilingual-MiniLM-L12-v2-int8",
+            384,
+            0.40,
+            "~50 languages",
+            hf_repo="Xenova/paraphrase-multilingual-MiniLM-L12-v2",
+            model_file="onnx/model_int8.onnx",
+        ),
+    )
+}
+
+
+def model_slug(model_name: str) -> str:
+    """Collection-safe form of a model name: 'BAAI/bge-small-en-v1.5' -> 'baai-bge-small-en-v1-5'."""
+    return _SLUG.sub("-", model_name.lower()).strip("-")
+
+
 class FastEmbedEmbedder:
-    """BAAI/bge-small-en-v1.5 via fastembed (ONNX, CPU). The model is downloaded/loaded on first use."""
+    """A fastembed model (ONNX, CPU). The model is downloaded/loaded on first use."""
 
-    name = "fastembed"
-    dim = 384
-    # Calibrated on the seed KB with the real model (eval gate runs with VERDICT_EVAL_EMBEDDING=fastembed):
-    # on-topic queries score 0.68-0.91, off-topic ones ("choose a CSS framework") 0.52-0.61. bge-small
-    # cosine scores are compressed into ~0.5-0.9, so 0.55 let off-topic questions count as "grounded".
-    min_score = 0.65
-
-    def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5") -> None:
+    def __init__(self, model_name: str = DEFAULT_EMBEDDING_MODEL, min_score: float | None = None) -> None:
+        known = KNOWN_MODELS.get(model_name)
+        if known is None and min_score is None:
+            raise ValueError(
+                f"No measured retrieval threshold for embedding model {model_name!r}; "
+                f"set EMBEDDING_MIN_SCORE or use one of {sorted(KNOWN_MODELS)}"
+            )
+        self.name = f"fastembed-{model_slug(model_name)}"
+        self.dim = known.dim if known else _supported_dim(model_name)
+        self.min_score = min_score if min_score is not None else known.min_score  # type: ignore[union-attr]
         self._model_name = model_name
+        self._custom = known if known and known.hf_repo else None
         self._model: Any = None
         self._lock = threading.Lock()
 
@@ -88,7 +141,11 @@ class FastEmbedEmbedder:
             if self._model is None:
                 from fastembed import TextEmbedding
 
-                self._model = TextEmbedding(model_name=self._model_name)
+                if self._custom:
+                    _register_custom(self._custom)
+                # The ORT arena keeps the peak activation memory of the largest batch for the process lifetime
+                # (+100-180 MB measured); without it memory follows the actual batch.
+                self._model = TextEmbedding(model_name=self._model_name, enable_cpu_mem_arena=False)
             return self._model
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
@@ -98,5 +155,43 @@ class FastEmbedEmbedder:
         return next(iter(self._get().query_embed(text))).tolist()
 
 
-def make_embedder(backend: str) -> Embedder:
-    return HashingEmbedder() if backend == "hashing" else FastEmbedEmbedder()
+_custom_lock = threading.Lock()
+
+
+def _register_custom(model: EmbeddingModel) -> None:
+    """Register a model fastembed does not ship (idempotent: fastembed's registry is process-wide)."""
+    from fastembed import TextEmbedding
+    from fastembed.common.model_description import ModelSource, PoolingType
+
+    with _custom_lock:
+        if any(m["model"].lower() == model.name.lower() for m in TextEmbedding.list_supported_models()):
+            return
+        TextEmbedding.add_custom_model(
+            model.name,
+            pooling=PoolingType.MEAN,
+            normalization=True,
+            sources=ModelSource(hf=model.hf_repo),
+            dim=model.dim,
+            model_file=model.model_file,
+        )
+
+
+def _supported_dim(model_name: str) -> int:
+    """Vector size of a model fastembed supports but we have not calibrated (no download needed)."""
+    from fastembed import TextEmbedding
+
+    for spec in TextEmbedding.list_supported_models():
+        if spec["model"].lower() == model_name.lower():
+            return int(spec["dim"])
+    raise ValueError(f"fastembed does not support embedding model {model_name!r}")
+
+
+def make_embedder(
+    backend: str, model_name: str = DEFAULT_EMBEDDING_MODEL, min_score: float | None = None
+) -> Embedder:
+    if backend == "hashing":
+        hashing = HashingEmbedder()
+        if min_score is not None:
+            hashing.min_score = min_score
+        return hashing
+    return FastEmbedEmbedder(model_name, min_score)
