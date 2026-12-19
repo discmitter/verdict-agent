@@ -21,12 +21,17 @@ agent hits an open question ──► verdict evaluate ──► 0 APPROVED  →
   "options": ["Add tenacity", "Keep the hand-rolled loop"],
   "source": {"agent": "claude-code", "repo": "org/repo", "pr": "412"},
   "scopes": ["payments"],
+  "exclude_sources": ["prs/pr-412-*"],
   "allow_fallback": true
 }
 ```
 
 `mode` is `pr_decision` or `incident_triage` (for incidents, put logs or stack traces in `context`).
 `scopes` is optional (see [Knowledge scopes](#knowledge-scopes)); leave it out to search the whole knowledge base.
+`exclude_sources` is optional too: up to 20 document paths or glob patterns (relative to the knowledge base,
+case-insensitive, `*` also crosses folders) that must never be cited. Use it when the knowledge base holds the
+very PR, issue or task export the question comes from. Otherwise that document is the closest match to the
+question and "grounds" the verdict in the question itself. Its text belongs in `context`.
 `allow_fallback` (default `true`): with `false`, a failing model or a spent daily budget ends in `ESCALATED` with
 the cause in `escalation_reason`, instead of an answer from a fallback model. Either way, a verdict made by the
 offline heuristic is never `APPROVED`/`REJECTED` unless the operator set `HEURISTIC_MAY_RESOLVE=true`, and

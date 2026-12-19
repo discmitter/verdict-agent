@@ -195,6 +195,11 @@ flowchart LR
 - **Trade-offs:** renaming a folder changes its scope, so callers must be updated at the same time. Scopes
   select what is relevant. They are not access control: a key that can call the API can query every scope.
   Per-team keys mapped to allowed scopes would be the next step if teams must not read each other's documents.
+- **Excluding the question's own source:** knowledge bases that also index PR, issue or task exports cite the
+  document the question was taken from as its best match (0.91 in an integration test), so the verdict
+  grounds the question in itself. `exclude_sources` (paths or globs) removes those documents from retrieval
+  and from the investigation tools. The globs are resolved to paths once per request and applied as a Qdrant
+  `must_not` filter, so the excluded document cannot crowd the other results out before filtering.
 
 ### ADR-A10: MCP as a thin adapter over the same engine
 

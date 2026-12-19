@@ -59,6 +59,12 @@ verdict-agent scope, pass it as `scopes`. Otherwise call `list_scopes` (MCP) and
 matches this repository or team. If none clearly matches, leave `scopes` empty to search everything. An
 unknown scope comes back ESCALATED, so do not guess names.
 
+### The question's own source
+
+If the knowledge base also indexes your PRs, issues or tasks, pass the document the question comes from as
+`exclude_sources` (path or glob, e.g. `prs/pr-121-*`). Otherwise the verdict cites the question as its own
+grounding. Put that text in `context` instead.
+
 ## Act on the answer
 
 | Verdict | CLI exit | What you do |

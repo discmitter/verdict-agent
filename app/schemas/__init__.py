@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.core.scopes import MAX_SCOPES, normalize_scopes
+from app.core.scopes import MAX_EXCLUDES, MAX_SCOPES, normalize_excludes, normalize_scopes
 
 MAX_CONTEXT_CHARS = 60_000
 
@@ -60,11 +60,23 @@ class WorkItemContext(BaseModel):
         description="False: if the configured model fails or the daily budget is spent, escalate instead of "
         "answering with a fallback model.",
     )
+    exclude_sources: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_EXCLUDES,
+        description="Documents never to cite: paths or globs relative to the knowledge base, e.g. the "
+        "PR or issue export the question came from. Its text belongs in `context`, not in the grounding.",
+        examples=[["prs/pr-121-*", "backlog/issue-026.md"]],
+    )
 
     @field_validator("scopes")
     @classmethod
     def _normalize_scopes(cls, value: list[str]) -> list[str]:
         return normalize_scopes(value)
+
+    @field_validator("exclude_sources")
+    @classmethod
+    def _normalize_excludes(cls, value: list[str]) -> list[str]:
+        return normalize_excludes(value)
 
 
 class Citation(BaseModel):

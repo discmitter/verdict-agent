@@ -309,6 +309,14 @@ async def test_budget_exceeded_without_fallback_escalates(offline_settings: Sett
     assert "budget_exceeded" in v.trace[0].detail
 
 
+async def test_excluded_sources_are_never_cited(engine: GraphVerdictEngine) -> None:
+    v = await engine.evaluate(TENACITY.model_copy(update={"exclude_sources": ["adr-001*"]}))
+    assert v.citations and "ADR-001-tech-stack.md" not in {c.source for c in v.citations}
+    assert "excluded 1 document(s)" in next(s.detail for s in v.trace if s.node == "retrieve_context")
+    policy = next(t for t in v.tool_calls if t.name == "check_dependency_policy")
+    assert "no dependency policy" in policy.result_summary  # tools do not see the excluded document either
+
+
 async def test_blocking_store_and_tools_do_not_stall_the_event_loop(
     engine: GraphVerdictEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:

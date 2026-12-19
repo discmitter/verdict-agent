@@ -32,6 +32,7 @@ class GraphState(TypedDict, total=False):
     options: list[str]
     scopes: list[str]  # knowledge scopes to answer from; empty = whole knowledge base
     unknown_scopes: list[str]  # requested scopes with no documents: a typo must not answer from elsewhere
+    excluded_sources: list[str]  # documents matching the request's exclude_sources: never cited
     redactions: dict[str, int]
     injection_markers: list[str]
     citations: list[Citation]
@@ -156,8 +157,11 @@ class VerdictNodes:
         scopes = state.get("scopes", [])
         # Embedding (ONNX) + Qdrant are blocking: keep them off the event loop.
         unknown = [s for s in scopes if not await asyncio.to_thread(self.store.scope_exists, s)]
+        excluded = await asyncio.to_thread(self.store.matching_sources, state["ctx"].exclude_sources)
         groups = [
-            await asyncio.to_thread(self.store.search, q, k=4, scopes=scopes) for q in queries if q.strip()
+            await asyncio.to_thread(self.store.search, q, k=4, scopes=scopes, exclude=excluded)
+            for q in queries
+            if q.strip()
         ]
         citations = merge_citations(*groups)
         top = f"top: {citations[0].source} ({citations[0].score:.2f})" if citations else "no grounding"
@@ -165,8 +169,10 @@ class VerdictNodes:
         return {
             "citations": citations,
             "unknown_scopes": unknown,
+            "excluded_sources": excluded,
             "_detail": f"{len(citations)} citation(s); {top}; {where}"
-            + (f"; unknown scope(s): {', '.join(unknown)}" if unknown else ""),
+            + (f"; unknown scope(s): {', '.join(unknown)}" if unknown else "")
+            + (f"; excluded {len(excluded)} document(s)" if excluded else ""),
         }
 
     async def investigate(self, state: GraphState) -> dict[str, Any]:
@@ -174,7 +180,12 @@ class VerdictNodes:
         req.investigate_prompt = prompts.investigate_prompt(
             self._untrusted(state), req.citations, self.settings.max_tool_iterations
         )
-        toolkit = KnowledgeToolKit(self.store, context=state["context"], scopes=state.get("scopes", []))
+        toolkit = KnowledgeToolKit(
+            self.store,
+            context=state["context"],
+            scopes=state.get("scopes", []),
+            exclude=state.get("excluded_sources", []),
+        )
         results, usage = await self.model.investigate(req, toolkit, self.settings.max_tool_iterations)
         results = results[: self.settings.max_tool_iterations * 4]  # hard bound regardless of the model
         tool_citations = [c for r in results for c in r.citations if c.score >= self.store.min_score]
