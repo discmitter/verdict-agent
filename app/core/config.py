@@ -10,7 +10,7 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 Provider = Literal["heuristic", "anthropic", "google"]
-# Multilingual (~50 languages), INT8: ~690 MB peak app RSS fits the 1 GiB demo container. See ADR-A11.
+# Multilingual (~50 languages), INT8: ~750 MB peak working set fits the 1 GiB demo container. See ADR-A11.
 DEFAULT_EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2-int8"
 
 

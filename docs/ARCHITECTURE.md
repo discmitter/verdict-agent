@@ -214,8 +214,10 @@ flowchart LR
 - **Memory:** the 1 GiB demo container decided between fp16 and INT8. Measured peak app RSS during seeding and
   a verdict: bge-small 393 MB, multilingual fp16 795 MB, INT8 691 MB. Most of the rest is not the weights. The
   250k-token multilingual tokenizer takes ~250 MB, and ONNX Runtime's memory arena kept another 100-180 MB of
-  peak activations for the lifetime of the process, so the arena is now disabled. INT8 keeps ~330 MB of
-  headroom at 0.5 vCPU / 1 GiB, which keeps the free grant at ~100 active hours a month instead of ~50 at 2 GiB.
+  peak activations for the lifetime of the process, so the arena is now disabled. On Azure Container Apps
+  (Linux) the INT8 preview peaked at 745 MB working set, against 465-500 MB for bge-small revisions. That
+  leaves ~280 MB of headroom at 0.5 vCPU / 1 GiB and keeps the free grant at ~100 active hours a month instead
+  of ~50 at 2 GiB.
 - **Thresholds are measured, never guessed:** each model in `KNOWN_MODELS` (`app/rag/embeddings.py`) carries
   the threshold measured on this project's knowledge bases. Any other fastembed model needs an explicit
   `EMBEDDING_MIN_SCORE`, otherwise startup fails. `tests/evals/test_multilingual_retrieval.py` guards the
