@@ -11,7 +11,7 @@ from typing import Annotated, Any, TypedDict
 
 from app.core.config import Settings
 from app.core.injection import detect_injection
-from app.core.llm import DecisionModel, DecisionRequest, ToolResult, VerdictDraft
+from app.core.llm import DecisionModel, DecisionRequest, ModelUnavailableError, ToolResult, VerdictDraft
 from app.core.logging import get_logger
 from app.core.redaction import PIIRedactor, merge_counts
 from app.graph import markdown, prompts
@@ -55,6 +55,9 @@ def traced(name: str, fn: NodeFn, redactor: PIIRedactor) -> NodeFn:
         start = perf_counter()
         try:
             update = await fn(state)
+        except ModelUnavailableError as exc:  # our own message: safe to show, and it is the escalation reason
+            step = TraceStep(node=name, status="error", duration_ms=_ms(start), detail=str(exc))
+            return {"error": f"{name}: model unavailable", "escalation_reason": str(exc), "trace": [step]}
         except Exception as exc:
             # The verdict (API/UI/PR comment) only gets node + exception type: str(exc) can carry hostnames,
             # file paths, provider request ids or echoed model output. Full detail stays in the server log.
@@ -69,6 +72,12 @@ def traced(name: str, fn: NodeFn, redactor: PIIRedactor) -> NodeFn:
         return update
 
     return wrapper
+
+
+def _heuristic_usage(state: GraphState) -> Usage | None:
+    """Usage of the decide step when the offline heuristic made the decision (primary, fallback or budget)."""
+    usage = state.get("usage", [])
+    return usage[-1] if usage and usage[-1].provider == "heuristic" else None
 
 
 def _ms(start: float) -> float:
@@ -105,6 +114,7 @@ class VerdictNodes:
             injection_markers=state.get("injection_markers", []),
             system_prompt=prompts.SYSTEM_PROMPT,
             tool_results=state.get("tool_results", []),
+            allow_fallback=state["ctx"].allow_fallback,
         )
 
     @staticmethod
@@ -207,6 +217,13 @@ class VerdictNodes:
             if draft.decision == Decision.ESCALATED:
                 summary = textwrap.shorten(draft.reasoning, 200, placeholder="…").rstrip(".")
                 reasons.insert(0, f"model requested escalation: {summary}")
+            elif not self.settings.heuristic_may_resolve and (heuristic := _heuristic_usage(state)):
+                why = f" after {heuristic.fallback_reason}" if heuristic.fallback_reason else ""
+                reasons.insert(
+                    0,
+                    f"decided by the offline heuristic model{why}, which may only escalate "
+                    f"(HEURISTIC_MAY_RESOLVE=false); its recommendation: {draft.decision.value}",
+                )
             if draft.risk_level == RiskLevel.HIGH:
                 reasons.append("risk level HIGH")
             if draft.confidence < self.settings.min_confidence:

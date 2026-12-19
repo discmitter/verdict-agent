@@ -1,7 +1,8 @@
 # Deploying verdict-agent for free (GitHub + Azure Container Apps)
 
 Hosting costs $0 inside Azure's monthly free grant; LLM spend is optional and capped by you (the service runs
-keyless on the offline heuristic provider, or on the Gemini free tier).
+keyless on the offline heuristic provider, or on the Gemini free tier). Keyless, every verdict escalates
+unless you set `HEURISTIC_MAY_RESOLVE=true` for a showcase demo.
 
 ```
 git push -> CI (lint, tests, eval gate) -> deploy-azure: build image -> ghcr.io (public, free)

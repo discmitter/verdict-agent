@@ -14,7 +14,7 @@ import structlog
 
 from app.core.budget import BudgetGuard
 from app.core.config import Settings, get_settings
-from app.core.llm import DecisionModel, add_usage, build_decision_model
+from app.core.llm import DecisionModel, UnavailableModel, add_usage, build_decision_model
 from app.core.logging import configure_logging, get_logger
 from app.core.redaction import PIIRedactor
 from app.core.store import VerdictStore
@@ -62,14 +62,18 @@ class GraphVerdictEngine:
         self._model = model
         self._fallback = fallback_model or HeuristicDecisionModel()
         self._model_notes = model_notes or []
+        self._budget_spent = UnavailableModel(
+            f"daily budget of ${settings.daily_budget_usd:.2f} exceeded and the request disallows fallback"
+        )
         self._graphs: dict[int, Any] = {}
         self._graph_lock = threading.Lock()
 
     # ---- evaluation ------------------------------------------------------------------------------
-    def _select_model(self) -> tuple[DecisionModel, list[str]]:
+    def _select_model(self, ctx: WorkItemContext) -> tuple[DecisionModel, list[str]]:
         notes = list(self._model_notes)
         if self._model.provider != "heuristic" and self.budget.exceeded():
-            return self._fallback, [*notes, "budget_exceeded"]
+            model = self._fallback if ctx.allow_fallback else self._budget_spent
+            return model, [*notes, "budget_exceeded"]
         return self._model, notes
 
     def _graph_for(self, model: DecisionModel) -> Any:
@@ -84,7 +88,7 @@ class GraphVerdictEngine:
         start = perf_counter()
         structlog.contextvars.bind_contextvars(verdict_id=verdict_id)
         try:
-            model, notes = self._select_model()
+            model, notes = self._select_model(ctx)
             pre = [
                 TraceStep(
                     node="select_model",

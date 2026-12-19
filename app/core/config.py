@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     llm_max_retries: int = 2
     max_tool_iterations: int = 3
     min_confidence: float = 0.75
+    # The offline heuristic matches phrases; it does not understand code. By default it may only escalate,
+    # so a keyless run, a model outage or a spent budget never yields APPROVED/REJECTED. True: CI evals, demo.
+    heuristic_may_resolve: bool = False
     daily_budget_usd: float = 2.0
 
     # Retrieval

@@ -265,6 +265,50 @@ async def test_langchain_model_falls_back_offline_on_provider_errors() -> None:
         await strict.decide(req)
 
 
+async def test_heuristic_may_only_escalate_by_default(offline_settings: Settings) -> None:
+    settings = offline_settings.model_copy(update={"heuristic_may_resolve": False})
+    v = await build_engine(settings).evaluate(TENACITY)
+    assert v.decision == Decision.ESCALATED
+    assert v.escalation_reason and "HEURISTIC_MAY_RESOLVE=false" in v.escalation_reason
+    assert "its recommendation: APPROVED" in v.escalation_reason
+    assert v.chosen_option and "tenacity" in v.chosen_option  # the recommendation is kept for the human
+    assert v.adr_markdown is None
+
+
+async def test_heuristic_fallback_after_model_failure_escalates(offline_settings: Settings) -> None:
+    settings = offline_settings.model_copy(update={"heuristic_may_resolve": False})
+    model = LangChainDecisionModel(
+        _FailingChat(), provider="anthropic", model="x", offline_fallback=HeuristicDecisionModel()
+    )
+    v = await build_engine(settings, model=model).evaluate(TENACITY)
+    assert v.decision == Decision.ESCALATED
+    assert v.usage.fallback_reason == "anthropic/x: deadline exceeded"
+    assert v.escalation_reason and "after anthropic/x: deadline exceeded" in v.escalation_reason
+
+
+async def test_model_failure_without_fallback_escalates_with_reason(offline_settings: Settings) -> None:
+    model = LangChainDecisionModel(
+        _FailingChat(), provider="anthropic", model="x", offline_fallback=HeuristicDecisionModel()
+    )
+    v = await build_engine(offline_settings, model=model).evaluate(
+        TENACITY.model_copy(update={"allow_fallback": False})
+    )
+    assert v.decision == Decision.ESCALATED and v.risk_level == RiskLevel.HIGH
+    assert v.escalation_reason == "anthropic/x failed (deadline exceeded) and the request disallows fallback"
+    assert v.usage.provider == "anthropic" and v.usage.fallback_reason is None
+    assert v.citations  # retrieval still ran, so the human gets the grounding
+
+
+async def test_budget_exceeded_without_fallback_escalates(offline_settings: Settings) -> None:
+    engine = build_engine(offline_settings, model=_PaidModel())
+    engine.budget.add(offline_settings.daily_budget_usd + 1)
+    v = await engine.evaluate(TENACITY.model_copy(update={"allow_fallback": False}))
+    assert v.decision == Decision.ESCALATED
+    assert v.escalation_reason and "budget" in v.escalation_reason
+    assert v.usage.provider == "none" and v.usage.cost_usd == 0.0
+    assert "budget_exceeded" in v.trace[0].detail
+
+
 async def test_blocking_store_and_tools_do_not_stall_the_event_loop(
     engine: GraphVerdictEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:

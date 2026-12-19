@@ -37,7 +37,7 @@ coverage. An escalation rate near 0% is a safety smell: check the live eval repo
 | Alert | Threshold | First response |
 | --- | --- | --- |
 | Healthz failing | 3 consecutive failures | Check Space status and logs; see "Space asleep / cold start" and "Rollback" |
-| Budget exhausted | daily spend >= `DAILY_BUDGET_USD` | Expected protection. Verdicts continue on the heuristic provider (more escalations). Raise the budget only if the spend is legitimate |
+| Budget exhausted | daily spend >= `DAILY_BUDGET_USD` | Expected protection. Verdicts continue on the heuristic provider, which only escalates (requests with `"allow_fallback": false` escalate without it). Raise the budget only if the spend is legitimate |
 | Fallback rate high | > 20% of verdicts on fallback provider in 1 h | Provider incident or bad key; see 429/529 below |
 | Escalation rate spike | > 2x weekly baseline | Check provider and model, budget fallback, KB loss after restart |
 | Live evals failing | any gate red | Block model or prompt changes; compare the report with the previous artifact |
@@ -53,7 +53,8 @@ Symptoms: verdicts show `usage.model = claude-haiku-...` or `provider = heuristi
    `GOOGLE_API_KEY`) and restart the Space.
 
 ### Budget exhausted
-Symptoms: all verdicts come from `provider=heuristic`, and the escalation rate rises.
+Symptoms: all verdicts come from `provider=heuristic` (or `provider=none` for requests with
+`"allow_fallback": false`) and are `ESCALATED`.
 1. Confirm the spend is legitimate (Langfuse, or verdicts grouped by `source.agent`). If an agent is looping on
    the API, revoke its key.
 2. To raise the limit, update the `DAILY_BUDGET_USD` secret and restart. The budget resets at 00:00 UTC.

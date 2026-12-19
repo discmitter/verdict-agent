@@ -160,13 +160,22 @@ flowchart LR
   handling, escalation routing, grounding, contract and cost accounting). They do **not** measure model
   quality. **Live evals** (`live-evals.yml`, weekly or on demand, real provider) measure the model's decision
   accuracy, grounding and cost on the same golden set. Use the live report to choose models and tune prompts.
+- **It may only escalate (default):** an integration test with real non-English questions showed the problem.
+  The heuristic approved all four at confidence 0.88, including one that should have escalated, and a model
+  outage or a spent budget silently turned real-model verdicts into these. Now the confidence gate escalates
+  any APPROVED/REJECTED draft the heuristic made (as primary, fallback or budget downgrade) and keeps its
+  recommendation for the human. `HEURISTIC_MAY_RESOLVE=true` restores the old behaviour for CI evals (which
+  gate the pipeline, not the model) and keyless demos. Callers that must never get a fallback answer send
+  `"allow_fallback": false`: a failing model or a spent budget then escalates with the cause as the reason,
+  and model fallbacks (Haiku, `FALLBACK_PROVIDER`) are skipped too.
 
 ### ADR-A5: Provider-agnostic factory with a fallback chain
 
 - **Decision:** `LLM_PROVIDER` picks `anthropic` (default for quality: Sonnet), `google` (Gemini free tier,
   good for zero-cost pilots) or `heuristic`. On timeouts, 429/529 or malformed output, the chain is: bounded
   retries with backoff, then the cheaper model of the same vendor (Haiku), then `FALLBACK_PROVIDER`
-  (heuristic by default, which escalates conservatively).
+  (heuristic by default, which may only escalate; see ADR-A4). `allow_fallback: false` on a request skips
+  the whole chain after the retries.
 - **Trade-off:** we design for the lowest common denominator of structured output and tool calling, so some
   vendor-specific features (citations API, extended thinking) are not used by default. Each verdict records
   provider and model, so quality per provider is visible.
@@ -261,7 +270,7 @@ flowchart LR
 - **Per-verdict accounting:** tokens, `cost_usd`, provider and model are recorded on every verdict, and
   `latency_ms` plus a per-node trace are attached.
 - **Budget cap:** `DAILY_BUDGET_USD` (default $2, $1 recommended on a public demo). Once it is exceeded, the
-  service downgrades to the heuristic provider for the rest of the UTC day.
+  service downgrades to the heuristic provider for the rest of the UTC day, so verdicts escalate (ADR-A4).
 - **Cheap model first where it is safe:** Haiku is the fallback model. A cascade that tries Haiku first and
   falls back to Sonnet when confidence is low is a cheap next experiment, and live evals show whether accuracy
   holds.
