@@ -112,8 +112,8 @@ flowchart LR
 - **Swap path:** set `QDRANT_URL` (+ `QDRANT_API_KEY`) to point at Qdrant Cloud (the 1 GB free cluster is
   enough) or a self-hosted server. The code path stays the same.
 - **Trade-off:** embedded mode allows a single writer process, and the container disk is ephemeral, so the
-  index is re-seeded on start. fastembed downloads a small model on first boot, which adds to cold start. It is
-  not suited to multi-instance deployments; see "What I'd do next".
+  index is re-seeded on start. The Docker image bakes in the embedding model (ADR-A11), so only local runs
+  download it on first boot. It is not suited to multi-instance deployments; see "What I'd do next".
 
 ### ADR-A3: One container (FastAPI + Gradio) on Azure Container Apps
 
@@ -200,6 +200,38 @@ flowchart LR
   `request_verdict` returns a compact summary (`next_step` included) instead of the full trace. Resolving
   escalations stays out of MCP on purpose: a human rules on an escalation, not the agent that raised it.
 
+### ADR-A11: Multilingual embeddings, INT8, one collection per model
+
+- **Context:** knowledge bases are not only English (Polish ADRs, German runbooks), and callers ask in their own
+  language. The first model, `BAAI/bge-small-en-v1.5`, still ranks Polish rules well (9/10 at rank 1), but its
+  scores do not separate topics: off-topic Polish questions score 0.64-0.74, above its 0.65 threshold. A question
+  about logo colours counts as "grounded", so the "no grounding ⇒ escalate" safe failure stops working.
+- **Decision:** the default is `paraphrase-multilingual-MiniLM-L12-v2` (~50 languages) with INT8 weights
+  (`EMBEDDING_MODEL=paraphrase-multilingual-MiniLM-L12-v2-int8`, ONNX file from
+  `Xenova/paraphrase-multilingual-MiniLM-L12-v2`, registered as a fastembed custom model). Its threshold is 0.40:
+  on-topic 0.48-0.77 (English seed KB) and 0.38-0.69 (Polish KB), off-topic at most 0.25 and 0.37. The eval gate
+  passes with any threshold from 0.30 to 0.45.
+- **Memory:** the 1 GiB demo container decided between fp16 and INT8. Measured peak app RSS during seeding and
+  a verdict: bge-small 393 MB, multilingual fp16 795 MB, INT8 691 MB. Most of the rest is not the weights. The
+  250k-token multilingual tokenizer takes ~250 MB, and ONNX Runtime's memory arena kept another 100-180 MB of
+  peak activations for the lifetime of the process, so the arena is now disabled. On Azure Container Apps
+  (Linux) the INT8 preview peaked at 745 MB working set, against 465-500 MB for bge-small revisions. That
+  leaves ~280 MB of headroom at 0.5 vCPU / 1 GiB and keeps the free grant at ~100 active hours a month instead
+  of ~50 at 2 GiB.
+- **Thresholds are measured, never guessed:** each model in `KNOWN_MODELS` (`app/rag/embeddings.py`) carries
+  the threshold measured on this project's knowledge bases. Any other fastembed model needs an explicit
+  `EMBEDDING_MIN_SCORE`, otherwise startup fails. `tests/evals/test_multilingual_retrieval.py` guards the
+  calibration in the production-embedder CI job: Polish on-topic rules must clear the threshold, off-topic
+  questions must not. bge-small fails it on the off-topic cases.
+- **One collection per model:** the Qdrant collection name includes the model
+  (`knowledge_fastembed-<model-slug>_<dim>`). Switching models builds a new index and leaves the old one
+  untouched, so vectors from two models never mix, even at the same dimension.
+- **Trade-offs:** the model truncates input at 128 tokens, so the tail of an 800-character chunk is not
+  embedded (the heading path at the front of every chunk carries most of the signal). The INT8 file comes from a
+  community conversion of the same Apache-2.0 model, downloaded at image build time without a pinned revision.
+  The image is fixed after build, but a checksum pin would be the next hardening step. The hashing test
+  embedder now tokenizes Unicode letters, but its stopwords and stemmer stay English only.
+
 ### ADR-A6: Security boundaries
 
 - **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through
@@ -252,6 +284,8 @@ citations, injection flag, cost cap) and computes:
 | Cost total/avg, latency p50/p95 | reported |
 
 CI runs the gate offline on every PR. The report is uploaded as an artifact and written to the job summary.
+A second job runs the same gate with the production embedding model, plus the multilingual calibration guard
+(ADR-A11), because retrieval thresholds are model-specific.
 
 ## What I'd do next in production
 
