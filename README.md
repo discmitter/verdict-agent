@@ -64,6 +64,8 @@ uv run pytest tests/unit && uv run pytest tests/evals
 
 Works keyless out of the box (offline heuristic provider). For real model verdicts copy `.env.example` to `.env`
 and set `LLM_PROVIDER=anthropic` + `ANTHROPIC_API_KEY` (or `LLM_PROVIDER=google` + `GOOGLE_API_KEY` for the free tier).
+The knowledge base and questions can be in any of ~50 languages: the default embedding model is multilingual
+(`EMBEDDING_MODEL`, see [ADR-A11](docs/ARCHITECTURE.md#adr-a11-multilingual-embeddings-int8-one-collection-per-model)).
 
 ## Plug it into a coding loop
 
