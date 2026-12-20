@@ -194,7 +194,10 @@ class HeuristicDecisionModel:
 
     # ---- decision -------------------------------------------------------------------------------
     async def decide(self, req: DecisionRequest) -> tuple[VerdictDraft, Usage]:
-        return self._decide(req), Usage()
+        draft = self._decide(req)
+        if draft.chosen_option in req.options:  # picked verbatim from the options: report which one
+            draft.chosen_option_index = req.options.index(draft.chosen_option)
+        return draft, Usage()
 
     def _decide(self, req: DecisionRequest) -> VerdictDraft:
         texts = (req.title, req.question, *req.options, req.context)

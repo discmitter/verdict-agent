@@ -166,6 +166,7 @@ class GraphVerdictEngine:
         return {
             "decision": Decision.ESCALATED,
             "chosen_option": None,
+            "chosen_option_index": None,
             "confidence": 0.0,
             "risk_level": RiskLevel.HIGH,
             "reasoning": f"No automated decision was made: {reason}.",

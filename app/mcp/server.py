@@ -59,6 +59,7 @@ class VerdictSummary(BaseModel):
     decision: Decision
     next_step: str
     chosen_option: str | None
+    chosen_option_index: int | None = Field(default=None, description="0-based index into options")
     confidence: float
     risk_level: str
     reasoning: str
@@ -97,6 +98,7 @@ def summarize(v: VerdictResult) -> VerdictSummary:
         decision=v.decision,
         next_step=NEXT_STEP[v.decision],
         chosen_option=v.chosen_option,
+        chosen_option_index=v.chosen_option_index,
         confidence=v.confidence,
         risk_level=v.risk_level.value,
         reasoning=v.reasoning,

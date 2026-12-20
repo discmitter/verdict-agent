@@ -32,6 +32,9 @@ Decision rules:
   <additional_context> covers the question, set decision to ESCALATED.
 - Cite the rule files you relied on in cited_sources (exact file names from <knowledge>). Never cite
   <additional_context>. Do not invent sources.
+- Options are numbered [0], [1], ... Set chosen_option_index to the number of the option you choose or
+  recommend and chosen_option to its exact text, without the number. If none of the options fits, or
+  none were given, leave chosen_option_index null.
 - confidence must be calibrated: below 0.75 means a human should decide.
 - For incident triage: identify the most likely root cause and list the runbook's fix steps as
   recommended_actions.
@@ -51,7 +54,8 @@ def _escape(text: str) -> str:
 
 
 def render_untrusted(mode: Mode, title: str, question: str, context: str, options: list[str]) -> str:
-    opts = "\n".join(f"{i}. {_escape(o)}" for i, o in enumerate(options, 1)) or "(none given)"
+    # 0-based, as chosen_option_index in the result: the model answers with the number it sees.
+    opts = "\n".join(f"[{i}] {_escape(o)}" for i, o in enumerate(options)) or "(none given)"
     return (
         "<untrusted_context>\n"
         f"mode: {mode.value}\n"

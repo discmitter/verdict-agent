@@ -22,6 +22,7 @@ from app.core.llm import (
     VerdictDraft,
 )
 from app.core.logging import get_logger
+from app.core.options import resolve_choice
 from app.core.redaction import PIIRedactor, merge_counts
 from app.graph import markdown, prompts
 from app.graph.tools import KnowledgeToolKit, diff_files, path_query
@@ -311,6 +312,8 @@ class VerdictNodes:
             self._untrusted(state), req.citations, req.tool_results, req.background
         )
         draft, usage = await self.model.decide(req)
+        index, chosen = resolve_choice(draft.chosen_option_index, draft.chosen_option, req.options)
+        draft = draft.model_copy(update={"chosen_option_index": index, "chosen_option": chosen})
         return {
             "draft": draft,
             "usage": [usage],
@@ -395,6 +398,7 @@ class VerdictNodes:
         outcome = {
             "decision": draft.decision,
             "chosen_option": draft.chosen_option,
+            "chosen_option_index": draft.chosen_option_index,
             "confidence": draft.confidence,
             "risk_level": draft.risk_level,
             "reasoning": draft.reasoning,
@@ -438,6 +442,7 @@ class VerdictNodes:
         outcome = {
             "decision": Decision.ESCALATED,
             "chosen_option": recommendation,
+            "chosen_option_index": draft.chosen_option_index if draft else None,
             "confidence": confidence,
             "risk_level": risk,
             "reasoning": reasoning,
