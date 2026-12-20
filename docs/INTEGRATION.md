@@ -121,8 +121,27 @@ curl -sS -X POST "$VERDICT_URL/api/v1/verdicts" \
   agent or spends tokens twice. The same key with a different body returns 422.
 - Other endpoints: `GET /api/v1/verdicts?escalated_only=true`, `GET /api/v1/verdicts/{id}`,
   `POST /api/v1/verdicts/{id}/resolve` (human ruling, which is written back as an ADR),
-  `POST /api/v1/knowledge` (Markdown upload), `GET /api/v1/knowledge/search?q=...`.
+  `POST /api/v1/knowledge` (Markdown upload), `POST /api/v1/knowledge/reindex?prune=true` (incremental
+  re-index of the server's `KNOWLEDGE_DIR`, see below), `GET /api/v1/knowledge/search?q=...`.
   Full schema: `$VERDICT_URL/docs`.
+
+### Keeping the knowledge base in sync
+
+A pipeline that rebuilds the knowledge base after every merge (new rule documents, PR descriptions as
+context) writes the files into the server's `KNOWLEDGE_DIR` and then calls the incremental re-index. Only new
+or changed documents are embedded; with `prune=true` the documents whose file is gone leave the index.
+Uploaded documents and human rulings are never pruned (ADR-A13).
+
+```bash
+curl -sS -X POST "$VERDICT_URL/api/v1/knowledge/reindex?prune=true" \
+  -H "X-API-Key: $VERDICT_API_KEY" --max-time 1800
+# {"documents": [...], "skipped": [], "pruned": ["proj/prs/pr-118.md"], "duration_ms": 2140.5,
+#  "added": 3, "updated": 1, "unchanged": 442}
+```
+
+The same key as uploads is required. 409 means `KNOWLEDGE_DIR` does not exist on the server. Re-indexes run
+one at a time and verdicts keep being served meanwhile. `POST /api/v1/knowledge` is incremental too: an
+unchanged file is reported with `"status": "unchanged"` and not embedded again.
 
 ## CLI (exit codes are the contract)
 
@@ -131,7 +150,11 @@ uv run verdict evaluate question.json                                   # in-pro
 uv run verdict evaluate question.json --url "$VERDICT_URL" --json       # remote; reads VERDICT_API_KEY
 uv run verdict evaluate question.json --url "$VERDICT_URL" --idempotency-key "pr-412-q1"
 uv run verdict evaluate question.json --scope payments                  # one team's knowledge + shared docs
+uv run verdict reindex --prune --url "$VERDICT_URL"                     # sync the server's KNOWLEDGE_DIR
 ```
+
+`verdict reindex` prints `added N, updated N, unchanged N, pruned N, skipped N (chunks) in Ns` (`--json` for
+the full report) and exits 0, or 3 on any error.
 
 | Exit | Meaning | Loop action |
 | --- | --- | --- |

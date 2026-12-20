@@ -275,10 +275,49 @@ flowchart LR
   helps the model understand the change). `scopes` with negations (`!proj/reviews`) would exclude the
   background instead of labelling it.
 - **Trade-offs:** the layer is fixed at ingest time. Changing `KNOWLEDGE_CONTEXT_SCOPES` needs a re-ingest
-  (the seed folder is re-indexed on every start, external knowledge bases must be ingested again). An
+  (the next start or `verdict reindex` re-embeds only the documents that change layer, see ADR-A13; external
+  knowledge bases must be ingested again). An
   unrecognised `authority:` value counts as `context`, so a typo can lose a rule but never promote
   background to a basis. Context passages cost prompt tokens, which is why there is no background
   without `context_scopes`.
+
+### ADR-A13: Incremental ingest
+
+- **Context:** with `SEED_ON_STARTUP=true` every start embedded, deleted and upserted every document again,
+  changed or not. On a knowledge base of 446 documents (~7,900 chunks) that took ~918 s and 4.7 GB RSS per
+  start. Files removed from `KNOWLEDGE_DIR` never left the index, so deleted rules kept grounding verdicts.
+  Knowledge bases fed by a delivery pipeline are rebuilt after every merge (new rule documents, PR
+  descriptions as context), so they need cheap updates that also remove what is gone.
+- **Decision:** every chunk stores a `content_hash`: sha256 of the ingest format version, the collection name
+  (embedding model and dimension), the resolved `authority` and the redacted text. Ingest reads the stored
+  hashes in one payload-only scroll and skips a document whose chunks all carry the new hash: no embedding,
+  no write, status `unchanged`. A changed document is embedded and upserted (chunk ids are stable per
+  index), then its chunks without the new hash are deleted, so searches never see it missing. Chunks
+  written before this change have no hash and are re-indexed once. Every chunk also stores an `origin`:
+  `knowledge` (KNOWLEDGE_DIR), `upload` (API, UI, `verdict ingest`) or `ruling` (human rulings).
+- **Prune:** sources are paths relative to the folder they were ingested from, so a path alone does not say
+  which folder a document came from. Prune therefore removes only documents whose `origin` is `knowledge`
+  and whose file is no longer in `KNOWLEDGE_DIR` (or no longer yields chunks). Uploads and rulings are never
+  pruned, whatever their path. The last writer owns a document: re-uploading an unchanged
+  `KNOWLEDGE_DIR` file moves it to `upload` (a payload update, no embedding), so a later prune keeps it.
+  An empty `KNOWLEDGE_DIR` never prunes, so an unmounted volume cannot wipe the knowledge base.
+- **Surfaces:** the startup seed runs the incremental path and prunes by default (`SEED_PRUNE=true`); it is
+  safe because of the origin rule and the empty-folder guard. `verdict reindex [--prune]` (local, or `--url`)
+  and `POST /api/v1/knowledge/reindex?prune=true` (same `X-API-Key` as uploads) re-index a running service
+  without a restart and return `added`, `updated`, `unchanged`, `pruned` and `duration_ms`. Each run logs
+  one `knowledge_reindexed` line with the same counts. Re-indexes are serialised; searches keep working.
+- **Alternatives:** file modification times (lost on every container build and Git checkout, and blind to
+  a changed `KNOWLEDGE_CONTEXT_SCOPES`); a manifest file next to the index (one more piece of state that can
+  drift from the vectors, and lost when the index moves to Qdrant Cloud); pruning by path prefix under the
+  ingested root (the knowledge seed is the root folder, so every upload and ruling would be under it);
+  rebuilding into a fresh collection and swapping an alias (simple and atomic, but still embeds everything).
+- **Trade-offs:** unchanged documents are still read, redacted and chunked to compute the hash: cheap next
+  to embedding, and it keeps raw PII out of the fingerprint. The first start after this change re-embeds
+  every document once (legacy chunks have no hash). Documents deleted from `KNOWLEDGE_DIR` before this
+  change have no `origin` and are never pruned: rebuild the index once to clear them. Changing chunking or
+  the payload needs a bump of `INGEST_FORMAT` in `app/rag/store.py`, or old chunks would count as current.
+  There is no delete endpoint yet, so an uploaded document or a ruling leaves the index only when the
+  index is rebuilt.
 
 ### ADR-A6: Security boundaries
 
@@ -379,4 +418,5 @@ behind an alias (`gemini-flash-lite-latest`) without any commit.
 6. **Prompt caching + model cascade** (Haiku first, then Sonnet), validated by live evals.
 7. **Larger golden set** built from resolved escalations (the human rulings), with per-category dashboards and
    drift alerts.
-8. **Knowledge sync** from the source repos and wiki (webhook-driven re-ingest) instead of manual uploads.
+8. **Knowledge sync** from the source repos and wiki (a webhook that pulls the repo into `KNOWLEDGE_DIR` and
+   calls the incremental `reindex`, ADR-A13) instead of manual uploads.

@@ -21,7 +21,7 @@ EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 @pytest.fixture
 def engine(monkeypatch: pytest.MonkeyPatch) -> FakeEngine:
     fake = FakeEngine()
-    monkeypatch.setattr(cli, "get_engine", lambda: fake)
+    monkeypatch.setattr(cli, "get_engine", lambda seed=None: fake)
     return fake
 
 
@@ -112,3 +112,18 @@ def test_ingest_into_a_scope_keeps_sub_folders(engine: FakeEngine, tmp_path: Pat
     assert {"payments/ADR-P1.md", "payments/checkout/RUNBOOK-cart.md"} <= set(engine.documents)
     groups = cli._by_folder({"ADR-P1.md": "a", "checkout/RUNBOOK-cart.md": "b", "checkout/x.md": "c"})
     assert groups == {"": [("ADR-P1.md", "a")], "checkout": [("RUNBOOK-cart.md", "b"), ("x.md", "c")]}
+
+
+def test_reindex_prints_the_counts_and_passes_prune(engine: FakeEngine) -> None:
+    result = runner.invoke(cli.app, ["reindex", "--prune"])
+    assert result.exit_code == 0, result.output
+    assert "added 1, updated 0, unchanged 1, pruned 1" in result.stdout and "old.md" in result.stdout
+    assert engine.reindex_calls == [True]
+    as_json = runner.invoke(cli.app, ["reindex", "--json"])
+    assert json.loads(as_json.stdout)["unchanged"] == 1 and engine.reindex_calls == [True, False]
+
+
+def test_reindex_errors_exit_3(engine: FakeEngine) -> None:
+    engine.knowledge_dir_missing = True
+    assert runner.invoke(cli.app, ["reindex"]).exit_code == 3
+    assert runner.invoke(cli.app, ["reindex", "--url", "http://127.0.0.1:9"]).exit_code == 3

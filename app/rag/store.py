@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
 import uuid
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from time import perf_counter
 from typing import Any
 
 from qdrant_client import QdrantClient
@@ -17,9 +20,9 @@ from app.core.config import Settings
 from app.core.logging import get_logger
 from app.core.redaction import PIIRedactor
 from app.core.scopes import is_excluded, scope_of, scope_tree
-from app.rag.chunker import chunk_markdown, front_matter
+from app.rag.chunker import Chunk, chunk_markdown, front_matter
 from app.rag.embeddings import Embedder
-from app.schemas import Authority, Citation, DocumentStats, IngestedDocument, IngestReport
+from app.schemas import Authority, Citation, DocumentStats, IngestedDocument, IngestReport, IngestStatus
 
 log = get_logger(__name__)
 
@@ -27,6 +30,14 @@ _ID_NAMESPACE = uuid.UUID("6f1c8a52-2b7e-4c1e-9a55-3d1f0c7b9e10")
 _MD_SUFFIXES = (".md", ".markdown")
 SNIPPET_CHARS = 600
 _TITLE_PREFIX = re.compile(r"^(?:ADR-[\w-]+|RUNBOOK)\s*:\s*", re.IGNORECASE)
+# Part of every content hash. Bump it when chunking or the chunk payload changes: every document is then
+# re-embedded once on the next ingest instead of keeping chunks in the old format.
+INGEST_FORMAT = "1"
+# Who wrote a document into the index. A directory re-index prunes only the documents it wrote itself.
+ORIGIN_UPLOAD = "upload"  # API, UI and `verdict ingest`
+ORIGIN_KNOWLEDGE = "knowledge"  # KNOWLEDGE_DIR (seed on startup, `verdict reindex`)
+ORIGIN_RULING = "ruling"  # human rulings written by `resolve` (DATA_DIR/decisions)
+_STATE_KEYS = ["source", "content_hash", "origin"]
 
 
 def make_qdrant_client(settings: Settings) -> QdrantClient:
@@ -82,6 +93,32 @@ def document_title(source: str, first_heading: str) -> str:
     return title or PurePosixPath(source).stem
 
 
+def content_hash(redacted_text: str, authority: Authority, collection: str) -> str:
+    """Everything that shapes a document's chunks and vectors; a different value means re-embed it.
+
+    The text is the redacted one, so no raw PII is fingerprinted. The authority is included because it comes
+    from KNOWLEDGE_CONTEXT_SCOPES as well as from the text: changing that setting must re-index the documents
+    it moves between layers. The collection names the embedding model and dimension.
+    """
+    digest = hashlib.sha256()
+    for part in (INGEST_FORMAT, collection, authority, redacted_text):
+        digest.update(part.encode("utf-8"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+@dataclass
+class StoredDocument:
+    """What the index holds for one source: the content hashes and origins found on its chunks."""
+
+    hashes: set[str] = field(default_factory=set)
+    origins: set[str] = field(default_factory=set)
+
+    def is_current(self, digest: str) -> bool:
+        # Chunks written before hashing existed have no hash, so they never match and are re-ingested once.
+        return self.hashes == {digest}
+
+
 def dedupe_citations(citations: list[Citation]) -> list[Citation]:
     """One citation per (source, heading), keeping the best-scoring chunk; sorted by score, descending."""
     best: dict[tuple[str, str], Citation] = {}
@@ -123,6 +160,7 @@ class KnowledgeStore:
         self._redactor = redactor or PIIRedactor()
         self._context_scopes = list(context_scopes)  # documents there default to the `context` layer
         self._lock = threading.RLock()
+        self._reindex_lock = threading.Lock()  # one directory re-index at a time
         self.collection = f"knowledge_{embedder.name}_{embedder.dim}"
         self._ensure_collection()
 
@@ -139,7 +177,7 @@ class KnowledgeStore:
                 )
 
     @staticmethod
-    def _source_filter(source: str) -> qm.Filter:  # deletes on re-ingest
+    def _source_filter(source: str) -> qm.Filter:  # every chunk of one document
         return qm.Filter(must=[qm.FieldCondition(key="source", match=qm.MatchValue(value=source))])
 
     @staticmethod
@@ -168,26 +206,55 @@ class KnowledgeStore:
         )
 
     # ---- ingestion -------------------------------------------------------------------------------
-    def ingest(self, files: dict[str, str]) -> IngestReport:
+    def ingest(self, files: dict[str, str], origin: str = ORIGIN_UPLOAD) -> IngestReport:
+        """Index documents; one whose content hash is already stored is reported `unchanged`, not embedded."""
+        start = perf_counter()
+        sources = {raw: normalize_source(raw) for raw in files}
+        stored = self._stored_documents([s for s in sources.values() if s])
+        report = self._ingest_files(files, sources, stored, origin)
+        report.duration_ms = round((perf_counter() - start) * 1000, 2)
+        return report
+
+    def _ingest_files(
+        self,
+        files: dict[str, str],
+        sources: dict[str, str | None],
+        stored: dict[str, StoredDocument],
+        origin: str,
+    ) -> IngestReport:
         report = IngestReport()
         for raw_path, content in files.items():
-            source = normalize_source(raw_path)
-            if source is None:
-                report.skipped.append(raw_path)
-                continue
-            doc = self._ingest_one(source, content)
+            source = sources[raw_path]
+            doc = None if source is None else self._ingest_one(source, content, origin, stored.get(source))
             if doc is None:
                 report.skipped.append(raw_path)
             else:
                 report.documents.append(doc)
         return report
 
-    def _ingest_one(self, source: str, content: str) -> IngestedDocument | None:
+    def _ingest_one(
+        self, source: str, content: str, origin: str, stored: StoredDocument | None
+    ) -> IngestedDocument | None:
         redacted = self._redactor.redact(content)
         chunks = chunk_markdown(source, redacted.text)
         if not chunks:
             return None
         authority = document_authority(source, front_matter(content), self._context_scopes)
+        digest = content_hash(redacted.text, authority, self.collection)
+        status: IngestStatus = "added" if stored is None else "updated"
+        if stored is not None and stored.is_current(digest):
+            if stored.origins != {origin}:
+                self._set_origin(source, origin)  # the latest writer owns the document (ADR-A13)
+            status = "unchanged"
+        else:
+            self._write_chunks(source, chunks, authority, digest, origin)
+        return IngestedDocument(
+            source=source, chunks=len(chunks), redactions=redacted.counts, authority=authority, status=status
+        )
+
+    def _write_chunks(
+        self, source: str, chunks: Sequence[Chunk], authority: Authority, digest: str, origin: str
+    ) -> None:
         vectors = self._embedder.embed_documents([c.embedding_text for c in chunks])
         scope = scope_of(source)
         points = [
@@ -202,29 +269,96 @@ class KnowledgeStore:
                     "heading": c.heading,
                     "text": c.text,
                     "index": c.index,
+                    "content_hash": digest,
+                    "origin": origin,
                 },
             )
             for c, vec in zip(chunks, vectors, strict=True)
         ]
-        with self._lock:
-            self._client.delete(
-                self.collection, points_selector=qm.FilterSelector(filter=self._source_filter(source))
-            )
-            self._client.upsert(self.collection, points=points)
-        return IngestedDocument(
-            source=source, chunks=len(chunks), redactions=redacted.counts, authority=authority
+        # Upsert first (ids are stable per chunk index), then drop what the new version did not overwrite:
+        # leftover chunks of a longer old version, or legacy chunks without a hash. Searches never see the
+        # document missing, and a crash in between leaves mixed hashes, which the next ingest re-indexes.
+        stale = qm.Filter(
+            must=[qm.FieldCondition(key="source", match=qm.MatchValue(value=source))],
+            must_not=[qm.FieldCondition(key="content_hash", match=qm.MatchValue(value=digest))],
         )
+        with self._lock:
+            self._client.upsert(self.collection, points=points)
+            self._client.delete(self.collection, points_selector=qm.FilterSelector(filter=stale))
 
-    def ingest_directory(self, directory: str | Path) -> IngestReport:
+    def _set_origin(self, source: str, origin: str) -> None:
+        with self._lock:
+            self._client.set_payload(
+                self.collection, payload={"origin": origin}, points=self._source_filter(source)
+            )
+
+    def _stored_documents(self, sources: Sequence[str] | None = None) -> dict[str, StoredDocument]:
+        """Hashes and origins per stored source: of `sources`, or of the whole index when None."""
+        if sources is not None and not sources:
+            return {}
+        flt = None
+        if sources is not None:
+            match = qm.MatchAny(any=sorted(set(sources)))
+            flt = qm.Filter(must=[qm.FieldCondition(key="source", match=match)])
+        stored: dict[str, StoredDocument] = defaultdict(StoredDocument)
+        for payload in self._scroll_filtered(flt, keys=_STATE_KEYS):
+            doc = stored[str(payload.get("source", ""))]
+            doc.hashes.add(str(payload.get("content_hash", "")))
+            doc.origins.add(str(payload.get("origin", "")))
+        return dict(stored)
+
+    def ingest_directory(
+        self, directory: str | Path, *, origin: str = ORIGIN_KNOWLEDGE, prune: bool = False
+    ) -> IngestReport:
+        """Incrementally index every Markdown file under `directory` (sources are paths relative to it).
+
+        `prune` removes the documents this origin wrote earlier whose file is gone (or no longer yields
+        chunks). Documents of other origins (uploads, human rulings) are never pruned. Raises
+        FileNotFoundError when `directory` is not a directory.
+        """
         root = Path(directory)
         if not root.is_dir():
-            return IngestReport()
-        files = {
-            p.relative_to(root).as_posix(): p.read_text(encoding="utf-8")
-            for p in sorted(root.rglob("*"))
-            if p.is_file() and p.suffix.lower() in _MD_SUFFIXES
-        }
-        return self.ingest(files)
+            raise FileNotFoundError(f"knowledge directory not found: {root}")
+        with self._reindex_lock:
+            start = perf_counter()
+            files = _read_markdown_tree(root)
+            stored = self._stored_documents()  # the whole index: pruning needs every source of this origin
+            sources = {raw: normalize_source(raw) for raw in files}
+            report = self._ingest_files(files, sources, stored, origin)
+            if prune:
+                report.pruned = self._prune(origin, {d.source for d in report.documents}, stored, bool(files))
+            report.duration_ms = round((perf_counter() - start) * 1000, 2)
+        log.info(
+            "knowledge_reindexed",
+            origin=origin,
+            added=report.added,
+            updated=report.updated,
+            unchanged=report.unchanged,
+            pruned=len(report.pruned),
+            skipped=len(report.skipped),
+            chunks=report.total_chunks,
+            duration_ms=report.duration_ms,
+        )
+        return report
+
+    def _prune(
+        self, origin: str, keep: set[str], stored: dict[str, StoredDocument], has_files: bool
+    ) -> list[str]:
+        if not has_files:  # an empty or unmounted folder must not wipe the knowledge base
+            log.warning("prune_skipped_empty_directory", origin=origin)
+            return []
+        gone = sorted(s for s, doc in stored.items() if origin in doc.origins and s not in keep)
+        if gone:
+            # The origin condition keeps a document that was re-uploaded meanwhile (it has another owner now).
+            owned = qm.Filter(
+                must=[
+                    qm.FieldCondition(key="source", match=qm.MatchAny(any=gone)),
+                    qm.FieldCondition(key="origin", match=qm.MatchValue(value=origin)),
+                ]
+            )
+            with self._lock:
+                self._client.delete(self.collection, points_selector=qm.FilterSelector(filter=owned))
+        return gone
 
     # ---- retrieval -------------------------------------------------------------------------------
     def search(
@@ -271,16 +405,20 @@ class KnowledgeStore:
     def _scroll(
         self, source: str | None = None, scopes: Sequence[str] = (), layer: Authority | None = None
     ) -> list[dict[str, Any]]:
+        return self._scroll_filtered(self._filter(source, scopes, layer=layer))
+
+    def _scroll_filtered(self, flt: qm.Filter | None, keys: list[str] | None = None) -> list[dict[str, Any]]:
+        """All payloads matching `flt`; `keys` limits the payload fields fetched (None = all of them)."""
         payloads: list[dict[str, Any]] = []
         offset: Any = None
         with self._lock:
             while True:
                 points, offset = self._client.scroll(
                     self.collection,
-                    scroll_filter=self._filter(source, scopes, layer=layer),
+                    scroll_filter=flt,
                     limit=256,
                     offset=offset,
-                    with_payload=True,
+                    with_payload=keys if keys is not None else True,
                     with_vectors=False,
                 )
                 payloads.extend(p.payload or {} for p in points)
@@ -339,3 +477,12 @@ class KnowledgeStore:
     def count(self) -> int:
         with self._lock:
             return self._client.count(self.collection).count
+
+
+def _read_markdown_tree(root: Path) -> dict[str, str]:
+    """{posix path relative to root: content} of every Markdown file under `root`."""
+    return {
+        p.relative_to(root).as_posix(): p.read_text(encoding="utf-8")
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and p.suffix.lower() in _MD_SUFFIXES
+    }

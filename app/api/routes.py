@@ -158,6 +158,22 @@ async def upload_knowledge(
     return await run_in_threadpool(engine.ingest_markdown, docs)
 
 
+@router.post("/knowledge/reindex", response_model=IngestReport, tags=["knowledge"])
+async def reindex_knowledge(
+    engine: EngineDep,
+    prune: Annotated[bool, Query(description="Remove KNOWLEDGE_DIR documents whose file is gone.")] = False,
+) -> IngestReport:
+    """Incrementally re-index the server's KNOWLEDGE_DIR: only new or changed documents are embedded.
+
+    Returns `added`/`updated`/`unchanged` counts, the `pruned` sources and `duration_ms`. Uploaded documents
+    and human rulings are never pruned. 409 when KNOWLEDGE_DIR does not exist on the server.
+    """
+    try:
+        return await run_in_threadpool(engine.reindex, prune)
+    except FileNotFoundError:
+        raise HTTPException(status.HTTP_409_CONFLICT, "KNOWLEDGE_DIR does not exist on the server") from None
+
+
 @router.get("/knowledge", response_model=DocumentList, tags=["knowledge"])
 async def list_knowledge(engine: EngineDep) -> DocumentList:
     stats = await run_in_threadpool(engine.document_stats)

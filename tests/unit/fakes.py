@@ -41,6 +41,8 @@ class FakeEngine:
         self.documents: dict[str, str] = {"ADR-001-tech-stack.md": "# Tech stack"}
         self.last_search_scopes: list[str] = []
         self.last_ctx: WorkItemContext | None = None
+        self.reindex_calls: list[bool] = []
+        self.knowledge_dir_missing = False
 
     async def evaluate(self, ctx: WorkItemContext) -> VerdictResult:
         self.evaluate_calls += 1
@@ -71,6 +73,16 @@ class FakeEngine:
     def ingest_markdown(self, files: dict[str, str]) -> IngestReport:
         self.documents.update(files)
         return IngestReport(documents=[IngestedDocument(source=name, chunks=1) for name in files])
+
+    def reindex(self, prune: bool = False) -> IngestReport:
+        self.reindex_calls.append(prune)
+        if self.knowledge_dir_missing:
+            raise FileNotFoundError("knowledge directory not found")
+        docs = [
+            IngestedDocument(source="ADR-001-tech-stack.md", chunks=2, status="unchanged"),
+            IngestedDocument(source="ADR-002-new.md", chunks=1, status="added"),
+        ]
+        return IngestReport(documents=docs, pruned=["old.md"] if prune else [], duration_ms=12.5)
 
     def search(self, query: str, k: int = 5, scopes: Sequence[str] = ()) -> list[Citation]:
         self.last_search_scopes = list(scopes)

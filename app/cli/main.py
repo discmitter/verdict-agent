@@ -12,6 +12,7 @@ Examples:
     verdict evaluate pr.json --url https://<app>.azurecontainerapps.io --json  # call a deployed instance
     verdict ingest knowledge/ --url http://localhost:7860
     verdict ingest payments-docs/ --scope payments                   # index a folder into one scope
+    verdict reindex --prune --url http://localhost:7860              # sync the server's KNOWLEDGE_DIR
     verdict mcp                                                      # MCP server (stdio)
     verdict serve
 """
@@ -30,11 +31,12 @@ from pydantic import ValidationError
 
 from app.core.scopes import normalize_scopes
 from app.engine import get_engine
-from app.schemas import Decision, VerdictResult, WorkItemContext
+from app.schemas import Decision, IngestReport, VerdictResult, WorkItemContext
 
 EXIT_CODES = {Decision.APPROVED: 0, Decision.REJECTED: 1, Decision.ESCALATED: 2}
 EXIT_ERROR = 3
 HTTP_TIMEOUT_S = 120.0
+REINDEX_TIMEOUT_S = 1_800.0  # the first re-index after an upgrade embeds the whole knowledge base
 UPLOAD_BATCH = 20
 
 
@@ -248,9 +250,64 @@ def ingest(
         except Exception as exc:
             raise _fail(f"local engine failed: {type(exc).__name__}: {exc}") from None
     chunks = sum(int(d.get("chunks", 0)) for d in report["documents"])
-    typer.echo(f"indexed {len(report['documents'])} documents ({chunks} chunks)")
+    unchanged = sum(1 for d in report["documents"] if d.get("status") == "unchanged")
+    typer.echo(f"indexed {len(report['documents'])} documents ({chunks} chunks, {unchanged} unchanged)")
     if report["skipped"]:
         typer.echo("skipped: " + json.dumps(report["skipped"]))
+
+
+def _reindex_remote(url: str, api_key: str | None, prune: bool) -> IngestReport:
+    try:
+        response = httpx.post(
+            f"{url.rstrip('/')}/api/v1/knowledge/reindex",
+            params={"prune": "true" if prune else "false"},
+            headers=_headers(api_key),
+            timeout=REINDEX_TIMEOUT_S,
+        )
+    except httpx.HTTPError as exc:
+        raise _fail(f"request to {url} failed: {type(exc).__name__}") from None
+    if response.status_code != 200:
+        raise _http_error(response)
+    return IngestReport.model_validate(response.json())
+
+
+def _reindex_summary(report: IngestReport) -> str:
+    lines = [
+        f"added {report.added}, updated {report.updated}, unchanged {report.unchanged}, "
+        f"pruned {len(report.pruned)}, skipped {len(report.skipped)} "
+        f"({report.total_chunks} chunks) in {report.duration_ms / 1000:.1f}s"
+    ]
+    if report.pruned:
+        lines.append("pruned: " + json.dumps(report.pruned))
+    if report.skipped:
+        lines.append("skipped: " + json.dumps(report.skipped))
+    return "\n".join(lines)
+
+
+@app.command()
+def reindex(
+    prune: Annotated[
+        bool, typer.Option("--prune", help="Also remove KNOWLEDGE_DIR documents whose file is gone.")
+    ] = False,
+    url: Annotated[
+        str | None, typer.Option(help="Base URL of a running verdict-agent; omit to run locally.")
+    ] = None,
+    api_key: Annotated[
+        str | None, typer.Option(envvar="VERDICT_API_KEY", help="X-API-Key for --url.")
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the full IngestReport as JSON.")] = False,
+) -> None:
+    """Re-index KNOWLEDGE_DIR incrementally: only new or changed documents are embedded again."""
+    if url:
+        report = _reindex_remote(url, api_key, prune)
+    else:
+        try:
+            report = get_engine(seed=False).reindex(prune)  # no startup seed: report this run's own work
+        except FileNotFoundError as exc:
+            raise _fail(str(exc)) from None
+        except Exception as exc:
+            raise _fail(f"local engine failed: {type(exc).__name__}: {exc}") from None
+    typer.echo(report.model_dump_json(indent=2) if as_json else _reindex_summary(report))
 
 
 @app.command("mcp")

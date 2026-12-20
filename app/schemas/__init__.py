@@ -7,7 +7,7 @@ from enum import StrEnum
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 from app.core.scopes import MAX_EXCLUDES, MAX_SCOPES, normalize_excludes, normalize_scopes
 
@@ -15,6 +15,9 @@ MAX_CONTEXT_CHARS = 60_000
 # rule: ADRs, standards, decision registers, human rulings; the only basis for a decision and for citations.
 # context: PR descriptions, reviews, backlog tasks, bot comments; background shown to the model, never cited.
 Authority = Literal["rule", "context"]
+# added: a new source; updated: content, layer or ingest format changed, re-embedded;
+# unchanged: the stored content hash matches, nothing was embedded.
+IngestStatus = Literal["added", "updated", "unchanged"]
 
 
 class Mode(StrEnum):
@@ -153,6 +156,7 @@ class IngestedDocument(BaseModel):
     source: str
     chunks: int
     authority: Authority = "rule"
+    status: IngestStatus = "added"
     redactions: dict[str, int] = Field(default_factory=dict)
 
 
@@ -172,10 +176,30 @@ class DocumentStats(BaseModel):
 class IngestReport(BaseModel):
     documents: list[IngestedDocument] = Field(default_factory=list)
     skipped: list[str] = Field(default_factory=list)
+    pruned: list[str] = Field(default_factory=list)  # sources removed because their file no longer exists
+    duration_ms: float = 0.0
 
     @property
     def total_chunks(self) -> int:
         return sum(d.chunks for d in self.documents)
+
+    def _count(self, status: IngestStatus) -> int:
+        return sum(1 for d in self.documents if d.status == status)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def added(self) -> int:
+        return self._count("added")
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def updated(self) -> int:
+        return self._count("updated")
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def unchanged(self) -> int:
+        return self._count("unchanged")
 
 
 class EscalationResolution(BaseModel):
