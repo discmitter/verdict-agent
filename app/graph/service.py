@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Sequence
+from string import Template
 from time import perf_counter
 from typing import Any
 from uuid import uuid4
@@ -17,7 +18,7 @@ from app.core.llm import DecisionModel, UnavailableModel, add_usage, build_decis
 from app.core.logging import configure_logging, enforce_telemetry_policy, get_logger
 from app.core.redaction import PIIRedactor
 from app.core.store import VerdictStore
-from app.graph.markdown import human_adr
+from app.graph.markdown import load_adr_template, render_human_adr
 from app.graph.nodes import GraphState, VerdictNodes
 from app.graph.workflow import build_graph
 from app.rag.embeddings import make_embedder
@@ -55,6 +56,7 @@ class GraphVerdictEngine:
         fallback_model: DecisionModel | None = None,
         model_notes: list[str] | None = None,
         redactor: PIIRedactor | None = None,
+        adr_template: Template | None = None,
     ) -> None:
         from app.core.heuristic import HeuristicDecisionModel
 
@@ -66,6 +68,7 @@ class GraphVerdictEngine:
         self._model = model
         self._fallback = fallback_model or HeuristicDecisionModel()
         self._model_notes = model_notes or []
+        self._adr_template = adr_template
         self._budget_spent = UnavailableModel(
             f"daily budget of ${settings.daily_budget_usd:.2f} exceeded and the request disallows fallback"
         )
@@ -212,14 +215,13 @@ class GraphVerdictEngine:
             }
         )
         adr_id = f"ADR-HUMAN-{verdict.id[:8]}"
-        adr = human_adr(verdict, resolution, adr_id)
-        # The ruling lands in the scope the question was asked in (the first one), else company-wide.
-        path = "/".join(["decisions", *verdict.scopes[:1], f"{adr_id}.md"])
-        self.store.ingest({path: adr}, origin=ORIGIN_RULING)
-        self._write_decision_file(path, adr)
-        updated = verdict.model_copy(update={"resolution": resolution, "adr_markdown": adr})
+        adr = render_human_adr(verdict, resolution, adr_id, self._adr_template)
+        source, path = self._write_back(verdict, adr_id, adr) if self.settings.adr_writeback else (None, None)
+        updated = verdict.model_copy(
+            update={"resolution": resolution, "adr_markdown": adr, "adr_source": source, "adr_path": path}
+        )
         self.verdicts.save(updated)
-        log.info("escalation_resolved", verdict_id=verdict.id, adr=path)
+        log.info("escalation_resolved", verdict_id=verdict.id, adr=source)
         return updated
 
     def record_feedback(self, verdict_id: str, feedback: VerdictFeedback) -> VerdictResult:
@@ -241,15 +243,25 @@ class GraphVerdictEngine:
     def feedback_stats(self) -> FeedbackStats:
         return self.verdicts.feedback_stats()
 
-    def _write_decision_file(self, rel_path: str, content: str) -> None:
+    def _write_back(self, verdict: VerdictResult, adr_id: str, adr: str) -> tuple[str | None, str | None]:
+        """Index the ruling (a rule document, ADR-A12) and persist it. Returns (indexed source, file path)."""
+        # The ruling lands in the scope the question was asked in (the first one), else company-wide.
+        rel_path = "/".join(["decisions", *verdict.scopes[:1], f"{adr_id}.md"])
+        report = self.store.ingest({rel_path: adr}, origin=ORIGIN_RULING)  # redacted, chunked, never pruned
+        source = report.documents[0].source if report.documents else None
+        return source, self._write_decision_file(rel_path, adr)
+
+    def _write_decision_file(self, rel_path: str, content: str) -> str | None:
         if self.settings.in_memory:
-            return
+            return None
         target = self.settings.data_path / rel_path
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
         except OSError as exc:
             log.warning("decision_file_write_failed", error=type(exc).__name__)
+            return None
+        return target.as_posix()
 
 
 def build_engine(
@@ -259,6 +271,7 @@ def build_engine(
     settings = settings or get_settings()
     configure_logging(settings.log_level)
     enforce_telemetry_policy(settings)  # before any model exists, so a stray tracing env var cannot win
+    template = load_adr_template(settings.adr_template_path) if settings.adr_template_path else None
     redactor = PIIRedactor()
     embedder = make_embedder(
         settings.embedding_backend, settings.embedding_model, settings.embedding_min_score
@@ -273,7 +286,7 @@ def build_engine(
     if model is None:
         model, notes = build_decision_model(settings)
     engine = GraphVerdictEngine(
-        settings, store, verdicts, model, budget, model_notes=notes, redactor=redactor
+        settings, store, verdicts, model, budget, model_notes=notes, redactor=redactor, adr_template=template
     )
     if settings.seed_on_startup if seed is None else seed:
         _seed(engine)

@@ -58,6 +58,7 @@ GENERIC_RESOLUTIONS = ["Proceed as proposed", "Reject the change", "Needs a desi
 EngineFactory = Callable[[], VerdictEngine]
 KeysFactory = Callable[[], list[str]]
 ModelFactory = Callable[[], tuple[str, str]]  # (configured provider, configured model id)
+WritebackFactory = Callable[[], bool]  # ADR_WRITEBACK: does resolve write the ruling into the knowledge base?
 WRITE_KEY_LABEL = "Admin key (required to write to the knowledge base)"
 
 
@@ -83,6 +84,29 @@ def _default_model() -> tuple[str, str]:
         provider, provider
     )
     return provider, model
+
+
+def _default_writeback() -> bool:
+    from app.core.config import get_settings
+
+    return get_settings().adr_writeback
+
+
+def resolve_copy(writeback: bool) -> tuple[str, str, str]:
+    """(accordion title, explanation, note label) of the resolve form, true to ADR_WRITEBACK."""
+    if writeback:
+        return (
+            "Resolve · admin (writes an ADR into the knowledge base)",
+            "Your ruling is written back to the knowledge base as an ADR, so future verdicts cite "
+            "it. Admin only on the public demo.",
+            "Note (rationale, written into the ADR)",
+        )
+    return (
+        "Resolve · admin (records the ruling on the verdict)",
+        "Your ruling is recorded on the verdict. ADR write-back is off, so the knowledge base is not "
+        "changed. Admin only on the public demo.",
+        "Note (rationale, stored with the ruling)",
+    )
 
 
 def require_write_key(supplied: str | None, keys: list[str]) -> None:
@@ -132,6 +156,7 @@ def build_ui(
     engine_factory: EngineFactory = _default_engine,
     keys_factory: KeysFactory = _default_api_keys,
     model_factory: ModelFactory = _default_model,
+    writeback_factory: WritebackFactory = _default_writeback,
 ) -> gr.Blocks:
     limiter = SlidingWindowLimiter()
     provider, model = model_factory()
@@ -145,7 +170,9 @@ def build_ui(
             with gr.Tab("Knowledge", id="kb") as kb_tab:
                 kb_view = _knowledge_tab(engine_factory, limiter, keys_factory)
             with gr.Tab("Escalations", id="inbox") as inbox_tab:
-                load_inbox, inbox_view = _inbox_tab(engine_factory, limiter, keys_factory)
+                load_inbox, inbox_view = _inbox_tab(
+                    engine_factory, limiter, keys_factory, writeback_factory()
+                )
 
         def load_kb() -> tuple[Any, ...]:
             return kb_outputs(engine_factory().document_stats())
@@ -403,9 +430,13 @@ EMPTY_INBOX = "No escalations yet — run **Escalate a breaking API change** on 
 
 
 def _inbox_tab(
-    engine_factory: EngineFactory, limiter: SlidingWindowLimiter, keys_factory: KeysFactory
+    engine_factory: EngineFactory,
+    limiter: SlidingWindowLimiter,
+    keys_factory: KeysFactory,
+    writeback: bool = True,
 ) -> tuple[Callable[[], tuple[Any, ...]], list[Any]]:
     """Returns (loader, components it refreshes); build_ui runs the loader when the tab is selected."""
+    title, explanation, note_label = resolve_copy(writeback)
     empty = gr.Markdown(EMPTY_INBOX)
     ids = gr.State([])
     table = gr.Dataframe(
@@ -420,16 +451,10 @@ def _inbox_tab(
         with gr.Column(scale=6):
             selected = gr.Dropdown(label="Open escalation", choices=[])
             details = gr.Markdown()
-        with (
-            gr.Column(scale=4),
-            gr.Accordion("Resolve · admin (writes an ADR into the knowledge base)", open=False),
-        ):
-            gr.Markdown(
-                "Your ruling is written back to the knowledge base as an ADR, so future verdicts cite "
-                "it. Admin only on the public demo."
-            )
+        with gr.Column(scale=4), gr.Accordion(title, open=False):
+            gr.Markdown(explanation)
             option = gr.Dropdown(label="Your ruling", choices=[], allow_custom_value=True)
-            note = gr.Textbox(label="Note (rationale, written into the ADR)", lines=3, max_length=4_000)
+            note = gr.Textbox(label=note_label, lines=3, max_length=4_000)
             resolve_key = gr.Textbox(label=WRITE_KEY_LABEL, type="password", max_length=200)
             resolve_btn = gr.Button("Resolve", variant="secondary")
             outcome = gr.Markdown()
@@ -465,18 +490,18 @@ def _inbox_tab(
         _cooldown(limiter, request, "write", WRITES_PER_MINUTE)
         require_write_key(key, keys_factory())
         engine = engine_factory()
-        before = set(engine.list_documents())
         try:
             resolution = EscalationResolution(chosen_option=chosen.strip()[:500], note=note_v or "")
             verdict = engine.resolve_escalation(verdict_id, resolution)
         except (KeyError, ValueError) as exc:
             raise gr.Error(f"Could not resolve: {str(exc)[:200]}") from None
-        new_docs = sorted(set(engine.list_documents()) - before)
-        written = ", ".join(f"`{d}`" for d in new_docs) or "_(ADR updated in place)_"
-        return (
-            f"✅ Resolved **{verdict.title}** → _{resolution.chosen_option}_.\n\n"
-            f"Written back to the knowledge base as an ADR: {written}. Future verdicts will cite it."
+        written = (
+            f"Written back to the knowledge base as an ADR: `{verdict.adr_source}`. "
+            "Future verdicts will cite it."
+            if verdict.adr_source
+            else "Recorded on the verdict. ADR write-back is off, so the knowledge base is unchanged."
         )
+        return f"✅ Resolved **{verdict.title}** → _{resolution.chosen_option}_.\n\n{written}"
 
     inbox_view = [empty, ids, table, selected]
     table.select(on_row, inputs=ids, outputs=selected, **PRIVATE)

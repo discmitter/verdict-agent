@@ -175,6 +175,7 @@ def test_search_and_resolve_escalation(client: TestClient, engine: FakeEngine) -
     r = client.post(f"/api/v1/verdicts/{escalated['id']}/resolve", json=ruling, headers=AUTH)
     assert r.status_code == 200
     assert r.json()["resolution"]["chosen_option"] == "tenacity"
+    assert r.json()["adr_source"] == f"ADR-resolution-{escalated['id'][:8]}.md"
     assert (
         client.post(f"/api/v1/verdicts/{approved['id']}/resolve", json=ruling, headers=AUTH).status_code
         == 409

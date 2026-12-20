@@ -141,7 +141,8 @@ descriptions, open questions, model reviews, backlog tasks, bot comments). Only 
 | `citations[]` | Which rules (ADR, standard, runbook sections) grounded the answer |
 | `context_used[]` | Background from `context_scopes` shown to the model; never a basis |
 | `pr_comment_markdown` | Ready to post as a PR comment |
-| `adr_markdown` | Draft ADR for the decision (commit it to keep the knowledge base growing) |
+| `adr_markdown` | Draft ADR for the decision (commit it to keep the knowledge base growing); after `resolve`, the human ruling's ADR |
+| `adr_source`, `adr_path` | After `resolve`: the knowledge-base source id the ruling was indexed under, and the file it was written to (`null` when not written) |
 | `options` | The request's options (PII-redacted), in request order: what `chosen_option_index` in feedback points at |
 | `feedback` | The latest human feedback (`agree` / `override`), or `null` |
 | `injection_detected`, `redactions` | Security signals |
@@ -225,8 +226,8 @@ curl -sS -X POST "$VERDICT_URL/api/v1/verdicts" \
   `GET /healthz` reports `"status": "starting"`. Wait `Retry-After` seconds and retry (with the same
   `Idempotency-Key`: a 503 never claims the key), or poll `/healthz` until it says `ok`.
 - Other endpoints: `GET /api/v1/verdicts?escalated_only=true`, `GET /api/v1/verdicts/{id}`,
-  `POST /api/v1/verdicts/{id}/resolve` (human ruling, which is written back as an ADR),
-  `POST /api/v1/verdicts/{id}/feedback` and `GET /api/v1/verdicts/stats` (see below),
+  `POST /api/v1/verdicts/{id}/resolve` (human ruling; written back as an ADR unless `ADR_WRITEBACK=false`),
+  `POST /api/v1/verdicts/{id}/feedback` and `GET /api/v1/verdicts/stats` (both below),
   `POST /api/v1/knowledge` (Markdown upload), `GET /api/v1/knowledge` (documents),
   `GET /api/v1/knowledge/scopes` (scopes with counts), `POST /api/v1/knowledge/reindex?prune=true`
   (incremental re-index of the server's `KNOWLEDGE_DIR`, see below), `GET /api/v1/knowledge/search?q=...`.
@@ -292,6 +293,48 @@ curl -sS -X POST "$VERDICT_URL/api/v1/verdicts/$VERDICT_ID/feedback" \
 `agreement_rate` is `agree / (agree + override)`, `null` while a group has no feedback. Verdicts without
 feedback count in `verdicts` and `without_feedback`, never in the rate. Every decision and risk level is
 always present, with zeros when empty.
+
+### Resolve and ADR write-back
+
+`POST /api/v1/verdicts/{id}/resolve` (`{"chosen_option": "...", "note": "...", "resolved_by": "..."}`,
+ESCALATED verdicts only) records the human ruling on the verdict. What happens next is set by the operator:
+
+| Setting | Effect |
+| --- | --- |
+| `ADR_WRITEBACK=true` (default) | The ruling is rendered as an ADR, indexed as a `rule` document under `decisions/<first scope>/ADR-HUMAN-<id8>.md` and written to that path under `DATA_DIR` (not with `DATA_DIR=:memory:`). Future verdicts cite it |
+| `ADR_WRITEBACK=false` | Nothing is written or indexed. The ruling is stored on the verdict, and the rendered ADR is still returned in `adr_markdown`, so you can copy it into your own decision register |
+| `ADR_TEMPLATE_PATH` | A Markdown file in Python `string.Template` syntax used instead of the built-in English template |
+
+The response is the verdict with `resolution`, `adr_markdown`, `adr_source` (the source id as indexed, e.g.
+`decisions/payments/ADR-HUMAN-1a2b3c4d.md`) and `adr_path` (the file written, e.g.
+`data/decisions/payments/ADR-HUMAN-1a2b3c4d.md`). Both are `null` with write-back off; `adr_path` is also
+`null` when the file could not be written or the service keeps no files.
+
+Template placeholders (`$name` or `${name}`):
+
+| Placeholder | Value |
+| --- | --- |
+| `$adr_id` | `ADR-HUMAN-<first 8 characters of the verdict id>` (also the file name) |
+| `$verdict_id` | Full verdict id |
+| `$title` | Verdict title |
+| `$mode` | `pr_decision` or `incident_triage` |
+| `$decision`, `$chosen_option` | The human's ruling (`chosen_option` of the resolve body); the same text |
+| `$note` | The human's note (rationale) |
+| `$resolver` | `resolved_by` of the resolve body |
+| `$date` | Resolution date, `YYYY-MM-DD` (UTC) |
+| `$scope` | The first scope of the verdict (where the file lands); empty = company-wide |
+| `$scopes` | All scopes of the verdict, comma-separated; empty = whole knowledge base |
+| `$reasoning` | The agent's reasoning |
+| `$recommendation` | The agent's recommended option (`chosen_option` of the verdict); may be empty |
+| `$escalation_reason` | Why the agent escalated |
+| `$sources` | The verdict's citations as a Markdown bullet list |
+
+- Unknown placeholders stay as they are, and `$$` is a literal `$`: a template never fails at resolve time.
+  [`examples/adr_template.md`](../examples/adr_template.md) uses every placeholder.
+- The values are PII-redacted like the verdict. The rendered ADR is untrusted text: it goes through the normal
+  ingest path (redaction, chunking) before it is indexed.
+- Rulings are rules (ADR-A12): a template whose front matter declares `authority:` other than `rule` is
+  refused at startup.
 
 ## CLI (exit codes are the contract)
 
@@ -565,4 +608,5 @@ verdict-agent does not need to know which agent is calling (set `source.agent` f
 4. **Expand gradually:** raise scope per category once agreement holds (for example > 95% with zero false
    approvals over 100+ verdicts). Revisit `MIN_CONFIDENCE` with data, not by gut feel.
 5. **Close the loop:** resolving escalations (UI or `POST /verdicts/{id}/resolve`) writes the human ruling back
-   as an ADR, so the same question auto-resolves next time.
+   as an ADR, so the same question auto-resolves next time. If your project keeps its own decision register,
+   set `ADR_WRITEBACK=false` and add the rulings there instead (see [Resolve and ADR write-back](#resolve-and-adr-write-back)).

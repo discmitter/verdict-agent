@@ -74,6 +74,11 @@ class Settings(BaseSettings):
     # The startup seed also removes documents it indexed from KNOWLEDGE_DIR earlier whose file is gone.
     # Uploads and human rulings are never pruned, and an empty KNOWLEDGE_DIR never prunes anything.
     seed_prune: bool = True
+    # Human rulings (resolve). false: record the ruling on the verdict only, write no ADR file and index
+    # nothing (for projects with their own decision register). See ADR-A17.
+    adr_writeback: bool = True
+    # `string.Template` file for the ruling's ADR ($verdict_id, $title, $decision ...); unset = built-in.
+    adr_template_path: str | None = None
 
     # API
     verdict_api_keys: Annotated[list[str], NoDecode] = []
