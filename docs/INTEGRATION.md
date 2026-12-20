@@ -289,7 +289,7 @@ export VERDICT_API_KEY="$(openssl rand -hex 32)"
 VERDICT_API_KEYS="$VERDICT_API_KEY" uv run uvicorn app.main:app --port 7860
 ```
 
-For your company's server, replace `http://localhost:7860` with its URL and set `VERDICT_API_KEY` to the key
+For your company's server, replace `http://127.0.0.1:7860` with its URL and set `VERDICT_API_KEY` to the key
 its operator gave you (operators list the accepted keys in `VERDICT_API_KEYS` on the server, one per team or
 CI job). For the **local** mode drop `--url` and the key, and set `KNOWLEDGE_DIR`, `DATA_DIR=:memory:` and
 `QDRANT_PATH=:memory:` instead. `uvx` comes with [uv](https://docs.astral.sh/uv/); the first start installs
@@ -300,7 +300,7 @@ verdict-agent (about 20 s), later starts use the cache.
 
 ```bash
 claude mcp add verdict -e VERDICT_API_KEY="$VERDICT_API_KEY" \
-  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url http://localhost:7860
+  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url http://127.0.0.1:7860
 ```
 
 **OpenAI Codex** (CLI and IDE extension): `env_vars` forwards the variable from your shell on every start.
@@ -310,7 +310,7 @@ Add it to `~/.codex/config.toml` (or `.codex/config.toml` in a trusted project):
 [mcp_servers.verdict]
 command = "uvx"
 args = ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
-        "--url", "http://localhost:7860"]
+        "--url", "http://127.0.0.1:7860"]
 env_vars = ["VERDICT_API_KEY"]
 ```
 
@@ -323,7 +323,7 @@ resolved from your environment. Check it with `gemini mcp list`, or `/mcp` insid
     "verdict": {
       "command": "uvx",
       "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
-               "--url", "http://localhost:7860"],
+               "--url", "http://127.0.0.1:7860"],
       "env": {"VERDICT_API_KEY": "$VERDICT_API_KEY"}
     }
   }
@@ -340,7 +340,7 @@ from a shell where `VERDICT_API_KEY` is set.
     "verdict": {
       "command": "uvx",
       "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
-               "--url", "http://localhost:7860"],
+               "--url", "http://127.0.0.1:7860"],
       "env": {"VERDICT_API_KEY": "${env:VERDICT_API_KEY}"}
     }
   }
@@ -358,7 +358,7 @@ per-workspace `.agents/mcp_config.json`, which lives in the repository.
     "verdict": {
       "command": "uvx",
       "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
-               "--url", "http://localhost:7860"],
+               "--url", "http://127.0.0.1:7860"],
       "env": {"VERDICT_API_KEY": "<paste your key here>"}
     }
   }

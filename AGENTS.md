@@ -79,7 +79,7 @@ CLI (verdict ...)          ─┘        redact_pii → retrieve_context → inv
 
 ```bash
 uv sync                                  # install
-uv run uvicorn app.main:app --reload --port 7860   # API + UI on http://localhost:7860
+uv run uvicorn app.main:app --reload --port 7860   # API + UI on http://127.0.0.1:7860
 uv run pytest tests/unit                 # fast offline tests
 uv run pytest tests/evals                # golden dataset + safety gate (offline provider by default)
 uv run ruff check . && uv run ruff format --check .
