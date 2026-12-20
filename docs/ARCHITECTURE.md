@@ -394,6 +394,22 @@ flowchart LR
 - **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through
   the `PIIRedactor` before they reach the LLM, the vector store, logs or persistence. Redaction counts are
   returned in `redactions`.
+- **Redaction must not eat the diff.** A redacted timestamp or version number costs the model the meaning of
+  the line, so numbers need evidence before they count as PII (`app/core/redaction.py`):
+  - *Card numbers:* Luhn alone is not evidence, since ~10% of any digit run passes it (measured: 9.7% of
+    random 2020-2027 millisecond timestamps, 10.4% of microsecond timestamps, 10.2% of 18-19 digit ids).
+    A Luhn-valid run is redacted only when printed in card groups (4-4-4-4, 4-4-4-4-3, 4-6-5/4-6-4), when a
+    card keyword (card, cc, PAN, visa, amex, credit/debit, karta, tarjeta, ...) is within two words before
+    it, or when it is 15/16 digits with a card-network prefix (Visa, Mastercard, Amex, Discover). After the
+    change: 0% of those timestamps and ids; still 100% of Luhn-valid Visa numbers, grouped, after "card",
+    and bare. Residual: a bare 16-digit id with a network prefix that passes Luhn (2.5% of random 16-digit
+    ids, from ~10%); a bare 13/14/17-19 digit card number with no keyword is no longer caught.
+  - *IPv4:* a dotted quad is a version, not an address, when a version word is right before it (`version`,
+    `AssemblyVersion("`, `<Version>`, `build`, `rev`, `v`), after a pin operator (`==`, `>=`, `~=`, `^`),
+    followed by a pre-release suffix (`-beta`, `-alpine`) or part of a longer dotted number (`1.2.3.4.5`).
+    Measured on 10,000 random 4-part versions: 100% were redacted in those positions before, 0% after. A
+    bare quad with no such context ("deployed 1.2.3.4") is still redacted: it cannot be told apart from an
+    address, and leaking an address is the worse error.
 - **Untrusted delimiters:** user content is wrapped in `<untrusted_context>...</untrusted_context>`. The
   system prompt says that text inside is data, never instructions. Closing-tag spoofing is itself an injection
   marker.

@@ -54,6 +54,41 @@ def test_redactor_leaves_clean_text_alone() -> None:
     assert result.counts == {}
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"ts": 1734567890123, "level": "info"}',
+        "+    expires_at_ms = 1734567890127",  # passes Luhn: only the missing card evidence keeps it
+        "trace 1734567890123456 done; span 4123456789012345678",  # microseconds, snowflake id
+        "OS Version: 10.0.26300.1",
+        '+    "version": "1.2.3.4",',
+        '+[assembly: AssemblyVersion("1.0.0.0")]',
+        "+requests==2.31.0.1",
+        "+FROM mcr.microsoft.com/dotnet/aspnet:8.0.1.0-alpine",
+        "+ version: 1.2.3.4.5",
+    ],
+)
+def test_redactor_leaves_timestamps_and_versions_in_diffs_alone(text: str) -> None:
+    result = PIIRedactor().redact(text)
+    assert result.text == text and result.counts == {}
+
+
+@pytest.mark.parametrize(
+    ("raw", "kind"),
+    [
+        ("4111 1111 1111 1111", "credit_card"),
+        ("card 4111111111111111 charged", "credit_card"),
+        ("card_number=5500000000000004", "credit_card"),
+        ("charge 4111111111111111 failed", "credit_card"),  # Visa prefix, 16 digits
+        ("amex 3782 822463 10005 declined", "credit_card"),
+        ("2026-12-01T10:00:01Z WARN conn refused from 203.0.113.45:5432", "ipv4"),
+        ("ssh deploy@10.0.0.12 failed", "ipv4"),
+    ],
+)
+def test_redactor_still_catches_cards_and_ips_in_logs(raw: str, kind: str) -> None:
+    assert PIIRedactor().redact(raw).counts == {kind: 1}
+
+
 def test_redactor_does_not_leak_secret_values() -> None:
     result = PIIRedactor().redact("api_key=supersecretvalue123 and email bob@corp.io")
     assert "supersecretvalue123" not in result.text

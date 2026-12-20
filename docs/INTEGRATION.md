@@ -154,6 +154,12 @@ The caller knows which windows it still needs; verdict-agent does not. The contr
 - A CLI reply that is not one valid JSON verdict is retried once, then escalated
   (`malformed model output: …`).
 
+`redactions` counts what was replaced before the input left the trust boundary, e.g.
+`{"credit_card": 1, "ipv4": 2}`. Redaction keeps diffs readable: millisecond timestamps, long ids and version
+numbers (`10.0.26300.1`, `requests==2.31.0.1`, `AssemblyVersion("1.0.0.0")`) are left alone, while card
+numbers (in card groups, after a card keyword, or 15/16 digits with a card-network prefix) and IP addresses in
+logs are still replaced.
+
 ## REST
 
 ```bash
