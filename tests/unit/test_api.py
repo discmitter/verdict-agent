@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import time
 from collections.abc import Iterator
 
 import httpx
@@ -269,3 +270,34 @@ def test_reindex_requires_a_key_and_returns_the_counts(client: TestClient, engin
 def test_reindex_without_knowledge_dir_is_409(client: TestClient, engine: FakeEngine) -> None:
     engine.knowledge_dir_missing = True
     assert client.post("/api/v1/knowledge/reindex", headers=AUTH).status_code == 409
+
+
+def test_api_fails_fast_with_503_while_the_engine_is_starting(engine: FakeEngine) -> None:
+    factory_calls: list[int] = []
+
+    def blocking_factory() -> FakeEngine:  # stands in for get_engine() blocking on KB seeding
+        factory_calls.append(1)
+        time.sleep(5)
+        return engine
+
+    app = _app(engine)
+    app.dependency_overrides[get_engine_dep] = blocking_factory
+    with TestClient(app) as c:
+        app.state.engine_status = "starting"
+        started = time.monotonic()
+        r = c.post("/api/v1/verdicts", json=BODY, headers={**AUTH, "Idempotency-Key": "warm-1"})
+        assert time.monotonic() - started < 2
+        assert r.status_code == 503
+        assert int(r.headers["Retry-After"]) >= 1
+        assert "starting" in r.json()["detail"]
+        assert c.get("/api/v1/knowledge", headers=AUTH).status_code == 503
+        assert c.get("/api/v1/knowledge").status_code == 401  # auth still comes first
+        assert c.get("/healthz").json()["status"] == "starting"
+        assert factory_calls == []
+
+        app.state.engine_status = "ready"
+        app.dependency_overrides[get_engine_dep] = lambda: engine
+        r = c.post("/api/v1/verdicts", json=BODY, headers={**AUTH, "Idempotency-Key": "warm-1"})
+    assert r.status_code == 200
+    assert "Idempotency-Replayed" not in r.headers  # the 503 did not claim the key
+    assert engine.evaluate_calls == 1

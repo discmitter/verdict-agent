@@ -18,6 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, ValidationError
 
+from app.core.client import retry_hint
 from app.core.scopes import scope_tree
 from app.engine import VerdictEngine
 from app.schemas import Citation, Decision, DocumentStats, Mode, SourceRef, VerdictResult, WorkItemContext
@@ -152,7 +153,10 @@ class RemoteBackend:
         except httpx.HTTPError as exc:
             raise ToolError(f"verdict-agent at {self._url} is unreachable ({type(exc).__name__})") from None
         if response.status_code != 200:
-            raise ToolError(f"verdict-agent returned HTTP {response.status_code}: {response.text[:300]}")
+            raise ToolError(
+                f"verdict-agent returned HTTP {response.status_code}: {response.text[:300]}"
+                f"{retry_hint(response.headers)}"
+            )
         return response.json()
 
     async def evaluate(self, ctx: WorkItemContext) -> VerdictResult:
