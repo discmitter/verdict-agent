@@ -15,7 +15,7 @@ class _Rule:
     kind: str
     pattern: re.Pattern[str]
     replace: Callable[[re.Match[str]], str] | None = None  # None => whole match becomes the placeholder
-    accept: Callable[[str], bool] | None = None  # extra validation of the match
+    accept: Callable[[re.Match[str]], bool] | None = None  # extra validation, sees the surrounding text
 
 
 def _luhn_ok(raw: str) -> bool:
@@ -30,12 +30,52 @@ def _luhn_ok(raw: str) -> bool:
     return total % 10 == 0
 
 
-def _looks_like_ipv6(raw: str) -> bool:
+# A bare 13-19 digit run is a card number only with evidence: ~10% of millisecond timestamps, snowflake ids
+# and offsets pass Luhn by chance. Evidence = printed in card groups, a card keyword just before it, or a
+# 15/16-digit run with a card-network prefix (timestamps start with 1, snowflake ids are longer).
+_CARD_GROUPS = re.compile(r"\d{4}([ -])\d{4}\1\d{4}\1\d{4}(?:\1\d{3})?|\d{4}([ -])\d{6}\2\d{4,5}")
+_CARD_KEYWORD = re.compile(
+    r"(?i)(?:\w*card\w*|\bcc(?:n|_?num\w*)?|\bpan|\bvisa|\bmaster\s?card|\bamex|\bamerican express"
+    r"|\bdiscover|\bmaestro|\bjcb|\bcredit|\bdebit|\bkart[aeyąę]\w*|\btarjeta|\bcarte|\w*karte)\W{0,3}"
+    r"(?:\w+\W{1,3}){0,2}$"
+)
+_CARD_NETWORK = {15: re.compile(r"3[47]"), 16: re.compile(r"4|5[1-5]|2[2-7]|6011|65|64[4-9]")}
+_KEYWORD_WINDOW = 40
+
+
+def _card_ok(m: re.Match[str]) -> bool:
+    raw = m.group(0)
+    if not _luhn_ok(raw):
+        return False
+    if _CARD_GROUPS.fullmatch(raw):
+        return True
+    before = m.string[max(0, m.start() - _KEYWORD_WINDOW) : m.start()]
+    if _CARD_KEYWORD.search(before):
+        return True
+    network = _CARD_NETWORK.get(len(raw)) if raw.isdigit() else None
+    return bool(network and network.match(raw))
+
+
+def _looks_like_ipv6(m: re.Match[str]) -> bool:
+    raw = m.group(0)
     return raw == "::1" or (raw.count(":") >= 2 and any(c.isdigit() for c in raw) and len(raw) >= 6)
 
 
-def _ipv4_ok(raw: str) -> bool:
-    return all(0 <= int(p) <= 255 for p in raw.split("."))
+# Dotted quads that are versions: "version 1.2.3.4", AssemblyVersion("1.0.0.0"), "pkg==1.2.3.4",
+# "1.2.3.4-beta", "aspnet:8.0.1.0-alpine", or a quad inside a longer dotted number ("1.2.3.4.5").
+_VERSION_BEFORE = re.compile(
+    r"(?i)(?:\w*version|\bver|\bbuild|\brev(?:ision)?|\bv)[\s\"':=(>]*$|[=<>~!]=\s*$|[~^]$"
+)
+_VERSION_AFTER = re.compile(r"\.\d|[-+][A-Za-z]")
+
+
+def _ipv4_ok(m: re.Match[str]) -> bool:
+    if not all(0 <= int(p) <= 255 for p in m.group(0).split(".")):
+        return False
+    before = m.string[max(0, m.start() - 24) : m.start()]
+    if before.endswith(".") and before[-2:-1].isdigit():
+        return False
+    return not (_VERSION_BEFORE.search(before) or _VERSION_AFTER.match(m.string, m.end()))
 
 
 def _keep_key(placeholder: str) -> Callable[[re.Match[str]], str]:
@@ -67,7 +107,7 @@ _RULES: tuple[_Rule, ...] = (
     # Bounded quantifiers (RFC 5321 limits): with `+`, every word boundary in "a.a.a.a..." started an O(n)
     # scan for an "@" that never came, i.e. O(n^2) -- ~3 s of blocked CPU per 60k-char field.
     _Rule("email", re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b")),
-    _Rule("credit_card", re.compile(r"\b\d(?:[ -]?\d){12,18}\b"), accept=_luhn_ok),
+    _Rule("credit_card", re.compile(r"\b\d(?:[ -]?\d){12,18}\b"), accept=_card_ok),
     _Rule("ipv4", re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), accept=_ipv4_ok),
     _Rule(
         "ipv6",
@@ -105,7 +145,7 @@ class PIIRedactor:
         placeholder = f"[REDACTED_{rule.kind.upper()}]"
 
         def sub(match: re.Match[str]) -> str:
-            if rule.accept and not rule.accept(match.group(0)):
+            if rule.accept and not rule.accept(match):
                 return match.group(0)
             counts[rule.kind] = counts.get(rule.kind, 0) + 1
             return rule.replace(match) if rule.replace else placeholder
