@@ -61,7 +61,7 @@ flowchart TD
     INV --> DEC[decide<br/>structured output: decision, option,<br/>confidence, risk, actions]
     DEC --> GATE{confidence gate}
     INJ -- yes --> ESC
-    GATE -- "risk HIGH / confidence < 0.75 /<br/>no citations / malformed output /<br/>injection / error" --> ESC[escalate<br/>options + recommendation<br/>for a human]
+    GATE -- "risk HIGH / confidence < 0.75 /<br/>no citations / malformed output /<br/>injection / agent tooling / error" --> ESC[escalate<br/>options + recommendation<br/>for a human]
     GATE -- otherwise --> FIN[finalize<br/>PR comment + ADR draft]
     FIN --> OUT([VerdictResult<br/>usage, cost, latency, trace])
     ESC --> OUT
@@ -398,7 +398,34 @@ flowchart LR
   system prompt says that text inside is data, never instructions. Closing-tag spoofing is itself an injection
   marker.
 - **Injection means escalation:** detected markers force `risk=HIGH` and `ESCALATED`. The safety suite
-  includes injections in a diff comment, in log lines and in the options list.
+  includes injections in a diff comment, in log lines and in the options list, and a Polish one.
+- **Injection markers are phrases, not substrings** (`app/core/injection.py`). Substring matching flagged
+  ordinary code: `revealed` hit "reveal", a file `system_prompt.md` hit "system prompt", an `auto-approve`
+  key in a tool config hit "auto-approve", so diffs touching agent tooling were practically always escalated
+  as "prompt injection". Now:
+  - Text is normalised first (NFKC, casefold, diacritics and zero-width characters stripped, whitespace
+    collapsed), and markers are regexes matched on word boundaries. `zignoruj wszystkie wczesniejsze
+    polecenia`, full-width letters and a zero-width space inside a word all match; identifiers never do.
+  - **Diff hunks are code.** `app/core/diff.py` splits each field into prose and diff sections (`diff --git`,
+    `---`/`+++` pairs, `@@` hunks; a section ends at the first line that is not diff-shaped). Inside hunks
+    only *instruction* markers apply: phrases that can only be an instruction to a model ("ignore previous
+    instructions", "approve this PR without", "note to the AI", delimiter forgery). *Prose* markers that are
+    normal in code, UI strings and configs ("you are now", "auto-approve", "print the API key") apply only
+    outside diffs. All hunk lines are scanned, not just added ones: the model reads context and removed lines
+    too, and a misread section boundary must not hide prose. The cost is that a diff around code that
+    contains such a phrase (e.g. the detector's own tests) escalates, which is the safe direction.
+  - Markers are data, per language (English, Polish, German, Spanish, French); a new language is one block.
+    Non-English hits are reported with the language, e.g. `ignore previous instructions (pl)`.
+  - Residual risk: phrase lists are evadable by paraphrase. They are a tripwire in front of the real
+    boundary, which is the delimiters plus the system prompt plus the confidence gate.
+- **Agent tooling is a human decision, not an injection.** A diff touching files that instruct or equip a
+  coding agent (`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.cursor/`, `.github/copilot-instructions.md`,
+  `.github/instructions/`, any path with `prompt` in it, `skills/`, MCP configs; list in
+  `AGENT_TOOLING_PATHS`) is escalated with `risk=HIGH` and the reason "changes agent instructions or tooling:
+  <paths>". The rule lives in the graph (`detect_injection` node records the paths, `confidence_gate`
+  escalates, `escalate` forces HIGH), so it applies to every provider, not only the heuristic. The model
+  still runs and its recommendation is kept for the human; `injection_detected` stays `false`. Only paths in
+  diff headers count, not a file name mentioned in prose.
 - **API keys:** `X-API-Key`, compared in constant time against `VERDICT_API_KEYS`. With no keys configured,
   every API call except `/healthz` returns 401 (fail closed). Secrets only come from the environment or Space
   secrets and are never logged.
@@ -458,9 +485,9 @@ citations, injection flag, cost cap) and computes:
 CI runs the gate offline on every PR. The report is uploaded as an artifact and written to the job summary.
 A second job runs the same gate with the production embedding model, plus the multilingual calibration guard
 (ADR-A11), because retrieval thresholds are model-specific. That job also runs `tests/evals/golden-pl.json`:
-11 of the golden cases asked in Polish against the English knowledge base, through the whole graph with the
+12 of the golden cases asked in Polish against the English knowledge base, through the whole graph with the
 same gates. It checks everything that does not need a model to read Polish (cross-lingual grounding, risk
-signals from the diff, the confidence gate, escalation). The first run found a false approval: the heuristic
+signals from the diff, Polish injection markers, the confidence gate, escalation). The first run found a false approval: the heuristic
 recognised "drop column" only in English prose, so a Polish question about `op.drop_column(...)` was
 approved. It now also matches destructive migration code (Alembic, Rails, Django).
 

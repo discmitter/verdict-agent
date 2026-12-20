@@ -44,6 +44,12 @@ offline heuristic is never `APPROVED`/`REJECTED` unless the operator set `HEURIS
 see [Model providers and shared plan limits](#model-providers-and-shared-plan-limits).
 See `examples/` for ready-made files.
 
+Diffs in `context` (and in any other field) are recognised as diffs: code inside hunks is not read as an
+instruction, so identifiers like `revealed` or `system_prompt` no longer raise `injection_detected`. A diff
+that touches agent instructions or tooling (`AGENTS.md`, `CLAUDE.md`, `.claude/`, prompt files, `skills/`,
+MCP configs, ...) is always `ESCALATED` with `risk_level=HIGH` and `escalation_reason` starting with
+"changes agent instructions or tooling". Send diffs in unified format (`git diff`) so file headers are kept.
+
 ## Knowledge scopes
 
 One deployment can serve many teams. The knowledge base is split by folder, and each folder is a scope:
