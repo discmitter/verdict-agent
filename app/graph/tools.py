@@ -51,8 +51,10 @@ class KnowledgeToolKit:
         scopes: Sequence[str] = (),
         exclude: Sequence[str] = (),
         per_source: int | None = None,
+        k: int = 4,
     ) -> None:
         self._store = store
+        self._k = k  # passages per search_knowledge_base call (RETRIEVAL_K)
         self._context = context
         self._scopes = list(scopes)
         self._exclude = list(exclude)  # exact paths, already resolved from the request's patterns
@@ -92,7 +94,12 @@ class KnowledgeToolKit:
     # ---- tools -----------------------------------------------------------------------------------
     def search_knowledge_base(self, query: str) -> ToolResult:
         hits = self._store.search(
-            query, k=4, scopes=self._scopes, exclude=self._exclude, layer="rule", per_source=self._per_source
+            query,
+            k=self._k,
+            scopes=self._scopes,
+            exclude=self._exclude,
+            layer="rule",
+            per_source=self._per_source,
         )
         lines = [
             f"- [{c.source} § {c.heading.split(' > ')[-1]}] ({c.score:.2f}) {c.snippet[:300]}" for c in hits

@@ -159,8 +159,32 @@ descriptions, open questions, model reviews, backlog tasks, bot comments). Only 
 | `options` | The request's options (PII-redacted), in request order: what `chosen_option_index` in feedback points at |
 | `feedback` | The latest human feedback (`agree` / `override`), or `null` |
 | `injection_detected`, `redactions` | Security signals |
+| `context_truncated_at` | Set when `context` was longer than `PROMPT_CONTEXT_CHARS`: the model saw only that many leading characters (see [Limits](#limits)) |
 | `usage.cost_usd`, `latency_ms`, `id` | Economics and correlation: `cost_usd` is metered API spend in USD |
 | `usage.billing`, `usage.engine` | `api` (per-token), `subscription` (a CLI on a plan; `cost_usd` is 0, the plan pays) or `none` (offline model); the CLI engine that answered |
+
+## Limits
+
+What a request may carry and how much of it reaches the model. The server's operator sets the limits
+(environment variables); a caller only sees them through the response.
+
+| Setting | Default | Bounds | What it limits |
+| --- | --- | --- | --- |
+| (schema) | 60,000 | fixed | `context` characters a request may carry; more is a 422 |
+| `PROMPT_CONTEXT_CHARS` | 20,000 | 1,000-60,000 | Leading characters of the (redacted) `context` in the prompt |
+| `RETRIEVAL_K` | 4 | 1-20 | Rule passages per retrieval query and per `search_knowledge_base` call |
+| `RETRIEVAL_QUERY_CHARS` | 1,500 | 100-20,000 | Leading characters of `context` used as one retrieval query |
+| `SNIPPET_CHARS` | 600 | 100-8,000 | Text per citation when one chunk is shown |
+| `SECTION_CHARS` | 2,000 | 0-20,000 | A rule document this short is cited whole (once); in a longer document, the matched section if it fits. 0 = off |
+
+A longer `context` is never cut silently. The verdict carries `context_truncated_at` (the number of
+characters the model saw), the `redact_input` trace step says `first N of M chars`, the prompt tells the
+model it sees a prefix, and the PR comment ends with a note for its human reader. Put the most relevant
+part of a long diff or log first, or split the question.
+
+`SECTION_CHARS` matters most for short rule files: a rule, its rationale and "how to apply" usually
+exceed one 600-character chunk, and the cut-off part is often what decides the case. Background from
+`context_scopes` always gets one chunk per passage.
 
 ## Model providers and shared plan limits
 

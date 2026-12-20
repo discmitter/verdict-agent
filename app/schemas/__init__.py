@@ -231,6 +231,11 @@ class VerdictResult(BaseModel):
     feedback: RecordedFeedback | None = Field(
         default=None, description="The latest human feedback on this verdict (agree / override)."
     )
+    context_truncated_at: int | None = Field(
+        default=None,
+        description="Set when the (redacted) context was longer than PROMPT_CONTEXT_CHARS: the model saw "
+        "only this many leading characters. None: the whole context reached the model.",
+    )
 
     def option_at(self, index: int | None) -> str | None:
         """The request option at a 0-based `index` (None for None). ValueError when it is out of range."""

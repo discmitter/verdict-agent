@@ -44,6 +44,7 @@ class GraphState(TypedDict, total=False):
     title: str
     question: str
     context: str
+    context_truncated_at: int | None  # set when the prompt gets only a prefix of the context
     options: list[str]
     scopes: list[str]  # knowledge scopes to answer from; empty = whole knowledge base
     unknown_scopes: list[str]  # requested scopes with no documents: a typo must not answer from elsewhere
@@ -137,6 +138,14 @@ def select_citations(citations: list[Citation], cited_sources: list[str]) -> lis
     return (chosen or citations)[:5]
 
 
+def truncation_note(state: GraphState) -> str:
+    """A line for the PR comment: its human reader must know the model saw only part of a long diff or log."""
+    shown = state.get("context_truncated_at")
+    if not shown:
+        return ""
+    return f"\n\n> Only the first {shown:,} characters of the context were reviewed (PROMPT_CONTEXT_CHARS).\n"
+
+
 def background_only_basis(
     cited_sources: list[str], citations: list[Citation], background: list[Citation]
 ) -> list[str]:
@@ -176,26 +185,40 @@ class VerdictNodes:
             allowed_engines=state["ctx"].allowed_engines,
         )
 
-    @staticmethod
-    def _untrusted(state: GraphState) -> str:
+    def _untrusted(self, state: GraphState) -> str:
         return prompts.render_untrusted(
-            state["mode"], state["title"], state["question"], state["context"], state["options"]
+            state["mode"],
+            state["title"],
+            state["question"],
+            state["context"],
+            state["options"],
+            self.settings.prompt_context_chars,
         )
+
+    def _truncation(self, context: str) -> tuple[int | None, str]:
+        """(`context_truncated_at`, trace note) for a redacted context longer than PROMPT_CONTEXT_CHARS."""
+        limit = self.settings.prompt_context_chars
+        if len(context) <= limit:
+            return None, ""
+        log.info("context_truncated", shown_chars=limit, total_chars=len(context))
+        return limit, f"; context truncated for the prompt: first {limit} of {len(context)} chars"
 
     async def redact_input(self, state: GraphState) -> dict[str, Any]:
         ctx = state["ctx"]
         texts = (ctx.title, ctx.question, ctx.context, *ctx.options)
         parts = await asyncio.to_thread(lambda: [self.redactor.redact(t) for t in texts])  # CPU-bound regex
         counts = merge_counts(*(p.counts for p in parts))
+        truncated_at, note = self._truncation(parts[2].text)
         return {
             "mode": ctx.mode,
             "scopes": ctx.scopes,
             "title": parts[0].text,
             "question": parts[1].text,
             "context": parts[2].text,
+            "context_truncated_at": truncated_at,
             "options": [p.text for p in parts[3:]],
             "redactions": counts,
-            "_detail": f"redacted {sum(counts.values())} item(s)" + (f": {counts}" if counts else ""),
+            "_detail": f"redacted {sum(counts.values())} item(s)" + (f": {counts}" if counts else "") + note,
         }
 
     async def detect_injection(self, state: GraphState) -> dict[str, Any]:
@@ -215,7 +238,7 @@ class VerdictNodes:
         queries = [
             f"{state['title']}. {state['question']}",
             " ".join(state["options"]),
-            state["context"][:1500],
+            state["context"][: self.settings.retrieval_query_chars],
             *([path_query(f) for f in diff_files(state["context"])[:MAX_PATH_QUERIES]] if upfront else []),
         ]
         queries = [q for q in queries if q.strip()]
@@ -229,7 +252,7 @@ class VerdictNodes:
             await asyncio.to_thread(
                 self.store.search,
                 q,
-                k=4,
+                k=self.settings.retrieval_k,
                 scopes=scopes,
                 exclude=excluded,
                 layer="rule",
@@ -279,6 +302,7 @@ class VerdictNodes:
             scopes=state.get("scopes", []),
             exclude=state.get("excluded_sources", []),
             per_source=self._per_source,
+            k=self.settings.retrieval_k,
         )
 
     def _tool_citations(self, results: list[ToolResult]) -> list[Citation]:
@@ -434,7 +458,7 @@ class VerdictNodes:
             "reasoning": draft.reasoning,
             "recommended_actions": draft.recommended_actions,
             "citations": citations,
-            "pr_comment_markdown": comment,
+            "pr_comment_markdown": comment + truncation_note(state),
             "adr_markdown": adr,
             "escalation_reason": None,
         }
@@ -478,7 +502,7 @@ class VerdictNodes:
             "reasoning": reasoning,
             "recommended_actions": actions,
             "citations": citations,
-            "pr_comment_markdown": comment,
+            "pr_comment_markdown": comment + truncation_note(state),
             "adr_markdown": None,
             "escalation_reason": reason,
         }

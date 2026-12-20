@@ -509,6 +509,34 @@ flowchart LR
 - **Trade-offs:** a verdict may carry fewer citations than before when one document is the only match. A
   search that hits the cap costs one or two extra vector queries (milliseconds on embedded Qdrant).
 
+### ADR-A21: Configurable limits, no silent truncation, short rules whole
+
+- **Context:** the request schema accepts 60,000 characters of context, but only the first 20,000 reached
+  the prompt: a caller who had not read the code lost the rest without notice. Retrieval used 4 passages
+  per query and the first 1,500 characters of the context as a query, and a citation showed 600
+  characters of one chunk. A rule document (the rule, its rationale, how to apply it) is usually longer,
+  so the model often saw the rule without the part that decides the case. All of these were constants.
+- **Decision:** settings with bounds: `PROMPT_CONTEXT_CHARS`, `RETRIEVAL_K`, `RETRIEVAL_QUERY_CHARS`,
+  `SNIPPET_CHARS`, `SECTION_CHARS`. The defaults keep the previous numbers, except `SECTION_CHARS`.
+  Truncation is reported, not silent: `context_truncated_at` on the verdict, a note in the
+  `redact_input` trace step and the log, a line inside the prompt so the model knows it judges a prefix,
+  and a note in the PR comment. The cut is measured on the redacted context, which is what the model
+  sees.
+- **Short rules whole:** after the top-k is chosen, a rule document of at most `SECTION_CHARS` (2,000)
+  replaces its passages with the whole document, cited once under its best-scoring heading. In a longer
+  document, the matched section (all chunks under the same heading) replaces the chunk when it fits.
+  Otherwise the citation keeps one chunk of `SNIPPET_CHARS`. Background passages always keep one chunk:
+  they inform the decision and must not crowd out the rules. The expansion reads the document's stored
+  chunks (one scroll per cited document), so it needs no re-ingest and no new payload.
+- **Alternatives:** raising the schema limit to match the prompt, or the prompt to match the schema (one
+  number, but either a 60,000-character prompt for every caller or a smaller API); returning a 422 for a
+  context over the prompt limit (honest, but a long CI log is still worth a verdict on its first part);
+  a bigger chunk size (every passage grows, including the irrelevant ones, and it needs a re-ingest).
+- **Trade-offs:** with `SECTION_CHARS` on, prompts grow: at most `SECTION_CHARS` per citation, so with
+  the defaults up to 6 x 2,000 characters of rules (8 for a CLI provider) instead of 6 x 600. Citations in
+  the response carry the longer text too. A section split mid-paragraph is joined with a blank line, so
+  the text can differ from the source in whitespace. `SECTION_CHARS=0` restores one chunk per citation.
+
 ### ADR-A6: Security boundaries
 
 - **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through
