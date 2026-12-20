@@ -197,7 +197,8 @@ verify anyway).
 - After changing `KNOWLEDGE_CONTEXT_SCOPES`, re-index: the layer (`rule` / `context`) is stored per chunk at
   ingest time and is part of the content hash, so the next start or `verdict reindex` re-embeds exactly the
   documents that change layer. External knowledge bases must be ingested again. Check the `authority`
-  column in `GET /api/v1/knowledge` (ADR-A12).
+  column in `GET /api/v1/knowledge`, or the `rules` / `context` counts per scope in
+  `GET /api/v1/knowledge/scopes` (ADR-A12).
 - After changing `EMBEDDING_MODEL` (or the backend), the service builds a new collection
   (`knowledge_fastembed-<model-slug>_<dim>`) and re-seeds it. The old collection stays untouched, so switching
   back is instant. Delete the old one once you are sure, to free disk or Qdrant Cloud quota. Re-ingest external

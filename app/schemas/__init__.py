@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal
@@ -10,7 +11,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, computed_field, field_validator
 
-from app.core.scopes import MAX_EXCLUDES, MAX_SCOPES, normalize_excludes, normalize_scopes
+from app.core.scopes import MAX_EXCLUDES, MAX_SCOPES, normalize_excludes, normalize_scopes, scope_tree
 
 MAX_CONTEXT_CHARS = 60_000
 MAX_ENGINES = 8
@@ -211,6 +212,28 @@ class DocumentStats(BaseModel):
     sections: int
     chunks: int
     words: int
+
+
+class ScopeInfo(BaseModel):
+    """One knowledge scope and its document counts (MCP `list_scopes`, GET /api/v1/knowledge/scopes)."""
+
+    scope: str = Field(description='Folder path; "" is the company-wide root')
+    documents: int = Field(description="Documents in this scope and below it")
+    rules: int = Field(default=0, description="Of those, rule documents: a basis for verdicts")
+    context: int = Field(default=0, description="Of those, context documents: background, never a basis")
+
+
+def scope_counts(stats: Sequence[DocumentStats]) -> list[ScopeInfo]:
+    """Every scope with a document, plus its parents and the root, counting each document in all of them."""
+    counts: dict[str, dict[Authority, int]] = {"": {"rule": 0, "context": 0}}
+    for s in stats:
+        for scope in ["", *scope_tree(s.scope)]:
+            layers = counts.setdefault(scope, {"rule": 0, "context": 0})
+            layers[s.authority] += 1
+    return [
+        ScopeInfo(scope=k, documents=n["rule"] + n["context"], rules=n["rule"], context=n["context"])
+        for k, n in sorted(counts.items())
+    ]
 
 
 class IngestReport(BaseModel):

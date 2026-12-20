@@ -74,8 +74,24 @@ knowledge/
 - When a scoped escalation is resolved, the human ruling is written to that scope (`decisions/<scope>/`).
 - Indexing into a scope: `verdict ingest ./payments-docs --scope payments` (sub-folders become sub-scopes), or
   `POST /api/v1/knowledge` with a `scope` form field. `GET /api/v1/knowledge` lists every document's `scope`,
-  and `GET /api/v1/knowledge/search?q=...&scope=payments` shows what a scope would retrieve.
+  `GET /api/v1/knowledge/scopes` lists the scopes with their document counts (see below), and
+  `GET /api/v1/knowledge/search?q=...&scope=payments` shows what a scope would retrieve.
 - Scopes are about relevance, not access control: any API key can query any scope.
+
+`GET /api/v1/knowledge/scopes` (and the MCP tool `list_scopes`, which returns the same list) gives one entry
+per scope, the company-wide root `""` first. Each document counts in its own scope and in every scope above
+it, so `""` holds the total. `rules` and `context` split `documents` by [layer](#knowledge-layers):
+
+```json
+[
+  {"scope": "", "documents": 4, "rules": 3, "context": 1},
+  {"scope": "payments", "documents": 3, "rules": 2, "context": 1},
+  {"scope": "payments/checkout", "documents": 1, "rules": 1, "context": 0},
+  {"scope": "payments/prs", "documents": 1, "rules": 0, "context": 1}
+]
+```
+
+A scope with `rules: 0` holds only background: name it in `context_scopes`, not in `scopes`.
 
 ### Knowledge layers
 
@@ -98,7 +114,8 @@ descriptions, open questions, model reviews, backlog tasks, bot comments). Only 
   It never appears in `citations`, and it never satisfies the grounding gate: an answer found only in
   background is ESCALATED (`no rule document above the score threshold; only additional context matched`).
 - `exclude_sources` applies to both layers.
-- `GET /api/v1/knowledge` and the search endpoint report each document's or hit's `authority`.
+- `GET /api/v1/knowledge` and the search endpoint report each document's or hit's `authority`;
+  `GET /api/v1/knowledge/scopes` counts `rules` and `context` per scope.
 
 ## Output: `VerdictResult` (key fields)
 
@@ -192,8 +209,9 @@ curl -sS -X POST "$VERDICT_URL/api/v1/verdicts" \
   `Idempotency-Key`: a 503 never claims the key), or poll `/healthz` until it says `ok`.
 - Other endpoints: `GET /api/v1/verdicts?escalated_only=true`, `GET /api/v1/verdicts/{id}`,
   `POST /api/v1/verdicts/{id}/resolve` (human ruling, which is written back as an ADR),
-  `POST /api/v1/knowledge` (Markdown upload), `POST /api/v1/knowledge/reindex?prune=true` (incremental
-  re-index of the server's `KNOWLEDGE_DIR`, see below), `GET /api/v1/knowledge/search?q=...`.
+  `POST /api/v1/knowledge` (Markdown upload), `GET /api/v1/knowledge` (documents),
+  `GET /api/v1/knowledge/scopes` (scopes with counts), `POST /api/v1/knowledge/reindex?prune=true`
+  (incremental re-index of the server's `KNOWLEDGE_DIR`, see below), `GET /api/v1/knowledge/search?q=...`.
   Full schema: `$VERDICT_URL/docs`.
 
 ### Keeping the knowledge base in sync
@@ -245,7 +263,7 @@ While the server is starting, `--url` calls exit 3 at once with
 | --- | --- | --- |
 | `request_verdict` | Rules on a decision or incident; returns `decision`, `next_step`, `chosen_option`, `citations`, `escalation_reason`, `pr_comment_markdown` and the verdict `id` | records the verdict, not destructive |
 | `search_knowledge` | Searches ADRs, runbooks and standards without asking for a verdict | read-only |
-| `list_scopes` | Lists the knowledge scopes and their document counts | read-only |
+| `list_scopes` | Lists the knowledge scopes and their document counts (total, `rules`, `context`) | read-only |
 
 The server's instructions tell the agent when to call it and that ESCALATED means stop and ask. Invalid input
 and an unreachable server come back as tool errors, never as a verdict. A remote server that is still starting

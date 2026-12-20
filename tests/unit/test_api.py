@@ -12,12 +12,14 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from mcp import Client
 
 from app.api.deps import client_ip, get_engine_dep, get_settings_dep
 from app.api.idempotency import IdempotencyStore
 from app.core.logging import LANGSMITH_TRACING_ENV
 from app.core.store import IdempotencyRecordStore, VerdictStore
 from app.main import create_app
+from app.mcp.server import LocalBackend, build_server
 from app.schemas import VerdictResult, WorkItemContext
 from tests.unit.fakes import TEST_API_KEY, FakeEngine, FakeSettings
 
@@ -364,3 +366,27 @@ def test_api_fails_fast_with_503_while_the_engine_is_starting(engine: FakeEngine
     assert r.status_code == 200
     assert "Idempotency-Replayed" not in r.headers  # the 503 did not claim the key
     assert engine.evaluate_calls == 1
+
+
+async def test_knowledge_scopes_match_mcp_list_scopes(engine: FakeEngine) -> None:
+    engine.documents.update(
+        {
+            "payments/ADR-P1.md": "# Charges",
+            "payments/prs/pr-412.md": "---\nauthority: context\n---\n# PR 412",
+            "payments/checkout/ADR-7.md": "# Cart locking",
+        }
+    )
+    transport = httpx.ASGITransport(app=_app(engine))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        assert (await ac.get("/api/v1/knowledge/scopes")).status_code == 401
+        r = await ac.get("/api/v1/knowledge/scopes", headers=AUTH)
+    async with Client(build_server(LocalBackend(lambda: engine))) as mcp:
+        listed = await mcp.call_tool("list_scopes", {})
+    assert r.status_code == 200
+    assert r.json() == listed.structured_content["result"]
+    assert {s["scope"]: (s["documents"], s["rules"], s["context"]) for s in r.json()} == {
+        "": (4, 3, 1),
+        "payments": (3, 2, 1),
+        "payments/checkout": (1, 1, 0),
+        "payments/prs": (1, 0, 1),
+    }

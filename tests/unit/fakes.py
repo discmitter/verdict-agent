@@ -106,6 +106,7 @@ class FakeEngine:
                 title=name,
                 kind="Doc",
                 scope=name.rpartition("/")[0],
+                authority="context" if "authority: context" in text else "rule",
                 sections=1,
                 chunks=1,
                 words=len(text.split()),
