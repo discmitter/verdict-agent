@@ -205,6 +205,11 @@ verify anyway).
   documents that change layer. External knowledge bases must be ingested again. Check the `authority`
   column in `GET /api/v1/knowledge`, or the `rules` / `context` counts per scope in
   `GET /api/v1/knowledge/scopes` (ADR-A12).
+- After upgrading to NFC-normalised names: an index built earlier from files with decomposed (NFD) names,
+  typical of macOS file systems, stores those sources and scopes in the old spelling, so the same document can
+  show up twice and `exclude_sources` may miss it. Re-seed once with `uv run verdict reindex --prune` (or
+  `--url https://<app-fqdn>`): the NFD entries are pruned and the files are indexed under their NFC names.
+  Uploaded documents, and documents indexed before incremental ingest (no origin, see above), are not pruned.
 - After changing `EMBEDDING_MODEL` (or the backend), the service builds a new collection
   (`knowledge_fastembed-<model-slug>_<dim>`) and re-seeds it. The old collection stays untouched, so switching
   back is instant. Delete the old one once you are sure, to free disk or Qdrant Cloud quota. Re-ingest external
