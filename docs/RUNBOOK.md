@@ -97,8 +97,9 @@ Verdicts come from a coding-agent CLI on a subscription (ADR-A14): `usage.provid
 ### Cold start after scale to zero
 The app scales to zero replicas a few minutes after the last request (that is what keeps it free). The next
 request starts a replica: image pull, start, KB seeding (the embedding model is baked into the image), about
-20-60 s. `/healthz` returns `starting` until warm-up finishes.
-Callers should retry with backoff, and the CLI exit code 3 means "do not proceed". For a pilot with SLAs,
+20-60 s. `/healthz` returns `starting` until warm-up finishes, and every `/api/v1/*` call returns `503` at
+once with `Retry-After: 10` (it does not wait for the engine). The UI waits instead.
+Callers should retry after `Retry-After`, and the CLI exit code 3 means "do not proceed". For a pilot with SLAs,
 set `--min-replicas 1` (billed at the idle rate, leaves the free grant).
 
 ### Knowledge base lost on restart

@@ -15,6 +15,9 @@ from app.engine import VerdictEngine
 
 logger = logging.getLogger("verdict.api")
 
+# Seconds a client should wait before retrying while the engine warms up (KB seeding takes ~20-60 s).
+STARTING_RETRY_AFTER_S = 10
+
 
 def get_settings_dep() -> Any:
     from app.core.config import get_settings  # lazy: settings module is owned by the engine package
@@ -30,6 +33,20 @@ def get_engine_dep() -> VerdictEngine:
     except Exception as exc:
         logger.exception("engine unavailable")
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Engine unavailable, retry later") from exc
+
+
+def require_engine_ready(request: Request) -> None:
+    """Fail fast while the engine warms up: 503 + Retry-After instead of blocking on the engine build.
+
+    Without this, a request during warm-up waits on the engine singleton for as long as seeding takes.
+    Only the `starting` state is rejected; after a failed warm-up (`error`) requests retry the build lazily.
+    """
+    if getattr(request.app.state, "engine_status", "ready") == "starting":
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            f"Engine is starting (indexing the knowledge base); retry in {STARTING_RETRY_AFTER_S} s",
+            headers={"Retry-After": str(STARTING_RETRY_AFTER_S)},
+        )
 
 
 SettingsDep = Annotated[Any, Depends(get_settings_dep)]

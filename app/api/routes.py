@@ -10,7 +10,13 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from app.api.deps import EngineDep, Principal, get_idempotency_store, require_api_key
+from app.api.deps import (
+    EngineDep,
+    Principal,
+    get_idempotency_store,
+    require_api_key,
+    require_engine_ready,
+)
 from app.api.idempotency import IdempotencyConflictError, IdempotencyStore, IdempotentRunAbortedError
 from app.core.scopes import MAX_SCOPES, normalize_scopes
 from app.schemas import (
@@ -27,7 +33,8 @@ MAX_UPLOAD_BYTES = 1_000_000
 MAX_UPLOAD_FILES = 20
 _SAFE_MD_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,150}\.md$")
 
-router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_key)])
+# Order matters: rate limit + auth first, then the warm-up check, so anonymous callers still get 401/429.
+router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_key), Depends(require_engine_ready)])
 
 
 class DocumentList(BaseModel):

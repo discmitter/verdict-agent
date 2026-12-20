@@ -124,8 +124,8 @@ VERDICT_API_KEY=<printed key> uv run verdict evaluate examples/pr_decision.json 
 ## Operational notes
 
 - **Cold start:** after a few idle minutes the app scales to zero; the next request takes ~20-60 s (`/healthz`
-  says `starting` until the knowledge base is seeded). Fine for a demo; `--min-replicas 1` removes it but is
-  billed at the idle rate.
+  says `starting` and `/api/v1/*` answers `503` with `Retry-After` until the knowledge base is seeded). Fine
+  for a demo; `--min-replicas 1` removes it but is billed at the idle rate.
 - **Memory:** the container peaks at ~750 MB working set with the default multilingual INT8 embedding model
   (ADR-A11), so 1 GiB is enough. Watch `WorkingSetBytes` in the app's metrics after growing the knowledge base. The fp16 variant (~800 MB) leaves little headroom; give it 2 GiB (`--cpu 1 --memory 2Gi`, which halves
   the free grant's active hours).

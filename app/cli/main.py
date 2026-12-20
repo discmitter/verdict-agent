@@ -29,6 +29,7 @@ import httpx
 import typer
 from pydantic import ValidationError
 
+from app.core.client import retry_hint
 from app.core.scopes import normalize_scopes
 from app.engine import get_engine
 from app.schemas import Decision, IngestReport, VerdictResult, WorkItemContext
@@ -98,7 +99,7 @@ def _http_error(response: httpx.Response) -> typer.Exit:
         detail = response.json().get("detail", response.text)
     except ValueError:
         detail = response.text
-    return _fail(f"HTTP {response.status_code}: {str(detail)[:500]}")
+    return _fail(f"HTTP {response.status_code}: {str(detail)[:500]}{retry_hint(response.headers)}")
 
 
 def _evaluate_remote(

@@ -80,6 +80,9 @@ verdict then sees them as background, never as its basis, and lists them in `con
 | ESCALATED | 2 | Stop this change and ask the user. Show the question, `escalation_reason`, the options, the recommendation (`chosen_option`) and the citations. Wait for their decision. |
 | error | 3 | Do not make the risky change. Tell the user that verdict-agent could not be reached and what you wanted to ask. |
 
+An error that ends in `(retry after N s)` means the server is still starting: wait that long and ask once
+more with the same question. If it fails again, treat it as an error.
+
 When you open a pull request for a decided question, include `pr_comment_markdown` in its description.
 
 ## Rules

@@ -139,6 +139,15 @@ async def test_remote_backend_forwards_to_the_rest_api() -> None:
         await backend.document_stats()
 
 
+async def test_remote_backend_reports_when_to_retry_a_starting_server() -> None:
+    def starting(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"detail": "Engine is starting"}, headers={"Retry-After": "10"})
+
+    backend = RemoteBackend("https://verdict.example", None, transport=httpx.MockTransport(starting))
+    with pytest.raises(ToolError, match=r"HTTP 503: .*starting.*\(retry after 10 s\)"):
+        await backend.document_stats()
+
+
 async def test_stdio_server_speaks_clean_mcp_with_the_real_engine() -> None:
     """Real `verdict mcp` subprocess: any log line on stdout would break the protocol."""
     env = {

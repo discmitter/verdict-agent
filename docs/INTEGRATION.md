@@ -174,6 +174,11 @@ curl -sS -X POST "$VERDICT_URL/api/v1/verdicts" \
 - **Idempotency-Key:** derive it from something stable (PR number + question hash). A retry with the same key
   and body returns the stored verdict, sets the `Idempotency-Replayed: true` header and never re-runs the
   agent or spends tokens twice. The same key with a different body returns 422.
+- **503 while starting:** right after a start (or a scale-from-zero) the service indexes its knowledge base,
+  which takes about 20-60 s. Meanwhile every `/api/v1/*` call returns `503` at once with a `Retry-After`
+  header (seconds) and `{"detail": "Engine is starting ..."}`, instead of holding the connection open, and
+  `GET /healthz` reports `"status": "starting"`. Wait `Retry-After` seconds and retry (with the same
+  `Idempotency-Key`: a 503 never claims the key), or poll `/healthz` until it says `ok`.
 - Other endpoints: `GET /api/v1/verdicts?escalated_only=true`, `GET /api/v1/verdicts/{id}`,
   `POST /api/v1/verdicts/{id}/resolve` (human ruling, which is written back as an ADR),
   `POST /api/v1/knowledge` (Markdown upload), `POST /api/v1/knowledge/reindex?prune=true` (incremental
@@ -218,6 +223,9 @@ the full report) and exits 0, or 3 on any error.
 | 2 | ESCALATED | Stop; ask a human |
 | 3 | Error (bad input, auth, network, server) | Do not proceed (fail closed) |
 
+While the server is starting, `--url` calls exit 3 at once with
+`error: HTTP 503: Engine is starting ... (retry after 10 s)` on stderr. A loop may retry after that delay.
+
 ## MCP server
 
 `verdict mcp` is an MCP server over stdio with three tools:
@@ -229,7 +237,8 @@ the full report) and exits 0, or 3 on any error.
 | `list_scopes` | Lists the knowledge scopes and their document counts | read-only |
 
 The server's instructions tell the agent when to call it and that ESCALATED means stop and ask. Invalid input
-and an unreachable server come back as tool errors, never as a verdict.
+and an unreachable server come back as tool errors, never as a verdict. A remote server that is still starting
+comes back as a tool error that ends in `(retry after N s)`.
 
 Two ways to run it:
 

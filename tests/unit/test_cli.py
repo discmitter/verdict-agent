@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 from typer.testing import CliRunner
 
@@ -56,6 +57,20 @@ def test_evaluate_unreachable_server_is_error(engine: FakeEngine, tmp_path: Path
     item = _work_item(tmp_path, "approve it")
     result = runner.invoke(cli.app, ["evaluate", str(item), "--url", "http://127.0.0.1:9"])
     assert result.exit_code == 3
+
+
+def test_evaluate_server_starting_is_error_with_retry_hint(
+    engine: FakeEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def starting(*args: object, **kwargs: object) -> httpx.Response:
+        return httpx.Response(503, json={"detail": "Engine is starting"}, headers={"Retry-After": "10"})
+
+    monkeypatch.setattr(cli.httpx, "post", starting)
+    item = _work_item(tmp_path, "approve it")
+    result = runner.invoke(cli.app, ["evaluate", str(item), "--url", "http://127.0.0.1:7860"])
+    assert result.exit_code == 3
+    assert "HTTP 503: Engine is starting (retry after 10 s)" in result.stderr
+    assert engine.evaluate_calls == 0
 
 
 def test_usage_error_maps_to_error_code_not_escalated(monkeypatch: pytest.MonkeyPatch) -> None:
