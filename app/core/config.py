@@ -11,6 +11,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.core.language import normalize_language
 from app.core.scopes import normalize_scopes
+from app.schemas import MAX_CONTEXT_CHARS
 
 Provider = Literal["heuristic", "anthropic", "google", "cli"]
 # Multilingual (~50 languages), INT8: ~750 MB peak working set fits the 1 GiB demo container. See ADR-A11.
@@ -66,6 +67,15 @@ class Settings(BaseSettings):
     # Citations one document may take in a verdict (different headings of one file count together), so a
     # long document cannot fill every citation slot. Upper bound: the verdict's citation limit (6).
     max_citations_per_source: int = Field(default=2, ge=1, le=6)
+    # How much text reaches the model (ADR-A21). A request may carry MAX_CONTEXT_CHARS of context; the prompt
+    # gets the first PROMPT_CONTEXT_CHARS of it, and the verdict's `context_truncated_at` says when that cut.
+    prompt_context_chars: int = Field(default=20_000, ge=1_000, le=MAX_CONTEXT_CHARS)
+    retrieval_k: int = Field(default=4, ge=1, le=20)  # rule passages per retrieval query and tool search
+    retrieval_query_chars: int = Field(default=1_500, ge=100, le=20_000)  # leading context used as a query
+    snippet_chars: int = Field(default=600, ge=100, le=8_000)  # passage text per citation (one chunk)
+    # A rule document, or else the matched section, at most this long reaches the model whole instead of
+    # one chunk, so a short rule keeps its rationale and "how to apply". 0 = always one chunk.
+    section_chars: int = Field(default=2_000, ge=0, le=20_000)
     qdrant_url: str | None = None
     qdrant_api_key: SecretStr | None = None
     qdrant_path: str = "data/qdrant"

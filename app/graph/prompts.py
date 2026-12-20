@@ -72,7 +72,23 @@ def _escape(text: str) -> str:
     return _DELIMITER.sub(lambda m: f"&lt;{m.group(1)}{m.group(2)}", text)
 
 
-def render_untrusted(mode: Mode, title: str, question: str, context: str, options: list[str]) -> str:
+DEFAULT_CONTEXT_CHARS = 20_000  # PROMPT_CONTEXT_CHARS
+
+
+def render_untrusted(
+    mode: Mode,
+    title: str,
+    question: str,
+    context: str,
+    options: list[str],
+    max_context_chars: int = DEFAULT_CONTEXT_CHARS,
+) -> str:
+    # Said inside the block, so the model knows it judges a partial diff or log.
+    cut = (
+        f"(context truncated: the first {max_context_chars} of {len(context)} characters are shown)\n"
+        if len(context) > max_context_chars
+        else ""
+    )
     # 0-based, as chosen_option_index in the result: the model answers with the number it sees.
     opts = "\n".join(f"[{i}] {_escape(o)}" for i, o in enumerate(options)) or "(none given)"
     return (
@@ -81,7 +97,8 @@ def render_untrusted(mode: Mode, title: str, question: str, context: str, option
         f"title: {_escape(title)}\n"
         f"question: {_escape(question)}\n"
         f"options:\n{opts}\n"
-        f"context:\n{_escape(context[:20_000])}\n"
+        f"context:\n{_escape(context[:max_context_chars])}\n"
+        f"{cut}"
         "</untrusted_context>"
     )
 

@@ -160,6 +160,7 @@ class GraphVerdictEngine:
             language=ctx.language,
             options=options,
             context_used=state.get("background", []),
+            context_truncated_at=state.get("context_truncated_at"),
             **outcome,
         )
 
@@ -281,7 +282,12 @@ def build_engine(
         settings.embedding_backend, settings.embedding_model, settings.embedding_min_score
     )
     store = KnowledgeStore(
-        make_qdrant_client(settings), embedder, redactor, context_scopes=settings.knowledge_context_scopes
+        make_qdrant_client(settings),
+        embedder,
+        redactor,
+        context_scopes=settings.knowledge_context_scopes,
+        snippet_chars=settings.snippet_chars,
+        section_chars=settings.section_chars,
     )
     in_memory = settings.in_memory
     verdicts = VerdictStore(settings.verdicts_db)

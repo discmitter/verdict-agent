@@ -146,6 +146,17 @@ def cap_per_source(citations: list[Citation], per_source: int | None) -> list[Ci
     return kept
 
 
+def render_document(sections: Sequence[tuple[str, str]]) -> str:
+    """A document's stored chunks as Markdown: each section under its leaf heading, in original order."""
+    parts: list[str] = []
+    previous: str | None = None
+    for heading, text in sections:
+        new_section = heading and heading != previous  # a long section's later chunks share its heading
+        parts.append(f"## {heading.split(' > ')[-1]}\n{text}" if new_section else text)
+        previous = heading
+    return "\n\n".join(parts)
+
+
 def scope_filter(scopes: Sequence[str]) -> qm.Filter | None:
     """Qdrant filter for documents visible from any of `scopes`; None (no filter) when no scope is given.
 
@@ -171,11 +182,15 @@ class KnowledgeStore:
         embedder: Embedder,
         redactor: PIIRedactor | None = None,
         context_scopes: Sequence[str] = (),
+        snippet_chars: int = SNIPPET_CHARS,
+        section_chars: int = 0,
     ) -> None:
         self._client = client
         self._embedder = embedder
         self._redactor = redactor or PIIRedactor()
         self._context_scopes = list(context_scopes)  # documents there default to the `context` layer
+        self._snippet_chars = snippet_chars  # one chunk's text per citation (SNIPPET_CHARS)
+        self._section_chars = section_chars  # a rule document or section this short is cited whole; 0 = off
         self._lock = threading.RLock()
         self._reindex_lock = threading.Lock()  # one directory re-index at a time
         self.collection = f"knowledge_{embedder.name}_{embedder.dim}"
@@ -419,17 +434,44 @@ class KnowledgeStore:
                 break
             counts = Counter(c.source for c in kept)
             skip += sorted(s for s, n in counts.items() if n >= per_source and s not in skip)
-        return cap_per_source(found, per_source)[:k]
+        return self._whole_short_rules(cap_per_source(found, per_source)[:k])
 
-    @staticmethod
-    def _citation(payload: dict[str, Any], score: float) -> Citation:
+    def _citation(self, payload: dict[str, Any], score: float) -> Citation:
         return Citation(
             source=str(payload.get("source", "")),
             heading=str(payload.get("heading", "")),
-            snippet=str(payload.get("text", ""))[:SNIPPET_CHARS],
+            snippet=str(payload.get("text", ""))[: self._snippet_chars],
             score=round(float(score), 4),
             authority="context" if payload.get("authority") == "context" else "rule",
         )
+
+    def _whole_short_rules(self, hits: list[Citation]) -> list[Citation]:
+        """A rule document no longer than SECTION_CHARS is cited whole, once; else a section that fits.
+
+        A chunk cut at SNIPPET_CHARS often drops a rule's rationale or "how to apply". Bounded: at most
+        SECTION_CHARS of text per citation. Background (context layer) keeps one chunk per citation.
+        """
+        if self._section_chars <= 0:
+            return hits
+        whole: set[str] = set()
+        result: list[Citation] = []
+        for c in hits:  # best score first: a document cited whole keeps its best-matching citation
+            if c.authority != "rule":
+                result.append(c)
+                continue
+            if c.source in whole:
+                continue
+            sections = self.get_sections(c.source)
+            document = render_document(sections)
+            if len(document) <= self._section_chars:
+                whole.add(c.source)
+                result.append(c.model_copy(update={"snippet": document}))
+                continue
+            section = "\n\n".join(text for heading, text in sections if heading == c.heading)
+            if len(c.snippet) < len(section) <= self._section_chars:
+                c = c.model_copy(update={"snippet": section})
+            result.append(c)
+        return result
 
     def _scroll(
         self, source: str | None = None, scopes: Sequence[str] = (), layer: Authority | None = None
@@ -499,9 +541,7 @@ class KnowledgeStore:
 
     def get_document(self, source: str) -> str | None:
         sections = self.get_sections(source)
-        if not sections:
-            return None
-        return "\n\n".join(f"## {h.split(' > ')[-1]}\n{t}" if h else t for h, t in sections)
+        return render_document(sections) if sections else None
 
     def count(self) -> int:
         with self._lock:

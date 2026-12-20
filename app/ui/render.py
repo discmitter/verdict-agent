@@ -137,6 +137,11 @@ def render_badge(v: VerdictResult, configured_provider: str | None = None) -> st
         notes.append(("", f"<strong>Why a human:</strong> {html.escape(gate_summary(v.escalation_reason))}"))
     if v.injection_detected:
         notes.append(("warn", "<strong>⚠ Prompt-injection attempt detected</strong> in the input."))
+    if v.context_truncated_at:
+        shown = f"{v.context_truncated_at:,}"
+        notes.append(
+            ("warn", f"<strong>Context truncated:</strong> the model saw the first {shown} characters.")
+        )
     notes_html = "".join(f'<div class="note {css}">{text}</div>' for css, text in notes)
     return _stamp(v.decision.value.lower(), v.decision.value, f'<div class="meta">{meta}</div>', notes_html)
 

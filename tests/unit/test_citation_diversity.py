@@ -65,6 +65,9 @@ QUESTION = WorkItemContext(
 
 
 def _engine(settings_factory: Callable[..., Settings], docs: dict[str, str], **overrides: object) -> Any:
+    # section_chars=0 isolates the cap: LONG_DOC is under SECTION_CHARS, so by default it is cited whole, once
+    # (ADR-A21), which caps it on its own; see the last test.
+    overrides = {"section_chars": 0, **overrides}
     engine = build_engine(settings_factory(seed_on_startup=False, **overrides))
     engine.ingest_markdown(docs)
     return engine
@@ -97,3 +100,13 @@ async def test_one_relevant_document_still_grounds_the_verdict(
     v = await _engine(settings_factory, {"issues/long.md": LONG_DOC}).evaluate(QUESTION)
     assert [c.source for c in v.citations] == ["issues/long.md", "issues/long.md"]
     assert v.decision == Decision.APPROVED  # the cap never costs the grounding
+
+
+async def test_a_short_dominant_document_is_cited_whole_once_next_to_the_adr(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    docs = {"issues/long.md": LONG_DOC, "ADR-7-retries.md": ADR_DOC}
+    v = await _engine(settings_factory, docs, section_chars=2_000).evaluate(QUESTION)
+    assert [c.source for c in v.citations] == ["issues/long.md", "ADR-7-retries.md"]
+    assert "Retry note 7" in v.citations[0].snippet  # every section of it, in one citation
+    assert v.decision == Decision.APPROVED
