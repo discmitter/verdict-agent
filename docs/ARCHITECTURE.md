@@ -414,6 +414,27 @@ flowchart LR
   base. Verdicts recorded before this change have no stored options and take feedback without an index.
   Stats cover all verdicts ever stored; a time window is a later addition.
 
+### ADR-A17: Configurable ADR write-back on resolve
+
+- **Context:** resolving an escalation always wrote a fixed English ADR to `DATA_DIR/decisions/` and indexed
+  it. Projects with their own decision register (their own format, their own numbering) could not reuse it and
+  did not want a second copy in the knowledge base, and the resolve response did not say where the ADR went.
+- **Decision:** `ADR_WRITEBACK` (default true, the old behaviour) switches the file and the index off; the
+  ruling is still stored on the verdict and the rendered ADR returned in `adr_markdown`. `ADR_TEMPLATE_PATH`
+  points to a Python `string.Template` file filled with `safe_substitute`, so an unknown placeholder or a
+  stray `$` never fails a resolve. The template is read and checked at startup (readable, UTF-8, non-empty,
+  at most 64 KB, front matter not demoting the ruling below `rule`). The verdict gains `adr_source` (the
+  source id as indexed) and `adr_path` (the file written).
+- **Alternatives:** Jinja2 (loops and conditionals, but a new dependency and a template language that can
+  run expressions); a per-request switch on resolve (the policy belongs to the deployment, not to whoever
+  calls resolve); falling back to the built-in template when the file is bad (silently writes the wrong
+  format into a register).
+- **Trade-offs:** `string.Template` has no conditionals, so an empty value (no scopes, no recommendation)
+  renders as empty text. A bad template path stops the start instead of degrading. The output is rendered
+  from redacted values and still goes through ingest redaction, so the template cannot leak more than the
+  verdict holds; but whoever controls the template file controls the text of every ruling, like any other
+  operator setting. File name and folder (`decisions/<scope>/ADR-HUMAN-<id8>.md`) are not configurable.
+
 ### ADR-A6: Security boundaries
 
 - **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through

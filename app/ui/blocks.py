@@ -465,18 +465,18 @@ def _inbox_tab(
         _cooldown(limiter, request, "write", WRITES_PER_MINUTE)
         require_write_key(key, keys_factory())
         engine = engine_factory()
-        before = set(engine.list_documents())
         try:
             resolution = EscalationResolution(chosen_option=chosen.strip()[:500], note=note_v or "")
             verdict = engine.resolve_escalation(verdict_id, resolution)
         except (KeyError, ValueError) as exc:
             raise gr.Error(f"Could not resolve: {str(exc)[:200]}") from None
-        new_docs = sorted(set(engine.list_documents()) - before)
-        written = ", ".join(f"`{d}`" for d in new_docs) or "_(ADR updated in place)_"
-        return (
-            f"✅ Resolved **{verdict.title}** → _{resolution.chosen_option}_.\n\n"
-            f"Written back to the knowledge base as an ADR: {written}. Future verdicts will cite it."
+        written = (
+            f"Written back to the knowledge base as an ADR: `{verdict.adr_source}`. "
+            "Future verdicts will cite it."
+            if verdict.adr_source
+            else "Recorded on the verdict. ADR write-back is off, so the knowledge base is unchanged."
         )
+        return f"✅ Resolved **{verdict.title}** → _{resolution.chosen_option}_.\n\n{written}"
 
     inbox_view = [empty, ids, table, selected]
     table.select(on_row, inputs=ids, outputs=selected, **PRIVATE)

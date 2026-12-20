@@ -177,6 +177,19 @@ own URL before traffic moves, and the previous revision stays active.
 4. **Configuration rollback:** Container App secrets are not versioned, so record changes in the PR or ticket that
    motivated them.
 
+## Human rulings and ADR write-back
+
+- Default (`ADR_WRITEBACK=true`): each resolved escalation is indexed as a rule and written to
+  `DATA_DIR/decisions/<scope>/ADR-HUMAN-<id8>.md`. Files there are re-indexed on every start. The resolve
+  response and the verdict carry `adr_source` and `adr_path`.
+- `ADR_WRITEBACK=false`: rulings stay on the verdict only (no file, no index). Use it when the project keeps its
+  own decision register. Rulings written before the switch stay in `DATA_DIR/decisions/` and are still
+  re-indexed on start; delete those files (and re-ingest or restart) to drop them.
+- `ADR_TEMPLATE_PATH`: the template is read once at startup. A missing, empty, non-UTF-8 or over-64 KB file, or
+  front matter with `authority:` other than `rule`, stops the engine from starting (the API answers 503
+  `Engine unavailable`; the log names the reason). Fix the path or unset it, then restart. Template edits need a
+  restart. Unknown placeholders are left as text, so check a rendered ADR after changing the template.
+
 ## Rotating secrets
 
 | Secret | Where | How |

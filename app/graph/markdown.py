@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
+from string import Template
 
+from app.rag.chunker import front_matter
 from app.schemas import Citation, EscalationResolution, VerdictResult
+
+ADR_TEMPLATE_MAX_BYTES = 64_000
 
 
 def _sources(citations: list[Citation]) -> str:
@@ -104,3 +109,53 @@ def human_adr(verdict: VerdictResult, resolution: EscalationResolution, adr_id: 
         f"## Agent recommendation\n\n{verdict.chosen_option or 'none'}\n\n"
         f"## Sources\n\n{_sources(verdict.citations)}\n"
     )
+
+
+def human_adr_fields(verdict: VerdictResult, resolution: EscalationResolution, adr_id: str) -> dict[str, str]:
+    """Placeholders of an ADR_TEMPLATE_PATH template. Values are PII-redacted, like the verdict itself."""
+    return {
+        "adr_id": adr_id,
+        "verdict_id": verdict.id,
+        "title": verdict.title,
+        "mode": verdict.mode.value,
+        "decision": resolution.chosen_option,
+        "chosen_option": resolution.chosen_option,
+        "note": resolution.note,
+        "resolver": resolution.resolved_by,
+        "date": resolution.resolved_at.date().isoformat(),
+        "scope": verdict.scopes[0] if verdict.scopes else "",
+        "scopes": ", ".join(verdict.scopes),
+        "reasoning": verdict.reasoning,
+        "recommendation": verdict.chosen_option or "",
+        "escalation_reason": verdict.escalation_reason or "",
+        "sources": _sources(verdict.citations),
+    }
+
+
+def render_human_adr(
+    verdict: VerdictResult, resolution: EscalationResolution, adr_id: str, template: Template | None = None
+) -> str:
+    """The built-in ADR, or `template` filled in. Unknown placeholders stay as they are (safe_substitute)."""
+    if template is None:
+        return human_adr(verdict, resolution, adr_id)
+    return template.safe_substitute(human_adr_fields(verdict, resolution, adr_id))
+
+
+def load_adr_template(path: str | Path) -> Template:
+    """Read ADR_TEMPLATE_PATH at startup, so a bad path or template fails fast instead of on a resolve."""
+    try:
+        raw = Path(path).read_bytes()
+    except OSError as exc:
+        raise ValueError(f"ADR_TEMPLATE_PATH {path} cannot be read: {exc.strerror}") from None
+    if len(raw) > ADR_TEMPLATE_MAX_BYTES:
+        raise ValueError(f"ADR_TEMPLATE_PATH {path} exceeds {ADR_TEMPLATE_MAX_BYTES} bytes")
+    try:
+        text = raw.decode("utf-8").replace("\r\n", "\n")  # a template saved on Windows
+    except UnicodeDecodeError:
+        raise ValueError(f"ADR_TEMPLATE_PATH {path} is not valid UTF-8") from None
+    if not text.strip():
+        raise ValueError(f"ADR_TEMPLATE_PATH {path} is empty")
+    declared = front_matter(text).get("authority", "rule").strip().lower()
+    if declared != "rule":  # human rulings are rules (ADR-A12); a template must not demote them
+        raise ValueError(f"ADR_TEMPLATE_PATH {path} declares authority '{declared[:40]}'; rulings are rules")
+    return Template(text)

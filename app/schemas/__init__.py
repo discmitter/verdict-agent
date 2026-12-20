@@ -185,6 +185,12 @@ class VerdictResult(BaseModel):
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
     pr_comment_markdown: str = ""
     adr_markdown: str | None = None
+    adr_source: str | None = Field(
+        default=None, description="Knowledge-base source id the human ruling's ADR was indexed under."
+    )
+    adr_path: str | None = Field(
+        default=None, description="File the human ruling's ADR was written to (under DATA_DIR)."
+    )
     escalation_reason: str | None = None
     injection_detected: bool = False
     redactions: dict[str, int] = Field(default_factory=dict)

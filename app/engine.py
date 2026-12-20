@@ -51,7 +51,7 @@ class VerdictEngine(Protocol):
     def list_verdicts(self, *, escalated_only: bool = False, limit: int = 50) -> list[VerdictResult]: ...
 
     def resolve_escalation(self, verdict_id: str, resolution: EscalationResolution) -> VerdictResult:
-        """Record a human ruling and feed it back into the knowledge base as an ADR (learning loop)."""
+        """Record a human ruling; with ADR_WRITEBACK (default) also write and index it as an ADR."""
         ...
 
     def record_feedback(self, verdict_id: str, feedback: VerdictFeedback) -> VerdictResult:

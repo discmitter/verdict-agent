@@ -128,9 +128,12 @@ class FakeEngine:
         return items[:limit]
 
     def resolve_escalation(self, verdict_id: str, resolution: EscalationResolution) -> VerdictResult:
-        verdict = self.verdicts[verdict_id].model_copy(update={"resolution": resolution})
+        source = f"ADR-resolution-{verdict_id[:8]}.md"
+        verdict = self.verdicts[verdict_id].model_copy(
+            update={"resolution": resolution, "adr_source": source}
+        )
         self.verdicts[verdict_id] = verdict
-        self.documents[f"ADR-resolution-{verdict_id[:8]}.md"] = resolution.note
+        self.documents[source] = resolution.note
         return verdict
 
     def record_feedback(self, verdict_id: str, feedback: VerdictFeedback) -> VerdictResult:
