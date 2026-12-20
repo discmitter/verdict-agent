@@ -66,11 +66,13 @@ Run the printed `gh variable set` commands on your machine (`AZURE_CLIENT_ID`, `
 `AZURE_SUBSCRIPTION_ID`, `ACA_RESOURCE_GROUP`, `ACA_APP`). These are variables, not secrets: with OIDC there is
 no cloud password stored in GitHub at all.
 
-From now on every green push to `main` builds a new image, then **waits for your approval** (environment
-`production`, required reviewer; `SET_GH_VARS=1` creates it) before it rolls the app blue/green. Approve in
+From now on every green push to `main` builds a new image and runs the live evals on it (see below), then
+**waits for your approval** (environment `production`, required reviewer; `SET_GH_VARS=1` creates it) before
+it rolls the app blue/green. Approve in
 **Actions → the run → Review deployments**, or `gh api repos/<owner>/<repo>/actions/runs/<id>/pending_deployments
 -X POST -F 'environment_ids[]=<id>' -f state=approved -f comment=ok`.
-Manual deploy: **Actions → Deploy to Azure Container Apps → Run workflow**.
+Manual deploy: **Actions → Deploy to Azure Container Apps → Run workflow** (tick `skip_live_evals` only when
+the provider is down and the fix cannot wait).
 
 ### Pull requests get a preview
 
@@ -134,11 +136,26 @@ VERDICT_API_KEY=<printed key> uv run verdict evaluate examples/pr_decision.json 
 - **Render (free web service):** no card, but 512 MB RAM / 0.1 CPU and sleep after 15 min idle - tight for
   fastembed + Gradio. Deploy from the GHCR image; set `PORT=7860`.
 
-## Optional: live evals in GitHub Actions
+## Optional: live evals gate the deploy
 
-Add the repo secret `ANTHROPIC_API_KEY` (or `GOOGLE_API_KEY`). The **Live evals** workflow then runs every
-Monday and on demand, and uploads `eval-report.json` with accuracy, grounding, cost and latency for the real
-model. Without the secret it skips with a notice.
+The **Live evals** workflow runs the golden sets (English and Polish) through the real model before every
+deploy, every Monday and on demand. It uploads `eval-report.json` and `eval-report-pl.json` with accuracy,
+grounding, cost and latency. A failing gate stops the deploy. Use a separate key with its own quota (for
+Gemini, an API key in a separate Google Cloud project: quotas are per project, not per key), so the evals
+and the demo never use up each other's free tier.
+
+```bash
+# An environment only main may use: a workflow edited on a PR branch cannot read its secrets.
+gh api -X PUT repos/<owner>/<repo>/environments/live-evals \
+  --input - <<< '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+gh api -X POST repos/<owner>/<repo>/environments/live-evals/deployment-branch-policies -f name=main -f type=branch
+gh secret set GOOGLE_API_KEY --env live-evals --repo <owner>/<repo>    # hidden prompt; or ANTHROPIC_API_KEY
+gh variable set LIVE_EVAL_PROVIDER --body google --repo <owner>/<repo>  # optional, see below
+```
+
+Without any key the workflow skips with a notice and deploys go ahead ungated. `LIVE_EVAL_PROVIDER` picks the
+provider when both keys are set, and makes the gate mandatory: if its key goes missing, the deploy is
+blocked instead of silently skipping the evals.
 
 ## Running locally (Windows / macOS / Linux)
 

@@ -2,6 +2,8 @@ name: Deploy to Azure Container Apps
 
 # GitHub is the source of truth. After CI is green on main:
 #   1. build the image and push it to GHCR, tagged with the commit SHA (free for public repos);
+#      in parallel, run the live evals (live-evals.yml) on the same commit with the real model: a failing
+#      gate stops here, so a change that makes the model approve what it should escalate never deploys;
 #   2. if Azure is configured, wait for a human to approve the `production` environment, then blue/green:
 #      create a new revision with 0 % traffic, smoke-test it on its own URL, then move 100 % of traffic to
 #      it. A failing revision never receives users (zero downtime).
@@ -15,6 +17,11 @@ on:
     types: [completed]
     branches: [main]
   workflow_dispatch:
+    inputs:
+      skip_live_evals:
+        description: Deploy without the live evals gate (provider outage, urgent fix). Noted in the summary.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -75,9 +82,27 @@ jobs:
           done
           echo "run=true" >> "$GITHUB_OUTPUT"
 
+  live-evals:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && !inputs.skip_live_evals) ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
+    # Read-only: the evals get no package or Azure token, only the keys of the `live-evals` environment.
+    permissions:
+      contents: read
+    uses: ./.github/workflows/live-evals.yml
+    with:
+      ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+    secrets: inherit
+
   deploy:
-    needs: build
-    if: needs.build.outputs.azure == 'true'
+    needs: [build, live-evals]
+    # The live evals must pass. They may be missing only when a maintainer skipped them on a manual run.
+    if: >-
+      !cancelled() && needs.build.result == 'success' && needs.build.outputs.azure == 'true' &&
+      (needs.live-evals.result == 'success' ||
+       (needs.live-evals.result == 'skipped' && inputs.skip_live_evals))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Required reviewer: the job (and its Azure token) waits here until a maintainer approves the run.
@@ -91,6 +116,11 @@ jobs:
       group: aca-production
       cancel-in-progress: false
     steps:
+      - if: inputs.skip_live_evals
+        run: |
+          echo "::warning title=Live evals skipped::$GITHUB_ACTOR deployed without the live evals gate."
+          echo "### Deployed without the live evals gate (skipped by $GITHUB_ACTOR)" >> "$GITHUB_STEP_SUMMARY"
+
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
