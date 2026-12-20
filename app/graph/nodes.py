@@ -433,6 +433,7 @@ class VerdictNodes:
             reasoning=reasoning,
             actions=actions,
             citations=citations,
+            adr_writeback=self.settings.adr_writeback,
         )
         outcome = {
             "decision": Decision.ESCALATED,

@@ -135,3 +135,23 @@ def test_bad_template_fails_fast(
         load_adr_template(path)
     with pytest.raises(ValueError, match=re.escape(message)):
         build_engine(settings_factory(adr_template_path=str(path)))
+
+
+@pytest.mark.parametrize("writeback", [True, False])
+def test_escalation_comment_and_ui_say_where_the_ruling_goes(
+    settings_factory: Callable[..., Settings], tmp_path: Path, writeback: bool
+) -> None:
+    from app.ui.blocks import resolve_copy
+
+    engine, verdict_id = _escalated(settings_factory, tmp_path, adr_writeback=writeback)
+    comment = engine.get_verdict(verdict_id).pr_comment_markdown  # type: ignore[union-attr]
+    title, explanation, note_label = resolve_copy(writeback)
+    claims_adr = [
+        "stored as an ADR" in comment,
+        "writes an ADR" in title,
+        "as an ADR" in explanation,
+        "ADR" in note_label,
+    ]
+    assert claims_adr == [writeback] * 4
+    if not writeback:
+        assert "recorded on the verdict" in comment and "write-back is off" in explanation

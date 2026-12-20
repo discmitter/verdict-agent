@@ -51,6 +51,7 @@ def escalation_comment(
     reasoning: str,
     actions: list[str],
     citations: list[Citation],
+    adr_writeback: bool = True,
 ) -> str:
     if options:
         opts = "\n".join(
@@ -59,6 +60,7 @@ def escalation_comment(
     else:
         opts = "_No options were provided; the agent's recommendation is below._"
     rec = recommendation or "No safe recommendation: needs a human ruling."
+    stored = "stored as an ADR" if adr_writeback else "recorded on the verdict"
     return (
         "### verdict-agent: ESCALATED — human decision required\n\n"
         f"**Why escalated:** {reason}\n\n"
@@ -67,7 +69,7 @@ def escalation_comment(
         f"#### Recommendation\n{rec}\n\n{reasoning}\n\n"
         f"#### Suggested next steps\n{_bullets(actions)}\n\n"
         f"#### Evidence\n{_sources(citations)}\n\n"
-        "_Resolve this escalation in the verdict-agent control plane; the ruling is stored as an ADR._\n"
+        f"_Resolve this escalation in the verdict-agent control plane; the ruling is {stored}._\n"
     )
 
 
