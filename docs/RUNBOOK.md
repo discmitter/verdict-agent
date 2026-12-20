@@ -32,7 +32,8 @@ coverage. An escalation rate near 0% is a safety smell: check the live eval repo
   traces (`active`) and those configured but stopped by `TELEMETRY_ALLOWED=false` (`blocked`). On a private
   instance `active` must be `[]`. A non-empty `blocked` (also logged as `telemetry_blocked` at startup) means
   tracing keys or `LANGSMITH_TRACING` reached the container: nothing is sent, but find where they come from
-  and remove them.
+  and remove them. With the switch off, Gradio analytics and Hugging Face Hub telemetry are off as well
+  (`GRADIO_ANALYTICS_ENABLED=False`, `HF_HUB_DISABLE_TELEMETRY=1` in the process environment).
 - **Gradio UI** (`/`): recent verdicts, escalation queue, retrieval inspector (what the agent sees for a query).
 - **GitHub Actions**: CI eval summary per PR; the `live-evals` artifact gives model quality per deploy and per week.
 - **Logs:** structured JSON on stderr (`az containerapp logs show -n verdict-agent -g verdict-agent-rg --follow`; stdout is reserved for CLI output), correlated by `verdict_id`.

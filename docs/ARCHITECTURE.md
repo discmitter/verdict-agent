@@ -410,7 +410,11 @@ flowchart LR
   `TELEMETRY_ALLOWED=false` overrides both: `langfuse_callbacks` returns no handler before it looks at the
   keys, and `build_engine` calls `langsmith.configure(enabled=False)` before any model exists (if that call
   fails, the engine does not start: fail closed). Present keys are not ignored silently: a
-  `telemetry_blocked` warning at startup and `telemetry.blocked` in `/healthz`. The default stays `true`, so
+  `telemetry_blocked` warning at startup and `telemetry.blocked` in `/healthz`. The switch also turns off the
+  usage statistics libraries send on their own (no trace content, but a call home from a private host):
+  Gradio analytics, set before gradio is imported, and Hugging Face Hub telemetry on model downloads. A test
+  runs a verdict with `LANGSMITH_TRACING=true` and a key set and checks that no LangSmith tracer is created,
+  against a control run where one is. The default stays `true`, so
   existing deployments keep their tracing; private instances set `false`. Trade-off: `/healthz` is public and
   now says which exporters are configured (names only, never keys).
 - **Knowledge-base writes are admin-only (anti-poisoning):** the KB is the policy that drives decisions, so

@@ -97,7 +97,8 @@ switches to the $0 offline model when the day's spend is reached.
 
 Optional tracing: create a project on <https://cloud.langfuse.com> (Hobby) and add its keys. Traces include
 the redacted questions, context and diffs; on an instance where that must not leave the host, set
-`TELEMETRY_ALLOWED=false` instead, which keeps tracing off even if keys are inherited.
+`TELEMETRY_ALLOWED=false` instead, which keeps tracing off even if keys are inherited, and also turns off
+Gradio analytics and Hugging Face Hub telemetry.
 
 ```bash
 az containerapp secret set -n verdict-agent -g verdict-agent-rg --secrets lf-pk=<pk> lf-sk=<sk>

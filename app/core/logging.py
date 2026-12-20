@@ -73,6 +73,21 @@ def telemetry_status(settings: Settings) -> dict[str, Any]:
     }
 
 
+# Usage statistics that libraries send on their own (not trace content): Gradio's analytics when the UI is
+# built, Hugging Face Hub's telemetry on model downloads. They read these env vars at call or import time.
+LIBRARY_TELEMETRY_OFF = {"GRADIO_ANALYTICS_ENABLED": "False", "HF_HUB_DISABLE_TELEMETRY": "1"}
+
+
+def disable_library_telemetry(settings: Settings) -> None:
+    """With TELEMETRY_ALLOWED=false, switch off library usage statistics. Call before gradio is imported."""
+    if settings.telemetry_allowed:
+        return
+    os.environ.update(LIBRARY_TELEMETRY_OFF)
+    hub: Any = sys.modules.get("huggingface_hub.constants")
+    if hub is not None:  # already imported: it read the env var at import time
+        hub.HF_HUB_DISABLE_TELEMETRY = True
+
+
 def _disable_langsmith() -> None:
     try:
         import langsmith  # installed with langchain-core
@@ -88,6 +103,7 @@ def enforce_telemetry_policy(settings: Settings) -> dict[str, Any]:
     status = telemetry_status(settings)
     if not settings.telemetry_allowed:
         _disable_langsmith()
+        disable_library_telemetry(settings)
         if status["blocked"]:
             get_logger().warning(
                 "telemetry_blocked",
