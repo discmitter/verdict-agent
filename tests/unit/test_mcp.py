@@ -54,6 +54,7 @@ async def test_request_verdict_returns_an_actionable_summary(client: Client, eng
                     "options": ["yes", "no"],
                     "scopes": ["Payments"],
                     "exclude_sources": ["PRS/pr-121-*"],
+                    "context_scopes": ["Payments/PRs"],
                     "repo": "acme/shop",
                 },
             )
@@ -65,6 +66,7 @@ async def test_request_verdict_returns_an_actionable_summary(client: Client, eng
     assert approved["decision"] == "APPROVED" and approved["next_step"].startswith("Proceed")
     assert approved["citations"] == ["ADR-001-tech-stack.md § Libraries"]
     assert sent is not None and sent.scopes == ["payments"] and sent.exclude_sources == ["prs/pr-121-*"]
+    assert sent.context_scopes == ["payments/prs"] and approved["context_used"] == []
     assert sent.source.agent == "mcp" and sent.source.repo == "acme/shop"
     assert escalated["decision"] == "ESCALATED" and escalated["next_step"].startswith("Stop and ask")
 

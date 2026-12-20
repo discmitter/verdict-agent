@@ -22,6 +22,7 @@ agent hits an open question ──► verdict evaluate ──► 0 APPROVED  →
   "source": {"agent": "claude-code", "repo": "org/repo", "pr": "412"},
   "scopes": ["payments"],
   "exclude_sources": ["prs/pr-412-*"],
+  "context_scopes": ["payments/prs"],
   "allow_fallback": true
 }
 ```
@@ -32,6 +33,8 @@ agent hits an open question ──► verdict evaluate ──► 0 APPROVED  →
 case-insensitive, `*` also crosses folders) that must never be cited. Use it when the knowledge base holds the
 very PR, issue or task export the question comes from. Otherwise that document is the closest match to the
 question and "grounds" the verdict in the question itself. Its text belongs in `context`.
+`context_scopes` (optional) names the folders to take background from: PR descriptions, reviews, tasks.
+See [Knowledge layers](#knowledge-layers).
 `allow_fallback` (default `true`): with `false`, a failing model or a spent daily budget ends in `ESCALATED` with
 the cause in `escalation_reason`, instead of an answer from a fallback model. Either way, a verdict made by the
 offline heuristic is never `APPROVED`/`REJECTED` unless the operator set `HEURISTIC_MAY_RESOLVE=true`, and
@@ -65,6 +68,29 @@ knowledge/
   and `GET /api/v1/knowledge/search?q=...&scope=payments` shows what a scope would retrieve.
 - Scopes are about relevance, not access control: any API key can query any scope.
 
+### Knowledge layers
+
+Every document is a **rule** (ADRs, standards, a decision register, human rulings) or **context** (PR
+descriptions, open questions, model reviews, backlog tasks, bot comments). Only rules can ground a verdict.
+
+- Mark a document in its front matter, or set a default per folder with
+  `KNOWLEDGE_CONTEXT_SCOPES=payments/prs,payments/reviews`. Unmarked documents elsewhere are rules.
+
+  ```markdown
+  ---
+  authority: context
+  ---
+  # PR 412: retry the webhook client
+  ```
+
+- `scopes` says where to look for rules. `context_scopes` says where to take background from. Without
+  `context_scopes` no background is used, even if the folders hold context documents.
+- Background reaches the model in a separate block, marked as not rules, and comes back in `context_used`.
+  It never appears in `citations`, and it never satisfies the grounding gate: an answer found only in
+  background is ESCALATED (`no rule document above the score threshold; only additional context matched`).
+- `exclude_sources` applies to both layers.
+- `GET /api/v1/knowledge` and the search endpoint report each document's or hit's `authority`.
+
 ## Output: `VerdictResult` (key fields)
 
 | Field | Use |
@@ -72,7 +98,8 @@ knowledge/
 | `decision` | `APPROVED` / `REJECTED` / `ESCALATED` |
 | `chosen_option`, `recommended_actions` | What to do next |
 | `confidence`, `risk_level`, `escalation_reason` | Why it was (not) auto-resolved |
-| `citations[]` | Which ADR or runbook sections grounded the answer |
+| `citations[]` | Which rules (ADR, standard, runbook sections) grounded the answer |
+| `context_used[]` | Background from `context_scopes` shown to the model; never a basis |
 | `pr_comment_markdown` | Ready to post as a PR comment |
 | `adr_markdown` | Draft ADR for the decision (commit it to keep the knowledge base growing) |
 | `injection_detected`, `redactions` | Security signals |

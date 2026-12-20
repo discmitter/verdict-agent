@@ -38,6 +38,7 @@ flowchart LR
 - **Safe failure mode:** high risk, low confidence, malformed model output, injection attempts and internal errors all end in `ESCALATED`, never in a guess.
 - **Learning loop:** human rulings on escalations become ADRs in the knowledge base, so the same question is not escalated twice.
 - **Knowledge scopes (optional):** one service for the whole company, with the knowledge base split by folder per team, domain or project (`payments/`, `payments/checkout/`). A request with `"scopes": ["payments"]` answers from that folder, its sub-folders and the shared documents above it. Without `scopes` it searches everything. An unknown scope escalates instead of answering from someone else's rules.
+- **Rules vs. background:** documents are `rule` (ADRs, standards, decision registers) or `context` (PR descriptions, reviews, tasks), set in front matter or per folder. Only rules are cited and ground a verdict. Background from `context_scopes` reaches the model in a separate, labelled block, so an answer found only in a PR description escalates.
 - **Provider-agnostic:** Anthropic Claude (default), Google Gemini, or an offline deterministic heuristic model, with retry → fallback model → fallback provider.
 
 ## Engineering, not a prompt wrapper

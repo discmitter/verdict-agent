@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
+_META = re.compile(r"^([A-Za-z_][\w-]*)\s*:\s*(.*?)\s*$")
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,21 @@ def _strip_front_matter(text: str) -> str:
         if end != -1:
             return text[end + 4 :].lstrip("\n")
     return text
+
+
+def front_matter(text: str) -> dict[str, str]:
+    """Flat `key: value` pairs of a leading `---` block (keys lower-cased); nested YAML is ignored."""
+    text = text.replace("\r\n", "\n")
+    if not text.startswith("---\n"):
+        return {}
+    end = text.find("\n---", 4)
+    if end == -1:
+        return {}
+    meta: dict[str, str] = {}
+    for line in text[4:end].splitlines():
+        if match := _META.match(line):
+            meta[match.group(1).lower()] = match.group(2).strip("'\"")
+    return meta
 
 
 def _sections(text: str) -> list[tuple[str, str]]:

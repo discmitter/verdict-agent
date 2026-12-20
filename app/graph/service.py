@@ -142,6 +142,7 @@ class GraphVerdictEngine:
             usage=usage,
             latency_ms=round((perf_counter() - start) * 1000, 2),
             scopes=ctx.scopes,
+            context_used=state.get("background", []),
             **outcome,
         )
 
@@ -227,7 +228,9 @@ def build_engine(
     embedder = make_embedder(
         settings.embedding_backend, settings.embedding_model, settings.embedding_min_score
     )
-    store = KnowledgeStore(make_qdrant_client(settings), embedder, redactor)
+    store = KnowledgeStore(
+        make_qdrant_client(settings), embedder, redactor, context_scopes=settings.knowledge_context_scopes
+    )
     in_memory = settings.in_memory
     verdicts = VerdictStore(":memory:" if in_memory else settings.data_path / "verdicts.sqlite3")
     budget = BudgetGuard(settings.daily_budget_usd, None if in_memory else settings.data_path / "budget.json")

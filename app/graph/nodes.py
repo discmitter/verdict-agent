@@ -21,6 +21,7 @@ from app.schemas import Citation, Decision, Mode, RiskLevel, ToolCallRecord, Tra
 
 log = get_logger(__name__)
 MAX_CITATIONS = 6
+MAX_BACKGROUND = 4  # context-layer passages: own search, own limit, so they never displace rules
 
 
 class GraphState(TypedDict, total=False):
@@ -35,7 +36,8 @@ class GraphState(TypedDict, total=False):
     excluded_sources: list[str]  # documents matching the request's exclude_sources: never cited
     redactions: dict[str, int]
     injection_markers: list[str]
-    citations: list[Citation]
+    citations: list[Citation]  # rule layer: the basis for the decision and the grounding gate
+    background: list[Citation]  # context layer from context_scopes: shown to the model, never cited
     tool_results: list[ToolResult]
     draft: VerdictDraft | None
     usage: Annotated[list[Usage], operator.add]
@@ -89,10 +91,24 @@ def merge_citations(*groups: list[Citation], limit: int = MAX_CITATIONS) -> list
     return dedupe_citations([c for group in groups for c in group])[:limit]
 
 
+def _file_name(source: str) -> str:
+    return source.strip().split("/")[-1].lower()
+
+
 def select_citations(citations: list[Citation], cited_sources: list[str]) -> list[Citation]:
-    wanted = {s.strip().split("/")[-1].lower() for s in cited_sources}
-    chosen = [c for c in citations if c.source.split("/")[-1].lower() in wanted]
+    wanted = {_file_name(s) for s in cited_sources}
+    chosen = [c for c in citations if _file_name(c.source) in wanted]
     return (chosen or citations)[:5]
+
+
+def background_only_basis(
+    cited_sources: list[str], citations: list[Citation], background: list[Citation]
+) -> list[str]:
+    """Context-layer documents the model named as its basis, when it named no rule document at all."""
+    wanted = {_file_name(s) for s in cited_sources}
+    if not wanted or wanted & {_file_name(c.source) for c in citations}:
+        return []
+    return sorted({c.source for c in background if _file_name(c.source) in wanted})
 
 
 class VerdictNodes:
@@ -113,6 +129,7 @@ class VerdictNodes:
             options=state["options"],
             citations=state.get("citations", []),
             injection_markers=state.get("injection_markers", []),
+            background=state.get("background", []),
             system_prompt=prompts.SYSTEM_PROMPT,
             tool_results=state.get("tool_results", []),
             allow_fallback=state["ctx"].allow_fallback,
@@ -154,31 +171,42 @@ class VerdictNodes:
             " ".join(state["options"]),
             state["context"][:1500],
         ]
+        queries = [q for q in queries if q.strip()]
         scopes = state.get("scopes", [])
+        context_scopes = state["ctx"].context_scopes
         # Embedding (ONNX) + Qdrant are blocking: keep them off the event loop.
         unknown = [s for s in scopes if not await asyncio.to_thread(self.store.scope_exists, s)]
         excluded = await asyncio.to_thread(self.store.matching_sources, state["ctx"].exclude_sources)
-        groups = [
-            await asyncio.to_thread(self.store.search, q, k=4, scopes=scopes, exclude=excluded)
+        # Two searches with their own limits: a large context layer cannot push the rules out of the top-k.
+        rules = [
+            await asyncio.to_thread(self.store.search, q, k=4, scopes=scopes, exclude=excluded, layer="rule")
             for q in queries
-            if q.strip()
         ]
-        citations = merge_citations(*groups)
+        background = [
+            await asyncio.to_thread(
+                self.store.search, q, k=3, scopes=context_scopes, exclude=excluded, layer="context"
+            )
+            for q in (queries if context_scopes else [])
+        ]
+        citations = merge_citations(*rules)
+        context_used = merge_citations(*background, limit=MAX_BACKGROUND)
         top = f"top: {citations[0].source} ({citations[0].score:.2f})" if citations else "no grounding"
         where = f"scopes: {', '.join(scopes)}" if scopes else "whole knowledge base"
         return {
             "citations": citations,
             "unknown_scopes": unknown,
             "excluded_sources": excluded,
+            "background": context_used,
             "_detail": f"{len(citations)} citation(s); {top}; {where}"
             + (f"; unknown scope(s): {', '.join(unknown)}" if unknown else "")
+            + (f"; {len(context_used)} context passage(s)" if context_scopes else "")
             + (f"; excluded {len(excluded)} document(s)" if excluded else ""),
         }
 
     async def investigate(self, state: GraphState) -> dict[str, Any]:
         req = self._request(state)
         req.investigate_prompt = prompts.investigate_prompt(
-            self._untrusted(state), req.citations, self.settings.max_tool_iterations
+            self._untrusted(state), req.citations, self.settings.max_tool_iterations, req.background
         )
         toolkit = KnowledgeToolKit(
             self.store,
@@ -188,7 +216,12 @@ class VerdictNodes:
         )
         results, usage = await self.model.investigate(req, toolkit, self.settings.max_tool_iterations)
         results = results[: self.settings.max_tool_iterations * 4]  # hard bound regardless of the model
-        tool_citations = [c for r in results for c in r.citations if c.score >= self.store.min_score]
+        tool_citations = [
+            c
+            for r in results
+            for c in r.citations
+            if c.score >= self.store.min_score and c.authority == "rule"
+        ]
         records = [ToolCallRecord(name=r.name, args=r.args, result_summary=r.text[:200]) for r in results]
         return {
             "tool_results": results,
@@ -202,7 +235,9 @@ class VerdictNodes:
 
     async def decide(self, state: GraphState) -> dict[str, Any]:
         req = self._request(state)
-        req.decide_prompt = prompts.decide_prompt(self._untrusted(state), req.citations, req.tool_results)
+        req.decide_prompt = prompts.decide_prompt(
+            self._untrusted(state), req.citations, req.tool_results, req.background
+        )
         draft, usage = await self.model.decide(req)
         return {
             "draft": draft,
@@ -223,7 +258,14 @@ class VerdictNodes:
         if state.get("unknown_scopes"):
             reasons.append(f"unknown knowledge scope(s): {', '.join(state['unknown_scopes'])}")
         if not state.get("citations"):
-            reasons.append("insufficient grounding: no knowledge base citation above the score threshold")
+            reasons.append(
+                "insufficient grounding: no rule document above the score threshold"
+                + (
+                    "; only additional context matched, which is never a basis"
+                    if state.get("background")
+                    else ""
+                )
+            )
         if draft is not None:
             if draft.decision == Decision.ESCALATED:
                 summary = textwrap.shorten(draft.reasoning, 200, placeholder="…").rstrip(".")
@@ -234,6 +276,12 @@ class VerdictNodes:
                     0,
                     f"decided by the offline heuristic model{why}, which may only escalate "
                     f"(HEURISTIC_MAY_RESOLVE=false); its recommendation: {draft.decision.value}",
+                )
+            elif basis := background_only_basis(
+                draft.cited_sources, state.get("citations", []), state.get("background", [])
+            ):
+                reasons.append(
+                    f"no basis in rules: the model cited only additional context ({', '.join(basis)})"
                 )
             if draft.risk_level == RiskLevel.HIGH:
                 reasons.append("risk level HIGH")

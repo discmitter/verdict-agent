@@ -25,7 +25,10 @@ def _list_items(text: str) -> list[str]:
 
 
 class KnowledgeToolKit:
-    """Tools bound to one request: the store, its (redacted) context, scopes and excluded documents."""
+    """Tools bound to one request: the store, its (redacted) context, scopes and excluded documents.
+
+    They read the rule layer only: their results can become citations, and background never may.
+    """
 
     def __init__(
         self,
@@ -72,7 +75,7 @@ class KnowledgeToolKit:
 
     # ---- tools -----------------------------------------------------------------------------------
     def search_knowledge_base(self, query: str) -> ToolResult:
-        hits = self._store.search(query, k=4, scopes=self._scopes, exclude=self._exclude)
+        hits = self._store.search(query, k=4, scopes=self._scopes, exclude=self._exclude, layer="rule")
         lines = [
             f"- [{c.source} § {c.heading.split(' > ')[-1]}] ({c.score:.2f}) {c.snippet[:300]}" for c in hits
         ]
@@ -81,7 +84,7 @@ class KnowledgeToolKit:
 
     def _documents(self) -> list[str]:
         """Visible documents, best match first: a team's own ADR-001 wins over the company-wide one."""
-        visible = self._store.list_documents(scopes=self._scopes)
+        visible = self._store.list_documents(scopes=self._scopes, layer="rule")
         return sorted((d for d in visible if d not in self._exclude), key=self._rank)
 
     def _rank(self, source: str) -> tuple[int, int, str]:
@@ -155,7 +158,7 @@ class KnowledgeToolKit:
         source = by_name if wanted & set(tokenize(by_name.removesuffix(".md"))) else None
         hits: list[Citation] = []
         if source is None:
-            found = self._store.search(service, k=8, scopes=self._scopes, exclude=self._exclude)
+            found = self._store.search(service, k=8, scopes=self._scopes, exclude=self._exclude, layer="rule")
             hits = [c for c in found if c.source in runbooks]
             source = hits[0].source if hits else None
         if source is None:

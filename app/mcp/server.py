@@ -49,7 +49,10 @@ class VerdictSummary(BaseModel):
     reasoning: str
     recommended_actions: list[str]
     escalation_reason: str | None
-    citations: list[str] = Field(description="Knowledge base sections the verdict relied on")
+    citations: list[str] = Field(description="Knowledge base rules the verdict relied on")
+    context_used: list[str] = Field(
+        default_factory=list, description="Background shown to the model (not rules, never a basis)"
+    )
     scopes: list[str]
     pr_comment_markdown: str
 
@@ -59,11 +62,16 @@ class KnowledgeHit(BaseModel):
     section: str
     score: float
     snippet: str
+    authority: str = Field(default="rule", description="rule (a basis for decisions) or context (background)")
 
 
 class ScopeInfo(BaseModel):
     scope: str = Field(description='Folder path; "" is the company-wide root')
     documents: int = Field(description="Documents in this scope and below it")
+
+
+def _section(c: Citation) -> str:
+    return f"{c.source} § {c.heading.split(' > ')[-1]}" if c.heading else c.source
 
 
 def summarize(v: VerdictResult) -> VerdictSummary:
@@ -77,9 +85,8 @@ def summarize(v: VerdictResult) -> VerdictSummary:
         reasoning=v.reasoning,
         recommended_actions=v.recommended_actions,
         escalation_reason=v.escalation_reason,
-        citations=[
-            f"{c.source} § {c.heading.split(' > ')[-1]}" if c.heading else c.source for c in v.citations
-        ],
+        citations=[_section(c) for c in v.citations],
+        context_used=[_section(c) for c in v.context_used],
         scopes=v.scopes,
         pr_comment_markdown=v.pr_comment_markdown,
     )
@@ -192,6 +199,13 @@ def build_server(backend: Backend) -> MCPServer:
                 "export the question came from: prs/pr-121-*)"
             ),
         ] = [],  # noqa: B006
+        context_scopes: Annotated[
+            list[str],
+            Field(
+                description="Scopes to take background from (PR descriptions, reviews, tasks): shown to "
+                "the verdict model as additional information, never as a basis for the decision"
+            ),
+        ] = [],  # noqa: B006
         repo: Annotated[str | None, Field(description="Repository, for the audit trail")] = None,
         pr: Annotated[str | None, Field(description="Pull request or task id, for the audit trail")] = None,
     ) -> VerdictSummary:
@@ -209,6 +223,7 @@ def build_server(backend: Backend) -> MCPServer:
                 options=options,
                 scopes=scopes,
                 exclude_sources=exclude_sources,
+                context_scopes=context_scopes,
                 source=SourceRef(agent="mcp", repo=repo, pr=pr),
             )
         except ValidationError as exc:
@@ -235,6 +250,7 @@ def build_server(backend: Backend) -> MCPServer:
                 section=c.heading.split(" > ")[-1],
                 score=round(c.score, 3),
                 snippet=" ".join(c.snippet.split())[:400],
+                authority=c.authority,
             )
             for c in hits
         ]

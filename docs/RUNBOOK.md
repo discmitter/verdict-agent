@@ -110,6 +110,9 @@ verify anyway).
   `uv run verdict ingest ./vault --url https://<app-fqdn>` (re-ingesting the same file replaces its chunks).
 - Check retrieval in the UI's retrieval inspector, or with
   `GET /api/v1/knowledge/search?q=...`.
+- After changing `KNOWLEDGE_CONTEXT_SCOPES`, re-ingest: the layer (`rule` / `context`) is stored per chunk at
+  ingest time. The seed folder is re-indexed on start, external knowledge bases are not. Check the `authority`
+  column in `GET /api/v1/knowledge` (ADR-A12).
 - After changing `EMBEDDING_MODEL` (or the backend), the service builds a new collection
   (`knowledge_fastembed-<model-slug>_<dim>`) and re-seeds it. The old collection stays untouched, so switching
   back is instant. Delete the old one once you are sure, to free disk or Qdrant Cloud quota. Re-ingest external
