@@ -93,6 +93,20 @@ it, so `""` holds the total. `rules` and `context` split `documents` by [layer](
 
 A scope with `rules: 0` holds only background: name it in `context_scopes`, not in `scopes`.
 
+### Folder and file names
+
+Knowledge-base folders and files do not need ASCII slugs: `zespół/_wspólne/Decyzje-ąę.md` works as it is.
+
+- A scope segment and an uploaded file name start with a Unicode letter, a digit or `_`, then may also contain
+  `.`, `-`, spaces and combining marks. Segments are at most 64 characters, scopes 200, file names 154.
+- Rejected: `/` and `\` inside a name (a scope uses `/` only between segments), `..`, a leading `.` or `-`,
+  control and invisible format characters (NUL, zero-width space, right-to-left override) and look-alike
+  slashes such as `∕` or `／`. `POST /api/v1/knowledge` takes bare `*.md` file names only, no paths.
+- Names are NFC-normalised before they are validated or stored, so a decomposed `ą` (macOS file systems, some
+  clients) and the composed `ą` give the same scope and the same document path.
+- Scopes are lower-cased with Unicode rules (`Zespół` → `zespół`); document paths keep their case.
+  `exclude_sources` patterns are matched the same way.
+
 ### Knowledge layers
 
 Every document is a **rule** (ADRs, standards, a decision register, human rulings) or **context** (PR

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import threading
+import unicodedata
 import uuid
 from collections import defaultdict
 from collections.abc import Sequence
@@ -51,8 +52,10 @@ def make_qdrant_client(settings: Settings) -> QdrantClient:
 
 
 def normalize_source(path: str) -> str | None:
-    """Return a safe relative posix path for a Markdown file, or None if the path is unacceptable."""
-    cleaned = path.replace("\\", "/").strip().lstrip("/")
+    """Return a safe relative posix path (NFC) for a Markdown file, or None if the path is unacceptable."""
+    cleaned = unicodedata.normalize("NFC", path.replace("\\", "/").strip().lstrip("/"))
+    if any(unicodedata.category(c) == "Cc" for c in cleaned):
+        return None
     parts = [p for p in PurePosixPath(cleaned).parts if p not in ("", ".")]
     if not parts or ".." in parts or not parts[-1].lower().endswith(_MD_SUFFIXES):
         return None

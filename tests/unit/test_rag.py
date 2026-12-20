@@ -114,6 +114,8 @@ def test_normalize_source() -> None:
     assert normalize_source("\\kb\\ADR-1.md") == "kb/ADR-1.md"
     assert normalize_source("./x/../y.md") is None
     assert normalize_source("readme.txt") is None
+    assert normalize_source("Zespo\u0301ł/a\u0328.md") == "Zespół/ą.md"  # NFD file names map to NFC
+    assert normalize_source("a\x00b.md") is None
 
 
 def test_document_stats_titles_kinds_and_counts() -> None:
@@ -156,6 +158,32 @@ def test_normalize_scope_and_scope_of() -> None:
     assert scope_of("payments/decisions/ADR-HUMAN-1.md") == "payments"
     assert scope_of("decisions/ADR-HUMAN-2.md") == scope_of("ADR-1.md") == ""
     assert scope_tree("a/b/c") == ["a", "a/b", "a/b/c"] and scope_tree("") == []
+
+
+def test_scopes_accept_unicode_letters_and_a_leading_underscore() -> None:
+    assert normalize_scope("Zespół/_Wspólne") == "zespół/_wspólne"
+    assert normalize_scope("decyzje-ąę") == "decyzje-ąę" and normalize_scope("Straße") == "straße"
+    nfd = "zespo\u0301ł/_wspo\u0301lne"  # decomposed ó, as macOS file systems store it
+    assert normalize_scope(nfd) == normalize_scope("zespół/_wspólne") == "zespół/_wspólne"
+    assert normalize_scope("İstanbul") == "i\u0307stanbul"  # lower() leaves a combining mark: still valid
+    bad_scopes = (".hidden", "-x", "a/.b", "a\x00b", "a\u200bb", "a\u2215b", "a\uff0fb", "a/../b", "ą/..")
+    for bad in bad_scopes:
+        with pytest.raises(ValueError):
+            normalize_scope(bad)
+    assert scope_of("Zespo\u0301ł/_wspólne/ADR-1.md") == "zespół/_wspólne"
+    assert normalize_excludes(["PRS/Zmiana-A\u0328*"]) == ["prs/zmiana-ą*"]
+    assert is_excluded("prs/ZMIANA-Ą.md", normalize_excludes(["prs/zmiana-a\u0328*"]))
+
+
+def test_unicode_scope_matches_documents_from_a_unicode_folder() -> None:
+    store = _store()
+    nfd_folder = "Zespo\u0301ł/_wspo\u0301lne"
+    store.ingest({f"{nfd_folder}/Decyzje-ąę.md": "# Decyzja\n\nWspólne zasady zespołu.", "other/x.md": "# X"})
+    expected = "Zespół/_wspólne/Decyzje-ąę.md"
+    assert store.list_documents(scopes=[normalize_scope("zespół/_wspólne")]) == [expected]
+    assert store.list_documents(scopes=[normalize_scope("ZESPÓŁ")]) == [expected]
+    assert store.scope_exists("zespół/_wspólne")
+    assert {s.source: s.scope for s in store.document_stats()}[expected] == "zespół/_wspólne"
 
 
 def test_scopes_see_their_subtree_and_the_folders_above() -> None:

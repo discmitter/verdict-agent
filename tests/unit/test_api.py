@@ -129,12 +129,34 @@ def test_upload_accepts_markdown(client: TestClient, engine: FakeEngine) -> None
 
 
 @pytest.mark.parametrize(
-    "name", ["notes.txt", "../evil.md", "..\\evil.md", "a/b.md", ".hidden.md", "x.md.exe"]
+    "name",
+    [
+        "notes.txt",
+        "../evil.md",
+        "..\\evil.md",
+        "a/b.md",
+        ".hidden.md",
+        "x.md.exe",
+        "-evil.md",
+        "evil\u2215x.md",  # division slash
+        "evil\uff0fx.md",  # fullwidth solidus
+        "evil\u202ex.md",  # right-to-left override
+    ],
 )
 def test_upload_rejects_non_markdown_and_traversal(client: TestClient, engine: FakeEngine, name: str) -> None:
     r = client.post("/api/v1/knowledge", files=[("files", (name, b"# x", "text/markdown"))], headers=AUTH)
     assert r.status_code == 422
     assert not any("evil" in d for d in engine.documents)
+
+
+def test_upload_accepts_unicode_names_in_nfc(client: TestClient, engine: FakeEngine) -> None:
+    nfd = "Decyzje-a\u0328e\u0328.md"  # decomposed ą/ę, as a macOS client may send it
+    files = [("files", (n, b"# x", "text/markdown")) for n in ("Decyzje-ąę.md", "_wspólne.md", nfd)]
+    data = {"scope": "Zespo\u0301ł/_wspólne"}
+    r = client.post("/api/v1/knowledge", files=files, data=data, headers=AUTH)
+    assert r.status_code == 200
+    uploaded = sorted(d for d in engine.documents if d.startswith("zesp"))
+    assert uploaded == ["zespół/_wspólne/Decyzje-ąę.md", "zespół/_wspólne/_wspólne.md"]
 
 
 def test_upload_rejects_oversized_file(client: TestClient) -> None:
@@ -307,6 +329,9 @@ def test_upload_into_a_scope_and_search_within_scopes(client: TestClient, engine
     r = client.get("/api/v1/knowledge/search?q=charges&scope=payments&scope=Mobile", headers=AUTH)
     assert r.status_code == 200 and engine.last_search_scopes == ["payments", "mobile"]
     assert client.get("/api/v1/knowledge/search?q=x&scope=..", headers=AUTH).status_code == 422
+    r = client.get("/api/v1/knowledge/search", params={"q": "x", "scope": "Zespół/_Wspólne"}, headers=AUTH)
+    assert r.status_code == 200 and engine.last_search_scopes == ["zespół/_wspólne"]
+    assert client.get("/api/v1/knowledge/search?q=x&scope=a/.b", headers=AUTH).status_code == 422
 
 
 def test_verdict_scopes_are_validated_and_passed_through(client: TestClient, engine: FakeEngine) -> None:

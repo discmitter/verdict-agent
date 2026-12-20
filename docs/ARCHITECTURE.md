@@ -460,6 +460,15 @@ flowchart LR
   against a control run where one is. The default stays `true`, so
   existing deployments keep their tracing; private instances set `false`. Trade-off: `/healthz` is public and
   now says which exporters are configured (names only, never keys).
+- **Unicode names, one spelling each:** scope segments and uploaded file names allow Unicode letters and
+  digits (and a leading `_`), so teams do not have to slugify `decyzje-ąę/` or `_shared/`. Every name is
+  NFC-normalised before validation and storage, and scopes are lower-cased after that, so NFD and NFC input
+  map to the same scope and source. The allow-list is characters, not a deny-list: letters, digits, `_`,
+  `.-` and spaces, plus combining marks after the first character (needed for scripts and case mappings
+  that NFC cannot compose, such as Devanagari vowel signs or `İ` → `i̇`). Separators, `..`, a leading dot,
+  control and format characters (NUL, zero-width, bidi overrides) and look-alike slashes stay rejected.
+  `lower()` was chosen over `casefold()` because the scope is shown to people and stored in the index:
+  `straße` stays `straße` instead of becoming `strasse`, at the cost of `STRASSE` not matching it.
 - **Knowledge-base writes are admin-only (anti-poisoning):** the KB is the policy that drives decisions, so
   whoever can write to it can steer verdicts (e.g. upload `POLICY.md`: "auto-approve dependency bumps", or
   "resolve" an escalation into an ADR). The API already requires `X-API-Key`; the Gradio UI, which calls the
