@@ -157,6 +157,7 @@ class VerdictNodes:
             system_prompt=prompts.SYSTEM_PROMPT,
             tool_results=state.get("tool_results", []),
             allow_fallback=state["ctx"].allow_fallback,
+            allowed_engines=state["ctx"].allowed_engines,
         )
 
     @staticmethod

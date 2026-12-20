@@ -88,6 +88,7 @@ class DecisionRequest:
     decide_prompt: str = ""
     tool_results: list[ToolResult] = field(default_factory=list)
     allow_fallback: bool = True  # False: a failing model escalates instead of handing over to a fallback
+    allowed_engines: list[str] = field(default_factory=list)  # CLI engines this verdict may use; [] = any
 
 
 class DecisionModel(Protocol):

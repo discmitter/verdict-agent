@@ -72,6 +72,8 @@ class GraphVerdictEngine:
     # ---- evaluation ------------------------------------------------------------------------------
     def _select_model(self, ctx: WorkItemContext) -> tuple[DecisionModel, list[str]]:
         notes = list(self._model_notes)
+        if ctx.allowed_engines and self._model.provider != "cli":
+            notes.append("allowed_engines ignored: not a cli provider")
         if self._model.provider not in UNMETERED_PROVIDERS and self.budget.exceeded():
             model = self._fallback if ctx.allow_fallback else self._budget_spent
             return model, [*notes, "budget_exceeded"]

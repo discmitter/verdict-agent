@@ -158,14 +158,26 @@ class CliDecisionModel:
         return [], Usage(provider=self.provider, model=self.model, billing="subscription")
 
     def _select(self, req: DecisionRequest) -> tuple[CliEngine, str]:
-        """The first configured engine that is installed. No engine at all is never a silent fallback."""
+        """The first configured engine the request allows and that is installed.
+
+        No usable engine raises ModelUnavailableError: the verdict escalates, it never silently falls back.
+        """
         if not self._engines:
             raise ModelUnavailableError("no CLI engine is configured (CLI_ENGINES)")
-        for engine in self._engines:
+        allowed = set(req.allowed_engines)
+        candidates = [e for e in self._engines if not allowed or e.name in allowed]
+        if not candidates:
+            configured = ", ".join(e.name for e in self._engines)
+            raise ModelUnavailableError(
+                f"none of the allowed engines ({', '.join(req.allowed_engines)}) is configured "
+                f"(CLI_ENGINES: {configured})"
+            )
+        for engine in candidates:
             if executable := engine.executable():
                 return engine, executable
-        missing = ", ".join(f"{e.name} (`{e.command}` not found)" for e in self._engines)
-        raise ModelUnavailableError(f"no CLI engine is available: {missing}")
+        missing = ", ".join(f"{e.name} (`{e.command}` not found)" for e in candidates)
+        which = "allowed " if allowed else ""
+        raise ModelUnavailableError(f"no {which}CLI engine is available: {missing}")
 
     async def decide(self, req: DecisionRequest) -> tuple[VerdictDraft, Usage]:
         engine, executable = self._select(req)

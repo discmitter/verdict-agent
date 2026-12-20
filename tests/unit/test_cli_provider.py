@@ -426,3 +426,61 @@ def test_billing_merges_to_the_most_expensive_kind() -> None:
     api = Usage(provider="anthropic", cost_usd=0.01, billing="api")
     assert add_usage(Usage(), cli).billing == "subscription"
     assert add_usage(cli, api).billing == "api" and add_usage(cli, Usage()).engine == "claude"
+
+
+# ---------------------------------------------------------------- shared plan limits: allowed_engines
+
+
+def _two_engines(
+    settings_factory: Callable[..., Settings], runner: FakeRunner, gemini_command: str = sys.executable
+) -> GraphVerdictEngine:
+    settings = settings_factory(llm_provider="cli", heuristic_may_resolve=False)
+    gemini = GeminiCliEngine(CliEngineSettings(command=gemini_command))
+    model = CliDecisionModel(
+        [ClaudeCodeEngine(INSTALLED), gemini], runner=runner, offline_fallback=HeuristicDecisionModel()
+    )
+    return build_engine(settings, model=model)
+
+
+async def test_allowed_engines_pick_the_engine(settings_factory: Callable[..., Settings]) -> None:
+    runner = FakeRunner(json.dumps({"response": GOOD}))
+    v = await _two_engines(settings_factory, runner).evaluate(
+        TENACITY.model_copy(update={"allowed_engines": ["gemini"]})
+    )
+    assert v.decision == Decision.APPROVED and v.usage.engine == "gemini"
+    assert "--approval-mode" in runner.calls[0]["argv"]
+
+
+async def test_no_allowed_engine_configured_escalates(settings_factory: Callable[..., Settings]) -> None:
+    runner = FakeRunner()
+    v = await _two_engines(settings_factory, runner).evaluate(
+        TENACITY.model_copy(update={"allowed_engines": ["codex"]})
+    )
+    assert v.decision == Decision.ESCALATED and runner.calls == []
+    assert v.escalation_reason == (
+        "none of the allowed engines (codex) is configured (CLI_ENGINES: claude, gemini)"
+    )
+    assert v.usage.fallback_reason is None  # never a silent fallback to the heuristic
+
+
+async def test_allowed_engine_not_installed_escalates(settings_factory: Callable[..., Settings]) -> None:
+    runner = FakeRunner()
+    engine = _two_engines(settings_factory, runner, gemini_command="verdict-no-such-gemini")
+    v = await engine.evaluate(TENACITY.model_copy(update={"allowed_engines": ["gemini"]}))
+    assert v.decision == Decision.ESCALATED and runner.calls == []
+    assert v.escalation_reason == (
+        "no allowed CLI engine is available: gemini (`verdict-no-such-gemini` not found)"
+    )
+
+
+def test_allowed_engines_are_normalized_and_validated() -> None:
+    data = TENACITY.model_dump()
+    ctx = WorkItemContext.model_validate({**data, "allowed_engines": [" Claude ", "claude", "gemini"]})
+    assert ctx.allowed_engines == ["claude", "gemini"]
+    with pytest.raises(ValueError, match="invalid engine name"):
+        WorkItemContext.model_validate({**data, "allowed_engines": ["../claude"]})
+
+
+async def test_allowed_engines_are_noted_as_ignored_by_api_providers(engine: GraphVerdictEngine) -> None:
+    v = await engine.evaluate(TENACITY.model_copy(update={"allowed_engines": ["claude"]}))
+    assert "allowed_engines ignored: not a cli provider" in v.trace[0].detail
