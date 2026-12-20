@@ -13,7 +13,7 @@ from mcp import Client, StdioServerParameters
 from mcp.server.mcpserver.exceptions import ToolError
 
 from app.mcp.server import LocalBackend, RemoteBackend, build_server, scope_counts
-from app.schemas import ScopeInfo, WorkItemContext
+from app.schemas import ScopeInfo, VerdictFeedback, WorkItemContext
 from tests.unit.fakes import FakeEngine
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,7 +37,7 @@ def _structured(result: Any) -> Any:
 async def test_tools_are_listed_with_descriptions_and_hints(client: Client) -> None:
     async with client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
-    assert set(tools) == {"request_verdict", "search_knowledge", "list_scopes"}
+    assert set(tools) == {"request_verdict", "search_knowledge", "list_scopes", "record_feedback"}
     assert "ESCALATED" in (tools["request_verdict"].description or "")
     assert "scopes" in tools["request_verdict"].input_schema["properties"]
     assert tools["search_knowledge"].annotations and tools["search_knowledge"].annotations.read_only_hint
@@ -79,6 +79,34 @@ async def test_invalid_input_is_a_tool_error_not_a_verdict(client: Client, engin
             "request_verdict", {"title": "t", "question": "q", "scopes": ["../x"]}
         )
     assert result.is_error and engine.evaluate_calls == 0
+
+
+async def test_record_feedback_tool(client: Client, engine: FakeEngine) -> None:
+    async with client:
+        verdict = _structured(
+            await client.call_tool(
+                "request_verdict", {"title": "risky", "question": "q?", "options": ["a", "b"]}
+            )
+        )
+        receipt = _structured(
+            await client.call_tool(
+                "record_feedback",
+                {"verdict_id": verdict["id"], "outcome": "override", "chosen_option_index": 1},
+            )
+        )
+        unknown = await client.call_tool("record_feedback", {"verdict_id": "nope", "outcome": "agree"})
+        bad_index = await client.call_tool(
+            "record_feedback", {"verdict_id": verdict["id"], "outcome": "agree", "chosen_option_index": 4}
+        )
+    assert receipt == {
+        "id": verdict["id"],
+        "decision": "ESCALATED",
+        "outcome": "override",
+        "chosen_option": "b",
+    }
+    feedback = engine.verdicts[verdict["id"]].feedback
+    assert feedback is not None and feedback.given_by == "mcp"
+    assert unknown.is_error and bad_index.is_error
 
 
 async def test_search_and_list_scopes(client: Client, engine: FakeEngine) -> None:
@@ -123,6 +151,8 @@ async def test_remote_backend_forwards_to_the_rest_api() -> None:
         seen.append(request)
         if request.url.path.endswith("/verdicts"):
             return httpx.Response(200, json=verdict)
+        if request.url.path.endswith("/verdicts/abc/feedback"):
+            return httpx.Response(200, json={**verdict, "feedback": json.loads(request.content)})
         if request.url.path.endswith("/knowledge/search"):
             return httpx.Response(
                 200, json=[{"source": "a.md", "heading": "H", "snippet": "s", "score": 0.5}]
@@ -136,6 +166,9 @@ async def test_remote_backend_forwards_to_the_rest_api() -> None:
     assert json.loads(seen[0].content)["scopes"] == ["payments"] and seen[0].headers["X-API-Key"] == key
     assert (await backend.search("q", 3, ["payments", "mobile"]))[0].source == "a.md"
     assert seen[1].url.params.get_list("scope") == ["payments", "mobile"]
+    recorded = await backend.record_feedback("abc", VerdictFeedback(outcome="agree"))
+    assert recorded.feedback is not None and recorded.feedback.outcome == "agree"
+    assert seen[2].method == "POST"
     with pytest.raises(ToolError, match="HTTP 401"):
         await backend.document_stats()
 

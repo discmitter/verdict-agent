@@ -1,4 +1,8 @@
-"""SQLite stores (stdlib sqlite3, lock-protected): verdicts (one JSON column each) and Idempotency-Keys."""
+"""SQLite stores (stdlib sqlite3, lock-protected): verdicts (one JSON column each) and Idempotency-Keys.
+
+Feedback lives in its own table (one row per verdict, latest wins), so rewriting a verdict (resolve) never
+loses feedback recorded meanwhile, and agreement stats are one GROUP BY.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +11,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.schemas import Decision, VerdictResult
+from app.schemas import Decision, FeedbackStats, RecordedFeedback, VerdictResult
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS verdicts (
@@ -18,6 +22,22 @@ CREATE TABLE IF NOT EXISTS verdicts (
 );
 CREATE INDEX IF NOT EXISTS idx_verdicts_created ON verdicts(created_at);
 """
+_FEEDBACK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS verdict_feedback (
+    verdict_id TEXT PRIMARY KEY,
+    outcome TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    data TEXT NOT NULL
+);
+"""
+_SELECT = "SELECT v.data, f.data FROM verdicts v LEFT JOIN verdict_feedback f ON f.verdict_id = v.id"
+
+
+def _hydrate(row: tuple[str, str | None]) -> VerdictResult:
+    verdict = VerdictResult.model_validate_json(row[0])
+    if row[1]:
+        verdict.feedback = RecordedFeedback.model_validate_json(row[1])
+    return verdict
 
 
 class VerdictStore:
@@ -27,7 +47,7 @@ class VerdictStore:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
         with self._lock, self._conn:
-            self._conn.executescript(_SCHEMA)
+            self._conn.executescript(_SCHEMA + _FEEDBACK_SCHEMA)
 
     def save(self, verdict: VerdictResult) -> None:
         with self._lock, self._conn:
@@ -37,25 +57,43 @@ class VerdictStore:
                     verdict.id,
                     verdict.created_at.isoformat(),
                     verdict.decision.value,
-                    verdict.model_dump_json(),
+                    verdict.model_dump_json(exclude={"feedback"}),  # feedback has its own table
                 ),
             )
 
     def get(self, verdict_id: str) -> VerdictResult | None:
         with self._lock:
-            row = self._conn.execute("SELECT data FROM verdicts WHERE id = ?", (verdict_id,)).fetchone()
-        return VerdictResult.model_validate_json(row[0]) if row else None
+            row = self._conn.execute(f"{_SELECT} WHERE v.id = ?", (verdict_id,)).fetchone()
+        return _hydrate(row) if row else None
 
     def list(self, *, escalated_only: bool = False, limit: int = 50) -> list[VerdictResult]:
-        query = "SELECT data FROM verdicts"
+        query = _SELECT
         params: tuple[object, ...] = ()
         if escalated_only:
-            query += " WHERE decision = ?"
+            query += " WHERE v.decision = ?"
             params = (Decision.ESCALATED.value,)
-        query += " ORDER BY created_at DESC LIMIT ?"
+        query += " ORDER BY v.created_at DESC LIMIT ?"
         with self._lock:
             rows = self._conn.execute(query, (*params, max(1, min(limit, 500)))).fetchall()
-        return [VerdictResult.model_validate_json(r[0]) for r in rows]
+        return [_hydrate(r) for r in rows]
+
+    def save_feedback(self, verdict_id: str, feedback: RecordedFeedback) -> None:
+        """Upsert: the latest feedback on a verdict replaces the previous one."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO verdict_feedback (verdict_id, outcome, recorded_at, data) "
+                "VALUES (?, ?, ?, ?)",
+                (verdict_id, feedback.outcome, feedback.recorded_at.isoformat(), feedback.model_dump_json()),
+            )
+
+    def feedback_stats(self) -> FeedbackStats:
+        query = (
+            "SELECT v.decision, json_extract(v.data, '$.risk_level'), f.outcome, COUNT(*) FROM verdicts v "
+            "LEFT JOIN verdict_feedback f ON f.verdict_id = v.id GROUP BY 1, 2, 3"
+        )
+        with self._lock:
+            rows = self._conn.execute(query).fetchall()
+        return FeedbackStats.from_counts(rows)
 
     def close(self) -> None:
         with self._lock:

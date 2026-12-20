@@ -142,6 +142,8 @@ descriptions, open questions, model reviews, backlog tasks, bot comments). Only 
 | `context_used[]` | Background from `context_scopes` shown to the model; never a basis |
 | `pr_comment_markdown` | Ready to post as a PR comment |
 | `adr_markdown` | Draft ADR for the decision (commit it to keep the knowledge base growing) |
+| `options` | The request's options (PII-redacted), in request order: what `chosen_option_index` in feedback points at |
+| `feedback` | The latest human feedback (`agree` / `override`), or `null` |
 | `injection_detected`, `redactions` | Security signals |
 | `usage.cost_usd`, `latency_ms`, `id` | Economics and correlation: `cost_usd` is metered API spend in USD |
 | `usage.billing`, `usage.engine` | `api` (per-token), `subscription` (a CLI on a plan; `cost_usd` is 0, the plan pays) or `none` (offline model); the CLI engine that answered |
@@ -224,6 +226,7 @@ curl -sS -X POST "$VERDICT_URL/api/v1/verdicts" \
   `Idempotency-Key`: a 503 never claims the key), or poll `/healthz` until it says `ok`.
 - Other endpoints: `GET /api/v1/verdicts?escalated_only=true`, `GET /api/v1/verdicts/{id}`,
   `POST /api/v1/verdicts/{id}/resolve` (human ruling, which is written back as an ADR),
+  `POST /api/v1/verdicts/{id}/feedback` and `GET /api/v1/verdicts/stats` (see below),
   `POST /api/v1/knowledge` (Markdown upload), `GET /api/v1/knowledge` (documents),
   `GET /api/v1/knowledge/scopes` (scopes with counts), `POST /api/v1/knowledge/reindex?prune=true`
   (incremental re-index of the server's `KNOWLEDGE_DIR`, see below), `GET /api/v1/knowledge/search?q=...`.
@@ -247,6 +250,49 @@ The same key as uploads is required. 409 means `KNOWLEDGE_DIR` does not exist on
 one at a time and verdicts keep being served meanwhile. `POST /api/v1/knowledge` is incremental too: an
 unchanged file is reported with `"status": "unchanged"` and not embedded again.
 
+### Feedback: did the human decide the same way?
+
+`POST /api/v1/verdicts/{id}/feedback` records how the human decided, for a verdict of any decision
+(APPROVED, REJECTED or ESCALATED). Use it in shadow mode, or when your project keeps its own decision
+register and does not want `resolve` to write a second copy into the knowledge base: feedback is stored
+with the verdict and never touches the knowledge base.
+
+```bash
+curl -sS -X POST "$VERDICT_URL/api/v1/verdicts/$VERDICT_ID/feedback" \
+  -H "X-API-Key: $VERDICT_API_KEY" -H "Content-Type: application/json" \
+  --data '{"outcome": "override", "chosen_option_index": 1, "note": "keep v1 frozen until Q3"}'
+```
+
+| Field | Meaning |
+| --- | --- |
+| `outcome` | `agree`: the human decided as the verdict said (for ESCALATED: as its recommendation, `chosen_option`, said). `override`: the human decided differently |
+| `chosen_option_index` | Optional. What the human chose, as a **0-based** index into the verdict's `options` (the request's options). Outside them: 422. The escalation comment posted on the PR numbers options from 1 for people, so option "1." there is index `0` here |
+| `note` | Optional, up to 4,000 characters. PII-redacted before it is stored |
+| `given_by` | Optional, up to 100 characters (default `human`), for the audit trail |
+
+- The response is the verdict with `feedback` filled in (plus the chosen option's text and `recorded_at`).
+  `GET /api/v1/verdicts/{id}` returns it too.
+- **Latest wins:** sending feedback again replaces the previous one, so a retry is harmless (PUT-like).
+  There is no history; keep one in your own register if you need it.
+- Unknown verdict: 404. Verdicts recorded before feedback existed have no stored `options`, so any
+  `chosen_option_index` on them is 422; send feedback without it.
+- `resolve` does not record feedback, and feedback does not resolve an escalation. Send both if you want
+  the ADR write-back and the agreement count.
+
+`GET /api/v1/verdicts/stats` returns agreement counts:
+
+```json
+{
+  "overall": {"verdicts": 120, "agree": 70, "override": 10, "without_feedback": 40, "agreement_rate": 0.875},
+  "by_decision": {"APPROVED": {"verdicts": 60, "agree": 45, "...": "..."}, "REJECTED": {}, "ESCALATED": {}},
+  "by_risk_level": {"LOW": {}, "MEDIUM": {}, "HIGH": {}}
+}
+```
+
+`agreement_rate` is `agree / (agree + override)`, `null` while a group has no feedback. Verdicts without
+feedback count in `verdicts` and `without_feedback`, never in the rate. Every decision and risk level is
+always present, with zeros when empty.
+
 ## CLI (exit codes are the contract)
 
 ```bash
@@ -255,6 +301,7 @@ uv run verdict evaluate question.json --url "$VERDICT_URL" --json       # remote
 uv run verdict evaluate question.json --url "$VERDICT_URL" --idempotency-key "pr-412-q1"
 uv run verdict evaluate question.json --scope payments                  # one team's knowledge + shared docs
 uv run verdict reindex --prune --url "$VERDICT_URL"                     # sync the server's KNOWLEDGE_DIR
+uv run verdict feedback "$VERDICT_ID" override --option 1 --note "kept v1"  # human feedback (exit 0 or 3)
 ```
 
 `verdict reindex` prints `added N, updated N, unchanged N, pruned N, skipped N (chunks) in Ns` (`--json` for
@@ -294,13 +341,14 @@ calling the REST API need the same budget.
 
 ## MCP server
 
-`verdict mcp` is an MCP server over stdio with three tools:
+`verdict mcp` is an MCP server over stdio with five tools:
 
 | Tool | Does | Annotations |
 | --- | --- | --- |
 | `request_verdict` | Rules on a decision or incident; returns `decision`, `next_step`, `chosen_option`, `citations`, `escalation_reason`, `pr_comment_markdown` and the verdict `id` | records the verdict, not destructive |
 | `search_knowledge` | Searches ADRs, runbooks and standards without asking for a verdict | read-only |
 | `list_scopes` | Lists the knowledge scopes and their document counts (total, `rules`, `context`) | read-only |
+| `record_feedback` | Records how the user decided on a verdict (`agree` / `override`, optional 0-based `chosen_option_index`); latest wins | idempotent, not destructive |
 
 The server's instructions tell the agent when to call it and that ESCALATED means stop and ask. Invalid input
 and an unreachable server come back as tool errors, never as a verdict. A remote server that is still starting
@@ -507,10 +555,11 @@ verdict-agent does not need to know which agent is calling (set `source.agent` f
 ## Rollout: shadow mode first
 
 1. **Shadow (2-4 weeks):** call verdict-agent on every open question, but only **comment** (prefix the
-   comment with "advisory"). Humans decide as usual. Log the verdict `id` next to the human's decision.
-2. **Measure agreement:** compute agreement on APPROVED/REJECTED, the escalation rate and every case where
-   verdict-agent would have approved something a human rejected (a false approval). Add each disagreement to
-   `tests/evals/golden.json`.
+   comment with "advisory"). Humans decide as usual. When the human decides, send
+   `POST /verdicts/{id}/feedback` (`agree` or `override`).
+2. **Measure agreement:** `GET /verdicts/stats` gives the agreement rate overall, per decision and per risk
+   level, plus the escalation rate. Look hardest at overrides of APPROVED verdicts: verdict-agent would have
+   approved something a human rejected (a false approval). Add each disagreement to `tests/evals/golden.json`.
 3. **Enable auto-apply for low risk only:** let the loop continue automatically on exit 0 when
    `risk_level == LOW`, and keep MEDIUM advisory. Exit 2 always stops.
 4. **Expand gradually:** raise scope per category once agreement holds (for example > 95% with zero false

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal
@@ -24,6 +24,9 @@ Authority = Literal["rule", "context"]
 IngestStatus = Literal["added", "updated", "unchanged"]
 # api: metered per-token spend; subscription: a CLI on the user's plan; none: offline model, nothing billed.
 Billing = Literal["api", "subscription", "none"]
+# agree: the human decided as the verdict (for ESCALATED: its recommendation) said. override: differently.
+FeedbackOutcome = Literal["agree", "override"]
+MAX_OPTIONS = 6
 
 
 class Mode(StrEnum):
@@ -60,7 +63,7 @@ class WorkItemContext(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     question: str = Field(min_length=1, max_length=4_000)
     context: str = Field(default="", max_length=MAX_CONTEXT_CHARS, description="Diff, logs, stack trace…")
-    options: list[str] = Field(default_factory=list, max_length=6)
+    options: list[str] = Field(default_factory=list, max_length=MAX_OPTIONS)
     source: SourceRef = Field(default_factory=SourceRef)
     scopes: list[str] = Field(
         default_factory=list,
@@ -191,6 +194,24 @@ class VerdictResult(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     resolution: EscalationResolution | None = None
     scopes: list[str] = Field(default_factory=list)  # knowledge scopes searched; empty = whole knowledge base
+    options: list[str] = Field(
+        default_factory=list, description="The request's options (PII-redacted), in request order."
+    )
+    feedback: RecordedFeedback | None = Field(
+        default=None, description="The latest human feedback on this verdict (agree / override)."
+    )
+
+    def option_at(self, index: int | None) -> str | None:
+        """The request option at a 0-based `index` (None for None). ValueError when it is out of range."""
+        if index is None:
+            return None
+        if not 0 <= index < len(self.options):
+            raise ValueError(
+                f"chosen_option_index {index} is outside the verdict's options (0-{len(self.options) - 1})"
+                if self.options
+                else f"chosen_option_index {index} given, but the verdict's request had no options"
+            )
+        return self.options[index]
 
 
 class IngestedDocument(BaseModel):
@@ -272,6 +293,79 @@ class EscalationResolution(BaseModel):
     note: str = Field(default="", max_length=4_000)
     resolved_by: str = Field(default="human", max_length=100)
     resolved_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class VerdictFeedback(BaseModel):
+    """Did the human decide the way the verdict said? Stored with the verdict; never touches the KB."""
+
+    outcome: FeedbackOutcome = Field(
+        description="agree: the human decided as the verdict (for ESCALATED: its recommendation) said. "
+        "override: the human decided differently."
+    )
+    chosen_option_index: int | None = Field(
+        default=None,
+        ge=0,
+        lt=MAX_OPTIONS,
+        description="What the human chose: a 0-based index into the verdict request's `options`.",
+    )
+    note: str = Field(default="", max_length=4_000)
+    given_by: str = Field(default="human", max_length=100)
+
+
+class RecordedFeedback(VerdictFeedback):
+    """Feedback as stored: PII-redacted, with the chosen option's text and the time it was recorded."""
+
+    chosen_option: str | None = None
+    recorded_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class AgreementStats(BaseModel):
+    """Feedback counts for a group of verdicts."""
+
+    verdicts: int = 0
+    agree: int = 0
+    override: int = 0
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def without_feedback(self) -> int:
+        return self.verdicts - self.agree - self.override
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def agreement_rate(self) -> float | None:
+        """agree / (agree + override); null while no verdict in the group has feedback."""
+        rated = self.agree + self.override
+        return round(self.agree / rated, 4) if rated else None
+
+    def add(self, outcome: str | None, count: int) -> None:
+        self.verdicts += count
+        if outcome == "agree":
+            self.agree += count
+        elif outcome == "override":
+            self.override += count
+
+
+class FeedbackStats(BaseModel):
+    """How often humans agreed with verdicts: overall, per decision and per risk level."""
+
+    overall: AgreementStats = Field(default_factory=AgreementStats)
+    by_decision: dict[Decision, AgreementStats] = Field(
+        default_factory=lambda: {d: AgreementStats() for d in Decision}
+    )
+    by_risk_level: dict[RiskLevel, AgreementStats] = Field(
+        default_factory=lambda: {r: AgreementStats() for r in RiskLevel}
+    )
+
+    @classmethod
+    def from_counts(cls, counts: Iterable[tuple[str, str, str | None, int]]) -> FeedbackStats:
+        """Build from (decision, risk_level, feedback outcome or None, number of verdicts) rows."""
+        stats = cls()
+        for decision, risk, outcome, count in counts:
+            stats.overall.add(outcome, count)
+            stats.by_decision[Decision(decision)].add(outcome, count)
+            stats.by_risk_level[RiskLevel(risk)].add(outcome, count)
+        return stats
 
 
 VerdictResult.model_rebuild()

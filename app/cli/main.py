@@ -14,6 +14,7 @@ Examples:
     verdict ingest knowledge/ --url http://127.0.0.1:7860
     verdict ingest payments-docs/ --scope payments                   # index a folder into one scope
     verdict reindex --prune --url http://127.0.0.1:7860              # sync the server's KNOWLEDGE_DIR
+    verdict feedback <verdict-id> override --option 1 --note "kept v1"  # the human decided differently
     verdict mcp                                                      # MCP server (stdio)
     verdict serve
 """
@@ -25,6 +26,7 @@ import json
 import sys
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import quote
 
 import httpx
 import typer
@@ -40,7 +42,7 @@ from app.core.client_timeout import (
 )
 from app.core.scopes import normalize_scopes
 from app.engine import get_engine
-from app.schemas import Decision, IngestReport, VerdictResult, WorkItemContext
+from app.schemas import Decision, IngestReport, VerdictFeedback, VerdictResult, WorkItemContext
 
 EXIT_CODES = {Decision.APPROVED: 0, Decision.REJECTED: 1, Decision.ESCALATED: 2}
 EXIT_ERROR = 3
@@ -330,6 +332,67 @@ def reindex(
         except Exception as exc:
             raise _fail(f"local engine failed: {type(exc).__name__}: {exc}") from None
     typer.echo(report.model_dump_json(indent=2) if as_json else _reindex_summary(report))
+
+
+def _feedback_remote(
+    verdict_id: str, feedback: VerdictFeedback, url: str, api_key: str | None, timeout_s: float
+) -> VerdictResult:
+    try:
+        response = httpx.post(
+            f"{url.rstrip('/')}/api/v1/verdicts/{verdict_id}/feedback",
+            json=feedback.model_dump(mode="json"),
+            headers=_headers(api_key),
+            timeout=client_timeout(timeout_s),
+        )
+    except httpx.HTTPError as exc:
+        raise _fail(f"request to {url} failed: {type(exc).__name__}") from None
+    if response.status_code != 200:
+        raise _http_error(response)
+    return VerdictResult.model_validate(response.json())
+
+
+def _feedback_local(verdict_id: str, feedback: VerdictFeedback) -> VerdictResult:
+    try:
+        return get_engine().record_feedback(verdict_id, feedback)
+    except KeyError:
+        raise _fail(f"unknown verdict id {verdict_id}") from None
+    except ValueError as exc:
+        raise _fail(str(exc)) from None
+
+
+@app.command()
+def feedback(
+    verdict_id: Annotated[str, typer.Argument(help="`id` of the verdict.")],
+    outcome: Annotated[
+        str, typer.Argument(help="agree | override: did the human decide as the verdict said?")
+    ],
+    option: Annotated[
+        int | None, typer.Option(help="0-based index of the request option the human chose.")
+    ] = None,
+    note: Annotated[str, typer.Option(help="Why the human decided this way.")] = "",
+    by: Annotated[str, typer.Option(help="Who decided (audit trail).")] = "human",
+    url: Annotated[
+        str | None, typer.Option(help="Base URL of a running verdict-agent; omit to run locally.")
+    ] = None,
+    api_key: Annotated[
+        str | None, typer.Option(envvar="VERDICT_API_KEY", help="X-API-Key for --url.")
+    ] = None,
+    timeout: TimeoutOption = DEFAULT_CLIENT_TIMEOUT_S,
+) -> None:
+    """Record human feedback on a verdict (latest wins). Never writes to the knowledge base."""
+    try:
+        body = VerdictFeedback.model_validate(
+            {"outcome": outcome, "chosen_option_index": option, "note": note, "given_by": by}
+        )
+    except ValidationError as exc:
+        raise _fail(f"invalid feedback:\n{exc}") from None
+    if url:
+        verdict = _feedback_remote(quote(verdict_id, safe=""), body, url, api_key, timeout)
+    else:
+        verdict = _feedback_local(verdict_id, body)
+    chosen = verdict.feedback.chosen_option if verdict.feedback else None
+    suffix = f" (option: {chosen})" if chosen else ""
+    typer.echo(f"recorded {body.outcome} on {verdict.decision.value} verdict {verdict.id}{suffix}")
 
 
 @app.command("mcp")

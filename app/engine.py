@@ -9,7 +9,9 @@ from app.schemas import (
     Citation,
     DocumentStats,
     EscalationResolution,
+    FeedbackStats,
     IngestReport,
+    VerdictFeedback,
     VerdictResult,
     WorkItemContext,
 )
@@ -50,6 +52,17 @@ class VerdictEngine(Protocol):
 
     def resolve_escalation(self, verdict_id: str, resolution: EscalationResolution) -> VerdictResult:
         """Record a human ruling and feed it back into the knowledge base as an ADR (learning loop)."""
+        ...
+
+    def record_feedback(self, verdict_id: str, feedback: VerdictFeedback) -> VerdictResult:
+        """Store whether the human agreed (any decision; latest wins). Never writes to the knowledge base.
+
+        Raises KeyError for an unknown id, ValueError for an option index outside the request's options.
+        """
+        ...
+
+    def feedback_stats(self) -> FeedbackStats:
+        """Agreement rate overall, per decision and per risk level, and how many verdicts lack feedback."""
         ...
 
 

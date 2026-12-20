@@ -389,6 +389,31 @@ flowchart LR
   tool loop back. It must never expose `request_verdict`: a CLI asking verdict-agent for a verdict while
   deciding one would recurse.
 
+### ADR-A16: Feedback measures agreement without writing to the knowledge base
+
+- **Context:** the only way to say "the human decided differently" was `resolve`, which works only for
+  ESCALATED verdicts and always writes and indexes an ADR. A project with its own decision register does not
+  want a second copy in the knowledge base, but it does want to know how often verdicts are right, including
+  APPROVED and REJECTED verdicts run in shadow mode.
+- **Decision:** `POST /verdicts/{id}/feedback` takes `agree` / `override`, an optional 0-based
+  `chosen_option_index` into the request's options and a bounded note, for any decision. It is stored in a
+  `verdict_feedback` table next to `verdicts` in the same SQLite file, one row per verdict: the latest
+  feedback replaces the previous one, so a retry is harmless. Reads join it onto the verdict
+  (`VerdictResult.feedback`). `GET /verdicts/stats` is one GROUP BY over both tables: agreement overall, per
+  decision and per risk level, and the count without feedback. Verdicts now also store the request's
+  (redacted) `options`, so the index can be checked (422 outside them) and shown as text. The MCP server
+  (`record_feedback`) and the CLI (`verdict feedback`) call the same engine method.
+- **Alternatives:** a `feedback` field inside the verdict's JSON (like `resolution`): `resolve` rewrites that
+  JSON from a copy read before it ingests the ADR, so feedback recorded in between would be lost, and stats
+  would parse every verdict. An append-only history: needs "latest per verdict" in every stats query, and
+  the caller's own register is the better audit trail. Folding feedback into `resolve`: it would still
+  write an ADR and still refuse APPROVED/REJECTED.
+- **Trade-offs:** no history (only the latest feedback counts). `agree` on an ESCALATED verdict means "the
+  human took the recommendation", which is weaker than agreeing with an autonomous decision; the per-decision
+  breakdown keeps the two apart. Feedback does not resolve an escalation and does not feed the knowledge
+  base. Verdicts recorded before this change have no stored options and take feedback without an index.
+  Stats cover all verdicts ever stored; a time window is a later addition.
+
 ### ADR-A6: Security boundaries
 
 - **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through

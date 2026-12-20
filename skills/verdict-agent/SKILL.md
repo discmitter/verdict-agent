@@ -85,6 +85,12 @@ more with the same question. If it fails again, treat it as an error.
 
 When you open a pull request for a decided question, include `pr_comment_markdown` in its description.
 
+When the user decides on a verdict (after an ESCALATED one, or when they overrule an APPROVED or REJECTED
+one), record it with `record_feedback` (MCP) or `verdict feedback <id> agree|override [--option N]` (CLI):
+`agree` if they took the verdict's decision or recommendation, `override` otherwise. The option index is
+0-based, into the options you sent. This only measures agreement: it changes neither the verdict nor the
+knowledge base.
+
 ## Rules
 
 - ESCALATED and REJECTED are final for that question. Do not rephrase it, drop context or split it into
