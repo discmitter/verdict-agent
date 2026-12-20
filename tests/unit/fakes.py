@@ -13,9 +13,12 @@ from app.schemas import (
     Decision,
     DocumentStats,
     EscalationResolution,
+    FeedbackStats,
     IngestedDocument,
     IngestReport,
+    RecordedFeedback,
     RiskLevel,
+    VerdictFeedback,
     VerdictResult,
     WorkItemContext,
 )
@@ -72,6 +75,7 @@ class FakeEngine:
             reasoning="fake reasoning",
             citations=[Citation(source="ADR-001-tech-stack.md", heading="Libraries", score=0.9)],
             escalation_reason="high risk" if decision == Decision.ESCALATED else None,
+            options=ctx.options,
         )
         self.verdicts[verdict.id] = verdict
         if self.verdict_store is not None:
@@ -128,3 +132,17 @@ class FakeEngine:
         self.verdicts[verdict_id] = verdict
         self.documents[f"ADR-resolution-{verdict_id[:8]}.md"] = resolution.note
         return verdict
+
+    def record_feedback(self, verdict_id: str, feedback: VerdictFeedback) -> VerdictResult:
+        verdict = self.verdicts[verdict_id]
+        recorded = RecordedFeedback(
+            **feedback.model_dump(), chosen_option=verdict.option_at(feedback.chosen_option_index)
+        )
+        self.verdicts[verdict_id] = verdict.model_copy(update={"feedback": recorded})
+        return self.verdicts[verdict_id]
+
+    def feedback_stats(self) -> FeedbackStats:
+        return FeedbackStats.from_counts(
+            (v.decision, v.risk_level, v.feedback.outcome if v.feedback else None, 1)
+            for v in self.verdicts.values()
+        )

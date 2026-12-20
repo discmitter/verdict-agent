@@ -25,14 +25,17 @@ from app.schemas import (
     Citation,
     Decision,
     DocumentStats,
+    FeedbackOutcome,
     Mode,
     ScopeInfo,
     SourceRef,
+    VerdictFeedback,
     VerdictResult,
     WorkItemContext,
     scope_counts,
 )
 
+VERDICT_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"  # also keeps the id safe inside a REST path
 NEXT_STEP = {
     Decision.APPROVED: "Proceed with chosen_option.",
     Decision.REJECTED: "Do not proceed. Change the approach as the reasoning explains.",
@@ -44,7 +47,9 @@ Call request_verdict before you make a decision the team may have rules about: a
 public API, schema migrations, security or PII handling, retries and timeouts, or triaging an incident from
 logs. Act on `next_step`. ESCALATED means a human decides: stop and ask, never work around it. If the tool
 fails, do not proceed with the risky change. Use list_scopes to find the team's scope when the repo belongs
-to one team; leave scopes empty to search the whole knowledge base."""
+to one team; leave scopes empty to search the whole knowledge base. When the user decides on a verdict
+(for example after an escalation), call record_feedback: agree if they took the verdict's decision or
+recommendation, override if they chose differently."""
 
 
 class VerdictSummary(BaseModel):
@@ -73,6 +78,13 @@ class KnowledgeHit(BaseModel):
     score: float
     snippet: str
     authority: str = Field(default="rule", description="rule (a basis for decisions) or context (background)")
+
+
+class FeedbackReceipt(BaseModel):
+    id: str
+    decision: Decision
+    outcome: FeedbackOutcome
+    chosen_option: str | None
 
 
 def _section(c: Citation) -> str:
@@ -107,6 +119,8 @@ class Backend(Protocol):
 
     async def document_stats(self) -> list[DocumentStats]: ...
 
+    async def record_feedback(self, verdict_id: str, feedback: VerdictFeedback) -> VerdictResult: ...
+
 
 class LocalBackend:
     """The in-process engine. It is built on a background thread at start, so the first call is fast."""
@@ -129,6 +143,15 @@ class LocalBackend:
 
     async def document_stats(self) -> list[DocumentStats]:
         return await asyncio.to_thread((await self._engine()).document_stats)
+
+    async def record_feedback(self, verdict_id: str, feedback: VerdictFeedback) -> VerdictResult:
+        engine = await self._engine()
+        try:
+            return await asyncio.to_thread(engine.record_feedback, verdict_id, feedback)
+        except KeyError:
+            raise ToolError(f"unknown verdict id {verdict_id}") from None
+        except ValueError as exc:
+            raise ToolError(str(exc)) from None
 
 
 class RemoteBackend:
@@ -174,6 +197,12 @@ class RemoteBackend:
     async def document_stats(self) -> list[DocumentStats]:
         body = await self._request("GET", "/knowledge")
         return [DocumentStats.model_validate(s) for s in body.get("stats", [])]
+
+    async def record_feedback(self, verdict_id: str, feedback: VerdictFeedback) -> VerdictResult:
+        body = await self._request(
+            "POST", f"/verdicts/{verdict_id}/feedback", json=feedback.model_dump(mode="json")
+        )
+        return VerdictResult.model_validate(body)
 
 
 # ---------------------------------------------------------------- server
@@ -277,6 +306,41 @@ def build_server(backend: Backend) -> MCPServer:
         `rules` documents can ground a verdict; `context` documents are background only.
         """
         return scope_counts(await backend.document_stats())
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+        )
+    )
+    async def record_feedback(
+        verdict_id: Annotated[str, Field(pattern=VERDICT_ID_PATTERN, description="`id` of the verdict")],
+        outcome: Annotated[
+            FeedbackOutcome,
+            Field(description="agree: the user took the verdict's decision or recommendation; override: not"),
+        ],
+        chosen_option_index: Annotated[
+            int | None, Field(description="0-based index of the option the user chose, if any")
+        ] = None,
+        note: Annotated[str, Field(description="Why the user decided this way (optional)")] = "",
+    ) -> FeedbackReceipt:
+        """Record how the user decided on a verdict, so the team can measure how often verdicts are right.
+
+        Latest feedback wins. It does not change the verdict or the knowledge base.
+        """
+        try:
+            feedback = VerdictFeedback(
+                outcome=outcome, chosen_option_index=chosen_option_index, note=note, given_by="mcp"
+            )
+        except ValidationError as exc:
+            raise ToolError(_validation_message(exc)) from None
+        verdict = await backend.record_feedback(verdict_id, feedback)
+        recorded = verdict.feedback
+        return FeedbackReceipt(
+            id=verdict.id,
+            decision=verdict.decision,
+            outcome=outcome,
+            chosen_option=recorded.chosen_option if recorded else None,
+        )
 
     return server
 

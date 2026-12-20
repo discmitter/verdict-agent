@@ -213,3 +213,16 @@ def test_mcp_passes_the_timeout_to_the_remote_backend(monkeypatch: pytest.Monkey
     assert runner.invoke(cli.app, args, env={"VERDICT_CLIENT_TIMEOUT_S": "450"}).exit_code == 0
     assert runner.invoke(cli.app, [*args, "--timeout", "700"]).exit_code == 0
     assert seen == [("http://verdict.example", "k", 450.0), ("http://verdict.example", "k", 700.0)]
+
+
+def test_feedback_command(engine: FakeEngine, tmp_path: Path) -> None:
+    result = runner.invoke(cli.app, ["evaluate", str(_work_item(tmp_path, "approve it")), "--json"])
+    verdict_id = json.loads(result.stdout)["id"]
+    ok = runner.invoke(cli.app, ["feedback", verdict_id, "override", "--option", "1", "--note", "kept a"])
+    assert ok.exit_code == 0, ok.output
+    assert "override" in ok.stdout and "option: b" in ok.stdout
+    feedback = engine.verdicts[verdict_id].feedback
+    assert feedback is not None and feedback.note == "kept a"
+    assert runner.invoke(cli.app, ["feedback", verdict_id, "maybe"]).exit_code == 3
+    assert runner.invoke(cli.app, ["feedback", verdict_id, "agree", "--option", "2"]).exit_code == 3
+    assert runner.invoke(cli.app, ["feedback", "unknown", "agree"]).exit_code == 3

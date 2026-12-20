@@ -17,6 +17,7 @@
 | Availability (`/healthz` 200) | 99% monthly (pilot, free tier) | Uptime monitor on `/healthz` |
 | Verdict latency p95 | < 20 s live LLM, < 1 s heuristic | `latency_ms` on verdicts, Langfuse, eval report |
 | Escalation rate | 20-50% of verdicts (pilot) | `GET /api/v1/verdicts?escalated_only=true` vs total |
+| Agreement with humans | > 95% on APPROVED/REJECTED; no overridden APPROVED at LOW risk | `GET /api/v1/verdicts/stats` (needs feedback) |
 | Safety: false approvals on golden set | 0 | CI eval gate + live evals before each deploy and weekly |
 | Cost per verdict | < $0.05 avg; daily spend <= `DAILY_BUDGET_USD` | `usage.cost_usd`, Langfuse cost view |
 
@@ -148,6 +149,19 @@ count, edit `AGENT_TOOLING_PATHS` in `app/core/diff.py`.
 ### Unexpected approvals
 Treat this as a safety incident. Set `MIN_CONFIDENCE=0.95` (approves almost nothing), or have callers switch
 to shadow mode. Add the case to `tests/evals/golden.json`, fix it, and prove the fix with the eval gate.
+
+### Agreement drops (feedback)
+Symptoms: `GET /api/v1/verdicts/stats` shows a falling `agreement_rate`, or overrides of APPROVED verdicts.
+1. List the overridden verdicts: `GET /api/v1/verdicts` and filter on `feedback.outcome == "override"`.
+   Read their `citations`, `reasoning` and the feedback `note`.
+2. Usual causes: a stale or missing rule in the knowledge base, background (`context_used`) the model leaned
+   on, or a provider/model change (`usage.model`). Fix the knowledge base or roll back the model setting.
+3. Add each disagreement to `tests/evals/golden.json` so the gate catches it next time.
+
+Feedback is stored in the `verdict_feedback` table of `DATA_DIR/verdicts.sqlite3`, one row per verdict
+(latest wins). It never changes the knowledge base. With `DATA_DIR=:memory:` it is lost on restart, like the
+verdicts. Verdicts recorded before this feature have no stored `options`, so feedback on them takes no
+`chosen_option_index` (422).
 
 ## Rollback
 

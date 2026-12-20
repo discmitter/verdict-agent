@@ -24,8 +24,10 @@ from app.schemas import (
     Decision,
     DocumentStats,
     EscalationResolution,
+    FeedbackStats,
     IngestReport,
     ScopeInfo,
+    VerdictFeedback,
     VerdictResult,
     WorkItemContext,
     scope_counts,
@@ -98,6 +100,12 @@ async def list_verdicts(
     return await run_in_threadpool(engine.list_verdicts, escalated_only=escalated_only, limit=limit)
 
 
+@router.get("/verdicts/stats", response_model=FeedbackStats, tags=["verdicts"])
+async def feedback_stats(engine: EngineDep) -> FeedbackStats:
+    """Agreement with human feedback: overall, per decision and per risk level (declared before `{id}`)."""
+    return await run_in_threadpool(engine.feedback_stats)
+
+
 @router.get("/verdicts/{verdict_id}", response_model=VerdictResult, tags=["verdicts"])
 async def get_verdict(verdict_id: str, engine: EngineDep) -> VerdictResult:
     verdict = await run_in_threadpool(engine.get_verdict, verdict_id)
@@ -122,6 +130,17 @@ async def resolve_verdict(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Verdict not found") from None
     except ValueError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)[:200]) from None
+
+
+@router.post("/verdicts/{verdict_id}/feedback", response_model=VerdictResult, tags=["verdicts"])
+async def record_feedback(verdict_id: str, feedback: VerdictFeedback, engine: EngineDep) -> VerdictResult:
+    """Record whether the human agreed with a verdict of any decision. Latest wins; the KB is untouched."""
+    try:
+        return await run_in_threadpool(engine.record_feedback, verdict_id, feedback)
+    except KeyError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Verdict not found") from None
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)[:200]) from None
 
 
 def normalize_markdown_name(name: str | None) -> str | None:

@@ -27,10 +27,13 @@ from app.schemas import (
     Decision,
     DocumentStats,
     EscalationResolution,
+    FeedbackStats,
     IngestReport,
+    RecordedFeedback,
     RiskLevel,
     TraceStep,
     Usage,
+    VerdictFeedback,
     VerdictResult,
     WorkItemContext,
 )
@@ -137,6 +140,7 @@ class GraphVerdictEngine:
             usage = add_usage(usage, u)
         outcome = state.get("outcome") or self._fallback_outcome(state)
         title = state.get("title") or self.redactor.redact(ctx.title).text
+        options = state.get("options") or [self.redactor.redact(o).text for o in ctx.options]
         return VerdictResult(
             id=verdict_id,
             mode=ctx.mode,
@@ -148,6 +152,7 @@ class GraphVerdictEngine:
             usage=usage,
             latency_ms=round((perf_counter() - start) * 1000, 2),
             scopes=ctx.scopes,
+            options=options,
             context_used=state.get("background", []),
             **outcome,
         )
@@ -216,6 +221,25 @@ class GraphVerdictEngine:
         self.verdicts.save(updated)
         log.info("escalation_resolved", verdict_id=verdict.id, adr=path)
         return updated
+
+    def record_feedback(self, verdict_id: str, feedback: VerdictFeedback) -> VerdictResult:
+        """Raises KeyError for an unknown id, ValueError for an option index outside the request's options."""
+        verdict = self.verdicts.get(verdict_id)
+        if verdict is None:
+            raise KeyError(verdict_id)
+        recorded = RecordedFeedback(
+            outcome=feedback.outcome,
+            chosen_option_index=feedback.chosen_option_index,
+            chosen_option=verdict.option_at(feedback.chosen_option_index),  # stored options are redacted
+            note=self.redactor.redact(feedback.note).text,
+            given_by=self.redactor.redact(feedback.given_by).text,
+        )
+        self.verdicts.save_feedback(verdict.id, recorded)
+        log.info("feedback_recorded", verdict_id=verdict.id, outcome=recorded.outcome)
+        return verdict.model_copy(update={"feedback": recorded})
+
+    def feedback_stats(self) -> FeedbackStats:
+        return self.verdicts.feedback_stats()
 
     def _write_decision_file(self, rel_path: str, content: str) -> None:
         if self.settings.in_memory:
