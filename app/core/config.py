@@ -52,7 +52,10 @@ class Settings(BaseSettings):
     # Scopes whose documents default to the `context` layer (background, never a basis), e.g.
     # `proj/prs,proj/reviews`. A document's `authority:` front matter overrides it. Applied at ingest time.
     knowledge_context_scopes: Annotated[list[str], NoDecode] = []
-    seed_on_startup: bool = True
+    seed_on_startup: bool = True  # incremental: unchanged documents are not embedded again (ADR-A13)
+    # The startup seed also removes documents it indexed from KNOWLEDGE_DIR earlier whose file is gone.
+    # Uploads and human rulings are never pruned, and an empty KNOWLEDGE_DIR never prunes anything.
+    seed_prune: bool = True
 
     # API
     verdict_api_keys: Annotated[list[str], NoDecode] = []

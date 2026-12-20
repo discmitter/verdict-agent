@@ -230,3 +230,22 @@ def test_verdict_scopes_are_validated_and_passed_through(client: TestClient, eng
     assert engine.last_ctx.scopes == ["payments/checkout"]
     bad = client.post("/api/v1/verdicts", json={**body, "scopes": ["../etc"]}, headers=AUTH)
     assert bad.status_code == 422
+
+
+def test_reindex_requires_a_key_and_returns_the_counts(client: TestClient, engine: FakeEngine) -> None:
+    assert client.post("/api/v1/knowledge/reindex").status_code == 401
+    assert client.post("/api/v1/knowledge/reindex", headers={"X-API-Key": "nope"}).status_code == 401
+    assert engine.reindex_calls == []
+
+    r = client.post("/api/v1/knowledge/reindex", params={"prune": "true"}, headers=AUTH)
+    assert r.status_code == 200 and engine.reindex_calls == [True]
+    body = r.json()
+    assert (body["added"], body["updated"], body["unchanged"]) == (1, 0, 1)
+    assert body["pruned"] == ["old.md"] and body["duration_ms"] == 12.5
+    assert client.post("/api/v1/knowledge/reindex", headers=AUTH).json()["pruned"] == []
+    assert engine.reindex_calls == [True, False]
+
+
+def test_reindex_without_knowledge_dir_is_409(client: TestClient, engine: FakeEngine) -> None:
+    engine.knowledge_dir_missing = True
+    assert client.post("/api/v1/knowledge/reindex", headers=AUTH).status_code == 409

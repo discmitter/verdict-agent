@@ -361,6 +361,7 @@ def _knowledge_tab(
             report = engine_factory().ingest_markdown(files)
             report_md = "\n".join(
                 f"- `{d.source}` → {d.chunks} chunks"
+                + (" (unchanged, not re-embedded)" if d.status == "unchanged" else "")
                 + (f" (redacted: {sum(d.redactions.values())})" if d.redactions else "")
                 for d in report.documents
             )

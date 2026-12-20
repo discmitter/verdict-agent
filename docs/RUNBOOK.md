@@ -67,7 +67,8 @@ Callers should retry with backoff, and the CLI exit code 3 means "do not proceed
 set `--min-replicas 1` (billed at the idle rate, leaves the free grant).
 
 ### Knowledge base lost on restart
-The container disk is ephemeral. The `knowledge/` seed is re-indexed on start (`SEED_ON_STARTUP=true`), but documents
+The container disk is ephemeral. The `knowledge/` seed is re-indexed on start (`SEED_ON_STARTUP=true`; incremental, so a
+persistent index only re-embeds changed files), but documents
 uploaded at runtime and ADRs written by resolved escalations are lost.
 1. Re-ingest: `uv run verdict ingest path/to/kb --url https://<app-fqdn>` (needs `VERDICT_API_KEY`).
 2. Permanent fix: set `QDRANT_URL`/`QDRANT_API_KEY` to a Qdrant Cloud free cluster, and commit important ADRs
@@ -116,13 +117,32 @@ verify anyway).
 
 ## Re-indexing the knowledge base
 
+- Re-indexing is incremental (ADR-A13): only new or changed documents are embedded, unchanged ones are
+  skipped by content hash. The startup seed (`SEED_ON_STARTUP=true`) uses it and, with `SEED_PRUNE=true` (the
+  default), also removes documents whose file left `KNOWLEDGE_DIR`. Every run logs one `knowledge_reindexed`
+  line: `added`, `updated`, `unchanged`, `pruned`, `skipped`, `chunks`, `duration_ms`.
 - Changed files in `knowledge/`: merge to `main`. The deploy starts a new revision, which re-seeds on start.
+- `KNOWLEDGE_DIR` updated in place (mounted volume, a pipeline that pulls a docs repo): no restart needed.
+  `uv run verdict reindex --prune --url https://<app-fqdn>` (needs `VERDICT_API_KEY`), or
+  `POST /api/v1/knowledge/reindex?prune=true`. Without `--prune` deleted files stay indexed. Locally, without
+  a server, `uv run verdict reindex --prune` re-indexes the configured `KNOWLEDGE_DIR`; do not run it against
+  the embedded Qdrant folder of a running server (the folder is locked), use `--url`.
+- What prune removes: only documents that a `KNOWLEDGE_DIR` re-index wrote (`origin: knowledge`) and whose
+  file is gone. Uploads (`POST /api/v1/knowledge`, UI, `verdict ingest`) and human rulings are never pruned.
+  A missing `KNOWLEDGE_DIR` returns 409 (CLI exit 3), and an empty one never prunes.
+- The first start after upgrading to incremental ingest re-embeds everything once (older chunks have no
+  hash): expect the old full-seed time once. A `verdict reindex --url` run can take that long too
+  (the CLI waits up to 30 minutes), so prefer letting the startup seed do it. Documents deleted before the
+  upgrade carry no origin and are never pruned; to clear them, delete the collection (or `QDRANT_PATH`) and
+  restart, then re-ingest external knowledge bases.
 - External KB (Obsidian vault, wiki export):
-  `uv run verdict ingest ./vault --url https://<app-fqdn>` (re-ingesting the same file replaces its chunks).
+  `uv run verdict ingest ./vault --url https://<app-fqdn>` (re-ingesting the same file replaces its chunks;
+  unchanged files are reported `unchanged` and not embedded).
 - Check retrieval in the UI's retrieval inspector, or with
   `GET /api/v1/knowledge/search?q=...`.
-- After changing `KNOWLEDGE_CONTEXT_SCOPES`, re-ingest: the layer (`rule` / `context`) is stored per chunk at
-  ingest time. The seed folder is re-indexed on start, external knowledge bases are not. Check the `authority`
+- After changing `KNOWLEDGE_CONTEXT_SCOPES`, re-index: the layer (`rule` / `context`) is stored per chunk at
+  ingest time and is part of the content hash, so the next start or `verdict reindex` re-embeds exactly the
+  documents that change layer. External knowledge bases must be ingested again. Check the `authority`
   column in `GET /api/v1/knowledge` (ADR-A12).
 - After changing `EMBEDDING_MODEL` (or the backend), the service builds a new collection
   (`knowledge_fastembed-<model-slug>_<dim>`) and re-seeds it. The old collection stays untouched, so switching

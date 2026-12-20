@@ -21,7 +21,17 @@ class VerdictEngine(Protocol):
         ...
 
     def ingest_markdown(self, files: dict[str, str]) -> IngestReport:
-        """Index Markdown documents ({relative_path: content}). Content is PII-redacted before storage."""
+        """Index Markdown documents ({relative_path: content}). Content is PII-redacted before storage.
+
+        A document whose content hash is already stored is reported `unchanged` and not embedded again.
+        """
+        ...
+
+    def reindex(self, prune: bool = False) -> IngestReport:
+        """Incrementally re-index the server's KNOWLEDGE_DIR; `prune` drops its documents whose file is gone.
+
+        Uploaded documents and human rulings are never pruned. Raises FileNotFoundError without the folder.
+        """
         ...
 
     def search(self, query: str, k: int = 5, scopes: Sequence[str] = ()) -> list[Citation]:
@@ -43,8 +53,11 @@ class VerdictEngine(Protocol):
         ...
 
 
-def get_engine() -> VerdictEngine:
-    """Process-wide engine singleton, built from settings. Implemented in app.graph.service."""
+def get_engine(seed: bool | None = None) -> VerdictEngine:
+    """Process-wide engine singleton, built from settings. Implemented in app.graph.service.
+
+    `seed` overrides SEED_ON_STARTUP when this call builds the engine (`verdict reindex` reports its own run).
+    """
     from app.graph.service import get_default_engine
 
-    return get_default_engine()
+    return get_default_engine(seed)

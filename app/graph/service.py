@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Sequence
-from pathlib import Path
 from time import perf_counter
 from typing import Any
 from uuid import uuid4
@@ -22,7 +21,7 @@ from app.graph.markdown import human_adr
 from app.graph.nodes import GraphState, VerdictNodes
 from app.graph.workflow import build_graph
 from app.rag.embeddings import make_embedder
-from app.rag.store import KnowledgeStore, make_qdrant_client
+from app.rag.store import ORIGIN_KNOWLEDGE, ORIGIN_RULING, KnowledgeStore, make_qdrant_client
 from app.schemas import (
     Citation,
     Decision,
@@ -166,6 +165,10 @@ class GraphVerdictEngine:
     def ingest_markdown(self, files: dict[str, str]) -> IngestReport:
         return self.store.ingest(files)
 
+    def reindex(self, prune: bool = False) -> IngestReport:
+        """Incrementally re-index KNOWLEDGE_DIR. Raises FileNotFoundError when it is not a directory."""
+        return self.store.ingest_directory(self.settings.knowledge_dir, origin=ORIGIN_KNOWLEDGE, prune=prune)
+
     def search(self, query: str, k: int = 5, scopes: Sequence[str] = ()) -> list[Citation]:
         return self.store.search(query, k=max(1, min(k, 20)), scopes=scopes)
 
@@ -200,7 +203,7 @@ class GraphVerdictEngine:
         adr = human_adr(verdict, resolution, adr_id)
         # The ruling lands in the scope the question was asked in (the first one), else company-wide.
         path = "/".join(["decisions", *verdict.scopes[:1], f"{adr_id}.md"])
-        self.store.ingest({path: adr})
+        self.store.ingest({path: adr}, origin=ORIGIN_RULING)
         self._write_decision_file(path, adr)
         updated = verdict.model_copy(update={"resolution": resolution, "adr_markdown": adr})
         self.verdicts.save(updated)
@@ -241,25 +244,34 @@ def build_engine(
         settings, store, verdicts, model, budget, model_notes=notes, redactor=redactor
     )
     if settings.seed_on_startup if seed is None else seed:
-        report = store.ingest_directory(Path(settings.knowledge_dir))
-        decisions = settings.data_path / "decisions"
-        if not in_memory and decisions.is_dir():  # re-index human rulings persisted by earlier runs
-            files = {
-                f"decisions/{p.relative_to(decisions).as_posix()}": p.read_text(encoding="utf-8")
-                for p in sorted(decisions.rglob("*.md"))
-            }
-            store.ingest(files)
-        log.info("knowledge_seeded", documents=len(report.documents), chunks=report.total_chunks)
+        _seed(engine)
     return engine
+
+
+def _seed(engine: GraphVerdictEngine) -> None:
+    """Incremental re-index of KNOWLEDGE_DIR (pruned when SEED_PRUNE), then the persisted human rulings."""
+    settings = engine.settings
+    try:
+        engine.reindex(prune=settings.seed_prune)  # logs `knowledge_reindexed` with the counts
+    except FileNotFoundError:
+        log.warning("knowledge_dir_missing", knowledge_dir=settings.knowledge_dir)
+    decisions = settings.data_path / "decisions"
+    if not settings.in_memory and decisions.is_dir():  # re-index human rulings persisted by earlier runs
+        files = {
+            f"decisions/{p.relative_to(decisions).as_posix()}": p.read_text(encoding="utf-8")
+            for p in sorted(decisions.rglob("*.md"))
+        }
+        engine.store.ingest(files, origin=ORIGIN_RULING)
 
 
 _default_engine: GraphVerdictEngine | None = None
 _default_lock = threading.Lock()
 
 
-def get_default_engine() -> GraphVerdictEngine:
+def get_default_engine(seed: bool | None = None) -> GraphVerdictEngine:
+    """`seed` overrides SEED_ON_STARTUP for the first build only (the singleton is built once)."""
     global _default_engine
     with _default_lock:
         if _default_engine is None:
-            _default_engine = build_engine(get_settings())
+            _default_engine = build_engine(get_settings(), seed=seed)
         return _default_engine
