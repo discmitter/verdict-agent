@@ -50,11 +50,13 @@ class KnowledgeToolKit:
         context: str = "",
         scopes: Sequence[str] = (),
         exclude: Sequence[str] = (),
+        per_source: int | None = None,
     ) -> None:
         self._store = store
         self._context = context
         self._scopes = list(scopes)
         self._exclude = list(exclude)  # exact paths, already resolved from the request's patterns
+        self._per_source = per_source  # MAX_CITATIONS_PER_SOURCE
         self._tools: dict[str, tuple[Callable[..., ToolResult], str]] = {
             "search_knowledge_base": (
                 self.search_knowledge_base,
@@ -89,7 +91,9 @@ class KnowledgeToolKit:
 
     # ---- tools -----------------------------------------------------------------------------------
     def search_knowledge_base(self, query: str) -> ToolResult:
-        hits = self._store.search(query, k=4, scopes=self._scopes, exclude=self._exclude, layer="rule")
+        hits = self._store.search(
+            query, k=4, scopes=self._scopes, exclude=self._exclude, layer="rule", per_source=self._per_source
+        )
         lines = [
             f"- [{c.source} § {c.heading.split(' > ')[-1]}] ({c.score:.2f}) {c.snippet[:300]}" for c in hits
         ]

@@ -137,6 +137,8 @@ descriptions, open questions, model reviews, backlog tasks, bot comments). Only 
   It never appears in `citations`, and it never satisfies the grounding gate: an answer found only in
   background is ESCALATED (`no rule document above the score threshold; only additional context matched`).
 - `exclude_sources` applies to both layers.
+- One document holds at most `MAX_CITATIONS_PER_SOURCE` citations (default 2), in each layer: a long
+  document with many headings cannot crowd out the other documents that match (ARCHITECTURE ADR-A20).
 - `GET /api/v1/knowledge` and the search endpoint report each document's or hit's `authority`;
   `GET /api/v1/knowledge/scopes` counts `rules` and `context` per scope.
 
