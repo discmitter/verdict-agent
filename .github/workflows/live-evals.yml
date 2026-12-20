@@ -76,9 +76,10 @@ jobs:
             exit 1
           fi
           echo "LLM_PROVIDER=$provider" >> "$GITHUB_ENV"
-          # Gemini's free tier allows ~15 requests a minute and a verdict makes two calls. A rate-limited case
-          # falls back to the offline model and fails the "fallbacks == 0" gate, so pace the free tier.
-          if [ "$provider" = google ]; then echo "VERDICT_EVAL_PACE_S=10" >> "$GITHUB_ENV"; fi
+          # Gemini's free tier allows 15 requests a minute per project and model, and a verdict makes two or more
+          # calls (plus the client's quick retries on a 429). A rate-limited case falls back to the offline model
+          # and fails the "fallbacks == 0" gate, so pace the free tier: 15 s keeps a minute under ~12 requests.
+          if [ "$provider" = google ]; then echo "VERDICT_EVAL_PACE_S=15" >> "$GITHUB_ENV"; fi
           echo "run=true" >> "$GITHUB_OUTPUT"
 
       - if: steps.guard.outputs.run == 'true'
@@ -100,6 +101,10 @@ jobs:
       - if: steps.guard.outputs.run == 'true'
         name: Run live evals (report + step summary; non-zero exit if a gate fails)
         run: uv run python -m tests.evals.harness --live --out eval-report.json
+
+      - if: always() && steps.guard.outputs.run == 'true' && env.LLM_PROVIDER == 'google'
+        name: Let the free tier's per-minute window reset before the second dataset
+        run: sleep 60
 
       - if: always() && steps.guard.outputs.run == 'true'
         name: Run live evals in Polish (questions in Polish, English knowledge base)
