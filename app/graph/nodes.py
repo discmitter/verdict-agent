@@ -10,18 +10,30 @@ from time import perf_counter
 from typing import Annotated, Any, TypedDict
 
 from app.core.config import Settings
+from app.core.heuristic import tool_plan
 from app.core.injection import detect_injection
-from app.core.llm import DecisionModel, DecisionRequest, ModelUnavailableError, ToolResult, VerdictDraft
+from app.core.llm import (
+    DecisionModel,
+    DecisionRequest,
+    MalformedOutputError,
+    ModelUnavailableError,
+    ToolResult,
+    VerdictDraft,
+)
 from app.core.logging import get_logger
 from app.core.redaction import PIIRedactor, merge_counts
 from app.graph import markdown, prompts
-from app.graph.tools import KnowledgeToolKit
+from app.graph.tools import KnowledgeToolKit, diff_files, path_query
 from app.rag.store import KnowledgeStore, dedupe_citations
 from app.schemas import Citation, Decision, Mode, RiskLevel, ToolCallRecord, TraceStep, Usage, WorkItemContext
 
 log = get_logger(__name__)
 MAX_CITATIONS = 6
 MAX_BACKGROUND = 4  # context-layer passages: own search, own limit, so they never displace rules
+# Models that cannot call tools (CLI engines) get the evidence upfront: more queries, more passages.
+MAX_CITATIONS_UPFRONT = 8
+MAX_PATH_QUERIES = 3
+MAX_UPFRONT_TOOLS = 6
 
 
 class GraphState(TypedDict, total=False):
@@ -61,6 +73,10 @@ def traced(name: str, fn: NodeFn, redactor: PIIRedactor) -> NodeFn:
         except ModelUnavailableError as exc:  # our own message: safe to show, and it is the escalation reason
             step = TraceStep(node=name, status="error", duration_ms=_ms(start), detail=str(exc))
             return {"error": f"{name}: model unavailable", "escalation_reason": str(exc), "trace": [step]}
+        except MalformedOutputError as exc:  # our own message, never model output: a readable reason
+            reason = f"malformed model output: {exc}"
+            step = TraceStep(node=name, status="error", duration_ms=_ms(start), detail=reason)
+            return {"error": f"{name}: malformed model output", "escalation_reason": reason, "trace": [step]}
         except Exception as exc:
             # The verdict (API/UI/PR comment) only gets node + exception type: str(exc) can carry hostnames,
             # file paths, provider request ids or echoed model output. Full detail stays in the server log.
@@ -85,6 +101,14 @@ def _heuristic_usage(state: GraphState) -> Usage | None:
 
 def _ms(start: float) -> float:
     return round((perf_counter() - start) * 1000, 2)
+
+
+def _record(result: ToolResult) -> ToolCallRecord:
+    return ToolCallRecord(name=result.name, args=result.args, result_summary=result.text[:200])
+
+
+def _tool_names(results: list[ToolResult]) -> str:
+    return ", ".join(r.name for r in results) or "no tools"
 
 
 def merge_citations(*groups: list[Citation], limit: int = MAX_CITATIONS) -> list[Citation]:
@@ -166,10 +190,12 @@ class VerdictNodes:
         }
 
     async def retrieve_context(self, state: GraphState) -> dict[str, Any]:
+        upfront = not self.model.supports_tools  # no investigate step will follow: gather everything now
         queries = [
             f"{state['title']}. {state['question']}",
             " ".join(state["options"]),
             state["context"][:1500],
+            *([path_query(f) for f in diff_files(state["context"])[:MAX_PATH_QUERIES]] if upfront else []),
         ]
         queries = [q for q in queries if q.strip()]
         scopes = state.get("scopes", [])
@@ -188,8 +214,12 @@ class VerdictNodes:
             )
             for q in (queries if context_scopes else [])
         ]
-        citations = merge_citations(*rules)
+        citations = merge_citations(*rules, limit=MAX_CITATIONS_UPFRONT if upfront else MAX_CITATIONS)
         context_used = merge_citations(*background, limit=MAX_BACKGROUND)
+        tools: dict[str, Any] = {}
+        if upfront:
+            tools = await self._upfront_tools({**state, "citations": citations, "excluded_sources": excluded})
+            citations = tools.pop("citations")
         top = f"top: {citations[0].source} ({citations[0].score:.2f})" if citations else "no grounding"
         where = f"scopes: {', '.join(scopes)}" if scopes else "whole knowledge base"
         return {
@@ -197,32 +227,62 @@ class VerdictNodes:
             "unknown_scopes": unknown,
             "excluded_sources": excluded,
             "background": context_used,
+            **tools,
             "_detail": f"{len(citations)} citation(s); {top}; {where}"
             + (f"; unknown scope(s): {', '.join(unknown)}" if unknown else "")
             + (f"; {len(context_used)} context passage(s)" if context_scopes else "")
-            + (f"; excluded {len(excluded)} document(s)" if excluded else ""),
+            + (f"; excluded {len(excluded)} document(s)" if excluded else "")
+            + (f"; upfront: {_tool_names(tools['tool_results'])}" if upfront else ""),
         }
 
-    async def investigate(self, state: GraphState) -> dict[str, Any]:
-        req = self._request(state)
-        req.investigate_prompt = prompts.investigate_prompt(
-            self._untrusted(state), req.citations, self.settings.max_tool_iterations, req.background
-        )
-        toolkit = KnowledgeToolKit(
+    def _toolkit(self, state: GraphState) -> KnowledgeToolKit:
+        return KnowledgeToolKit(
             self.store,
             context=state["context"],
             scopes=state.get("scopes", []),
             exclude=state.get("excluded_sources", []),
         )
-        results, usage = await self.model.investigate(req, toolkit, self.settings.max_tool_iterations)
-        results = results[: self.settings.max_tool_iterations * 4]  # hard bound regardless of the model
-        tool_citations = [
+
+    def _tool_citations(self, results: list[ToolResult]) -> list[Citation]:
+        """Tool evidence that may ground a verdict: rule layer only, above the retrieval threshold."""
+        return [
             c
             for r in results
             for c in r.citations
             if c.score >= self.store.min_score and c.authority == "rule"
         ]
-        records = [ToolCallRecord(name=r.name, args=r.args, result_summary=r.text[:200]) for r in results]
+
+    async def _upfront_tools(self, state: GraphState) -> dict[str, Any]:
+        """The deterministic tool plan plus a local diff_stats, for a model that cannot call tools."""
+        plan = tool_plan(self._request(state))[:MAX_UPFRONT_TOOLS]
+        if state["context"].strip() and all(name != "diff_stats" for name, _ in plan):
+            plan.append(("diff_stats", {}))
+        toolkit = self._toolkit(state)
+        results = [await asyncio.to_thread(toolkit.run, name, args) for name, args in plan]
+        return {
+            "tool_results": results,
+            "tool_calls": [_record(r) for r in results],
+            "citations": merge_citations(
+                state.get("citations", []), self._tool_citations(results), limit=MAX_CITATIONS_UPFRONT
+            ),
+        }
+
+    async def investigate(self, state: GraphState) -> dict[str, Any]:
+        if not self.model.supports_tools:
+            return {
+                "_status": "skipped",
+                "_detail": f"{self.model.provider}/{self.model.model} runs in its own process and cannot "
+                "call verdict-agent tools; retrieve_context gathered the evidence upfront",
+            }
+        req = self._request(state)
+        req.investigate_prompt = prompts.investigate_prompt(
+            self._untrusted(state), req.citations, self.settings.max_tool_iterations, req.background
+        )
+        toolkit = self._toolkit(state)
+        results, usage = await self.model.investigate(req, toolkit, self.settings.max_tool_iterations)
+        results = results[: self.settings.max_tool_iterations * 4]  # hard bound regardless of the model
+        tool_citations = self._tool_citations(results)
+        records = [_record(r) for r in results]
         return {
             "tool_results": results,
             "tool_calls": records,

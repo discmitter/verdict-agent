@@ -36,6 +36,8 @@ from app.schemas import (
 )
 
 log = get_logger(__name__)
+# Providers that never spend per-token API money: the USD budget neither counts nor limits them.
+UNMETERED_PROVIDERS = frozenset({"heuristic", "cli"})
 
 
 class GraphVerdictEngine:
@@ -70,7 +72,7 @@ class GraphVerdictEngine:
     # ---- evaluation ------------------------------------------------------------------------------
     def _select_model(self, ctx: WorkItemContext) -> tuple[DecisionModel, list[str]]:
         notes = list(self._model_notes)
-        if self._model.provider != "heuristic" and self.budget.exceeded():
+        if self._model.provider not in UNMETERED_PROVIDERS and self.budget.exceeded():
             model = self._fallback if ctx.allow_fallback else self._budget_spent
             return model, [*notes, "budget_exceeded"]
         return self._model, notes
@@ -111,7 +113,9 @@ class GraphVerdictEngine:
                 confidence=verdict.confidence,
                 latency_ms=verdict.latency_ms,
                 cost_usd=verdict.usage.cost_usd,
+                billing=verdict.usage.billing,
                 provider=verdict.usage.provider,
+                engine=verdict.usage.engine,
                 injection=verdict.injection_detected,
             )
             return verdict
@@ -119,7 +123,8 @@ class GraphVerdictEngine:
             structlog.contextvars.unbind_contextvars("verdict_id")
 
     def _record(self, verdict: VerdictResult) -> None:
-        self.budget.add(verdict.usage.cost_usd)
+        if verdict.usage.billing == "api":  # a subscription's price is the plan, not the USD budget
+            self.budget.add(verdict.usage.cost_usd)
         self.verdicts.save(verdict)
 
     def _assemble(

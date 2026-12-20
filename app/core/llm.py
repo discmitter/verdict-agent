@@ -4,6 +4,7 @@ Implementations:
 - `LangChainDecisionModel` wraps any LangChain chat model (Anthropic / Google) with timeouts, bounded retries,
   model fallbacks and an optional offline last-resort fallback.
 - `HeuristicDecisionModel` (app.core.heuristic) is deterministic and offline: tests, evals, budget fallback.
+- `CliDecisionModel` (app.core.cli_provider) runs a coding-agent CLI on the user's subscription (ADR-A14).
 """
 
 from __future__ import annotations
@@ -45,7 +46,10 @@ class VerdictDraft(BaseModel):
 
 
 class MalformedOutputError(RuntimeError):
-    """The model did not return a parseable VerdictDraft."""
+    """The model did not return a parseable VerdictDraft.
+
+    We build the message and it never echoes model output, so it may become the escalation reason.
+    """
 
 
 class ModelUnavailableError(RuntimeError):
@@ -89,6 +93,9 @@ class DecisionRequest:
 class DecisionModel(Protocol):
     provider: str
     model: str
+    # False: the model runs out of process (a CLI) and cannot call our tools; the graph skips `investigate`
+    # and retrieves the evidence upfront instead.
+    supports_tools: bool
 
     async def investigate(
         self, req: DecisionRequest, toolkit: ToolKit, max_iterations: int
@@ -97,8 +104,14 @@ class DecisionModel(Protocol):
     async def decide(self, req: DecisionRequest) -> tuple[VerdictDraft, Usage]: ...
 
 
+_BILLING_RANK = {"none": 0, "subscription": 1, "api": 2}
+
+
 def add_usage(a: Usage, b: Usage) -> Usage:
-    """Sum tokens and cost; provider and model of the later usage (`b`) win."""
+    """Sum tokens and cost; provider, model and engine of the later usage (`b`) win.
+
+    Billing is the most expensive kind involved: any metered API call makes the whole verdict `api`.
+    """
     return Usage(
         provider=b.provider,
         model=b.model,
@@ -106,6 +119,8 @@ def add_usage(a: Usage, b: Usage) -> Usage:
         output_tokens=a.output_tokens + b.output_tokens,
         cost_usd=round(a.cost_usd + b.cost_usd, 6),
         fallback_reason=b.fallback_reason or a.fallback_reason,
+        billing=max(a.billing, b.billing, key=_BILLING_RANK.__getitem__),
+        engine=b.engine or a.engine,
     )
 
 
@@ -118,6 +133,7 @@ class UnavailableModel:
 
     provider = "none"
     model = "none"
+    supports_tools = True
 
     def __init__(self, reason: str) -> None:
         self.reason = reason
@@ -142,11 +158,14 @@ def _usage_from_message(message: Any, provider: str, default_model: str) -> Usag
         input_tokens=tokens_in,
         output_tokens=tokens_out,
         cost_usd=cost_usd(model, tokens_in, tokens_out),
+        billing="api",
     )
 
 
 class LangChainDecisionModel:
     """Wraps LangChain chat models. Network errors fall through model fallbacks, then the offline fallback."""
+
+    supports_tools = True
 
     def __init__(
         self,
@@ -192,7 +211,7 @@ class LangChainDecisionModel:
         runnable = self._with_fallbacks(lambda m: m.bind_tools(tools), req.allow_fallback)
         messages: list[Any] = [SystemMessage(req.system_prompt), HumanMessage(req.investigate_prompt)]
         results: list[ToolResult] = []
-        usage = Usage(provider=self.provider, model=self.model)
+        usage = Usage(provider=self.provider, model=self.model, billing="api")
         rounds = 0
 
         async def loop() -> None:
@@ -241,7 +260,9 @@ class LangChainDecisionModel:
         usage = _usage_from_message(out.get("raw"), self.provider, self.model)
         parsed = out.get("parsed")
         if not isinstance(parsed, VerdictDraft):
-            raise MalformedOutputError(f"model output could not be parsed: {out.get('parsing_error')!s:.200}")
+            # The parsing error can quote model output: it goes to the server log, never into the verdict.
+            log.warning("llm_malformed_output", error=f"{out.get('parsing_error')!s:.300}")
+            raise MalformedOutputError(f"{self.provider}/{self.model} returned no valid structured verdict")
         return parsed, usage
 
 
@@ -278,6 +299,10 @@ def build_decision_model(settings: Settings) -> tuple[DecisionModel, list[str]]:
     heuristic = HeuristicDecisionModel()
     if settings.llm_provider == "heuristic":
         return heuristic, []
+    if settings.llm_provider == "cli":
+        from app.core.cli_provider import build_cli_model
+
+        return build_cli_model(settings, heuristic if settings.fallback_provider == "heuristic" else None)
     primary = _chat_model(settings.llm_provider, settings)
     if primary is None:
         return heuristic, [f"missing_api_key:{settings.llm_provider}"]

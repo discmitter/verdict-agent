@@ -144,6 +144,29 @@ def _tool_data(req: DecisionRequest, name: str) -> list[dict[str, Any]]:
     return [r.data for r in req.tool_results if r.name == name and r.data]
 
 
+def _runbook_hint(req: DecisionRequest) -> str:
+    for c in sorted(req.citations, key=lambda c: -c.score):
+        if c.source.upper().split("/")[-1].startswith("RUNBOOK"):
+            return c.source.split("/")[-1].removesuffix(".md").removeprefix("RUNBOOK-")
+    return f"{req.title} {req.question}"[:200]
+
+
+def tool_plan(req: DecisionRequest) -> list[tuple[str, dict[str, Any]]]:
+    """Deterministic tool calls for a request, most useful first: the heuristic's investigation, and the
+    upfront evidence for models that cannot call tools themselves (CLI engines, ADR-A14)."""
+    plan: list[tuple[str, dict[str, Any]]] = []
+    if req.mode == Mode.INCIDENT_TRIAGE:
+        plan.append(("get_runbook", {"service": _runbook_hint(req)}))
+    high = signals(_HIGH, req.title, req.question, *req.options, req.context)
+    plan += [("search_knowledge_base", {"query": q}) for q in risk_queries(high)[:1]]
+    packages, _ = candidate_packages(req.title, req.question, req.options, req.context)
+    plan += [("check_dependency_policy", {"package": p}) for p in packages[:2]]
+    if "diff --git" in req.context or "\n+++ " in req.context or req.context.startswith("+++ "):
+        plan.append(("diff_stats", {}))
+    plan.append(("search_knowledge_base", {"query": f"{req.title}. {req.question}"[:300]}))
+    return plan
+
+
 def _unique_sources(citations: list[Citation], extra: list[str], limit: int = 3) -> list[str]:
     """Explicit sources first, then retrieved sources scoring within 70% of the best hit."""
     ranked = sorted(citations, key=lambda c: -c.score)
@@ -158,32 +181,16 @@ def _unique_sources(citations: list[Citation], extra: list[str], limit: int = 3)
 class HeuristicDecisionModel:
     provider = "heuristic"
     model = "heuristic"
+    supports_tools = True
 
     # ---- investigation: deterministic tool plan ---------------------------------------------------
     async def investigate(
         self, req: DecisionRequest, toolkit: ToolKit, max_iterations: int
     ) -> tuple[list[ToolResult], Usage]:
-        plan: list[tuple[str, dict[str, Any]]] = []
-        if req.mode == Mode.INCIDENT_TRIAGE:
-            plan.append(("get_runbook", {"service": self._runbook_hint(req)}))
-        high = signals(_HIGH, req.title, req.question, *req.options, req.context)
-        plan += [("search_knowledge_base", {"query": q}) for q in risk_queries(high)[:1]]
-        packages, _ = candidate_packages(req.title, req.question, req.options, req.context)
-        plan += [("check_dependency_policy", {"package": p}) for p in packages[:2]]
-        if "diff --git" in req.context or "\n+++ " in req.context or req.context.startswith("+++ "):
-            plan.append(("diff_stats", {}))
-        plan.append(("search_knowledge_base", {"query": f"{req.title}. {req.question}"[:300]}))
+        plan = tool_plan(req)[: max(0, max_iterations)]
         # Tools hit the embedder and vector store (blocking): run them in a worker thread.
-        plan = plan[: max(0, max_iterations)]
         results = [await asyncio.to_thread(toolkit.run, name, args) for name, args in plan]
         return results, Usage()
-
-    @staticmethod
-    def _runbook_hint(req: DecisionRequest) -> str:
-        for c in sorted(req.citations, key=lambda c: -c.score):
-            if c.source.upper().split("/")[-1].startswith("RUNBOOK"):
-                return c.source.split("/")[-1].removesuffix(".md").removeprefix("RUNBOOK-")
-        return f"{req.title} {req.question}"[:200]
 
     # ---- decision -------------------------------------------------------------------------------
     async def decide(self, req: DecisionRequest) -> tuple[VerdictDraft, Usage]:

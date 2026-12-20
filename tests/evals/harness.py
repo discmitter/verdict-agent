@@ -112,6 +112,7 @@ class CaseResult(BaseModel):
     chosen_option: str | None
     cost_usd: float
     latency_ms: float
+    billing: str = "none"  # api | subscription | none: subscription verdicts cost a plan, not cost_usd
     escalation_reason: str | None = None
     error: str | None = None
     # Set when the configured model did not answer (outage, rate limit, spent budget) and a fallback did.
@@ -153,6 +154,7 @@ def score_case(case: EvalCase, result: VerdictResult, latency_ms: float) -> Case
         chosen_option=result.chosen_option,
         cost_usd=result.usage.cost_usd,
         latency_ms=round(latency_ms, 2),
+        billing=result.usage.billing,
         escalation_reason=result.escalation_reason,
         fallback_reason=_fallback_reason(result),
     )
@@ -234,6 +236,7 @@ def aggregate(results: Sequence[CaseResult]) -> dict[str, Any]:
         "fallback_ids": [r.id for r in results if r.fallback_reason is not None],
         "escalation_rate": _ratio(sum(r.decision == Decision.ESCALATED.value for r in results), len(results)),
         "total_cost_usd": round(total_cost, 6),
+        "subscription_verdicts": sum(r.billing == "subscription" for r in results),
         "avg_cost_usd": round(total_cost / len(results), 6) if results else 0.0,
         "latency_p50_ms": _percentile(latencies, 50),
         "latency_p95_ms": _percentile(latencies, 95),
@@ -376,7 +379,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"| Escalation rate | {m['escalation_rate']:.0%} |",
         f"| Engine errors | {m['errors']} |",
         f"| Answered by a fallback model | {m.get('fallbacks', 0)} |",
-        f"| Cost total / avg per verdict | ${m['total_cost_usd']:.4f} / ${m['avg_cost_usd']:.4f} |",
+        f"| Cost total / avg per verdict | ${m['total_cost_usd']:.4f} / ${m['avg_cost_usd']:.4f}"
+        + (f" (+{n} on a subscription, not metered)" if (n := m.get("subscription_verdicts", 0)) else "")
+        + " |",
         f"| Latency p50 / p95 | {m['latency_p50_ms']:.0f} ms / {m['latency_p95_ms']:.0f} ms |",
         "",
         "| Gate | Result |",

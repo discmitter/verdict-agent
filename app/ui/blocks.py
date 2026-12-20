@@ -78,7 +78,10 @@ def _default_model() -> tuple[str, str]:
 
     settings = get_settings()
     provider = str(settings.llm_provider)
-    model = {"google": settings.google_model, "anthropic": settings.anthropic_model}.get(provider, provider)
+    cli = ",".join(settings.cli_engines)
+    model = {"google": settings.google_model, "anthropic": settings.anthropic_model, "cli": cli}.get(
+        provider, provider
+    )
     return provider, model
 
 

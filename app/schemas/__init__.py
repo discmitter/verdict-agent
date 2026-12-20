@@ -18,6 +18,8 @@ Authority = Literal["rule", "context"]
 # added: a new source; updated: content, layer or ingest format changed, re-embedded;
 # unchanged: the stored content hash matches, nothing was embedded.
 IngestStatus = Literal["added", "updated", "unchanged"]
+# api: metered per-token spend; subscription: a CLI on the user's plan; none: offline model, nothing billed.
+Billing = Literal["api", "subscription", "none"]
 
 
 class Mode(StrEnum):
@@ -119,8 +121,26 @@ class Usage(BaseModel):
     model: str = "heuristic"
     input_tokens: int = 0
     output_tokens: int = 0
-    cost_usd: float = 0.0
+    cost_usd: float = Field(
+        default=0.0,
+        description="Metered per-token API spend in USD. Calls billed to a subscription (`billing: "
+        "subscription`) add nothing here: their price is the plan, not $0.",
+    )
     fallback_reason: str | None = None  # set when the configured model failed and the offline model answered
+    billing: Billing = Field(
+        default="none",
+        description="api: per-token API spend (counts against DAILY_BUDGET_USD); subscription: a coding-"
+        "agent CLI on the user's plan, limited by the plan's usage windows; none: the offline model.",
+    )
+    engine: str | None = Field(
+        default=None, description="The CLI engine that answered (claude, gemini, …) when provider is cli."
+    )
+
+    def cost_label(self) -> str:
+        """`$0.0123`, or `subscription` when nothing was metered and a plan paid for the call."""
+        if self.billing == "subscription" and self.cost_usd == 0:
+            return "subscription"
+        return f"${self.cost_usd:.4f}"
 
 
 class VerdictResult(BaseModel):
