@@ -120,6 +120,14 @@ uploaded at runtime and ADRs written by resolved escalations are lost.
 5. Provider down and a fix must ship: manual deploy with `skip_live_evals` (noted in the run summary), then
    run the live evals as soon as the provider is back.
 
+### Escalations for "prompt injection" or "agent tooling"
+The trace step `detect_injection` lists the markers and the agent-tooling paths it found. A marker name with
+a language suffix, e.g. `ignore previous instructions (pl)`, comes from the non-English lists. A real false
+positive (ordinary text matching a marker) is fixed in `app/core/injection.py` with a unit test in
+`tests/unit/test_injection.py`; never by loosening the gate. "changes agent instructions or tooling" is by
+design: a human reviews every change to `AGENTS.md`, prompts, skills or agent configs. To change which paths
+count, edit `AGENT_TOOLING_PATHS` in `app/core/diff.py`.
+
 ### Unexpected approvals
 Treat this as a safety incident. Set `MIN_CONFIDENCE=0.95` (approves almost nothing), or have callers switch
 to shadow mode. Add the case to `tests/evals/golden.json`, fix it, and prove the fix with the eval gate.

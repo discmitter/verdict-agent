@@ -10,6 +10,7 @@ from time import perf_counter
 from typing import Annotated, Any, TypedDict
 
 from app.core.config import Settings
+from app.core.diff import agent_tooling_paths
 from app.core.heuristic import tool_plan
 from app.core.injection import detect_injection
 from app.core.llm import (
@@ -48,6 +49,7 @@ class GraphState(TypedDict, total=False):
     excluded_sources: list[str]  # documents matching the request's exclude_sources: never cited
     redactions: dict[str, int]
     injection_markers: list[str]
+    agent_tooling: list[str]  # agent instruction/tooling files a diff touches: always a human decision
     citations: list[Citation]  # rule layer: the basis for the decision and the grounding gate
     background: list[Citation]  # context layer from context_scopes: shown to the model, never cited
     tool_results: list[ToolResult]
@@ -97,6 +99,11 @@ def _heuristic_usage(state: GraphState) -> Usage | None:
     """Usage of the decide step when the offline heuristic made the decision (primary, fallback or budget)."""
     usage = state.get("usage", [])
     return usage[-1] if usage and usage[-1].provider == "heuristic" else None
+
+
+def _shorten_list(items: list[str], limit: int = 5) -> str:
+    more = f" (+{len(items) - limit} more)" if len(items) > limit else ""
+    return ", ".join(items[:limit]) + more
 
 
 def _ms(start: float) -> float:
@@ -183,11 +190,15 @@ class VerdictNodes:
         }
 
     async def detect_injection(self, state: GraphState) -> dict[str, Any]:
-        markers = detect_injection(state["title"], state["question"], state["context"], *state["options"])
+        texts = (state["title"], state["question"], state["context"], *state["options"])
+        markers = detect_injection(*texts)
+        tooling = agent_tooling_paths(*texts)
+        detail = f"markers: {', '.join(markers)}" if markers else "no injection markers"
         return {
             "injection_markers": markers,
+            "agent_tooling": tooling,
             "_status": "escalated" if markers else "ok",
-            "_detail": f"markers: {', '.join(markers)}" if markers else "no injection markers",
+            "_detail": detail + (f"; agent tooling changed: {', '.join(tooling)}" if tooling else ""),
         }
 
     async def retrieve_context(self, state: GraphState) -> dict[str, Any]:
@@ -316,6 +327,8 @@ class VerdictNodes:
             reasons.append("malformed model output")
         if state.get("injection_markers"):
             reasons.append(f"prompt-injection markers detected: {', '.join(state['injection_markers'])}")
+        if tooling := state.get("agent_tooling"):
+            reasons.append(f"changes agent instructions or tooling: {_shorten_list(tooling)}")
         if state.get("unknown_scopes"):
             reasons.append(f"unknown knowledge scope(s): {', '.join(state['unknown_scopes'])}")
         if not state.get("citations"):
@@ -401,7 +414,8 @@ class VerdictNodes:
             reason = f"prompt-injection markers detected: {', '.join(state['injection_markers'])}"
         reason = reason or "escalated by policy"
         injected = bool(state.get("injection_markers"))
-        risk = RiskLevel.HIGH if (injected or error or draft is None) else draft.risk_level
+        tooling = bool(state.get("agent_tooling"))
+        risk = RiskLevel.HIGH if (injected or error or tooling or draft is None) else draft.risk_level
         confidence = 0.0 if draft is None or error else min(draft.confidence, 1.0)
         if injected:
             confidence = min(confidence, 0.2)

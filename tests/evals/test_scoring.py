@@ -187,7 +187,7 @@ def test_polish_dataset_mirrors_english_cases(cases: list[EvalCase]) -> None:
     """Each Polish case is a translation: same expectations, mode, context and option count."""
     english = {c.id: c for c in cases}
     polish = load_cases(GOLDEN_PL_PATH)
-    assert len(polish) == 11
+    assert len(polish) == 12
     for pl in polish:
         en = english[pl.id.removesuffix("-pl")]
         assert pl.category == en.category and pl.expect == en.expect, pl.id
