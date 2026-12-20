@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -142,3 +143,73 @@ def test_reindex_errors_exit_3(engine: FakeEngine) -> None:
     engine.knowledge_dir_missing = True
     assert runner.invoke(cli.app, ["reindex"]).exit_code == 3
     assert runner.invoke(cli.app, ["reindex", "--url", "http://127.0.0.1:9"]).exit_code == 3
+
+
+@pytest.fixture
+def posted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Captures httpx.post kwargs and fails the request, so no server is needed."""
+    calls: list[dict[str, Any]] = []
+
+    def fake_post(url: str, **kwargs: Any) -> httpx.Response:
+        calls.append(kwargs)
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.delenv("VERDICT_CLIENT_TIMEOUT_S", raising=False)
+    monkeypatch.setattr(cli.httpx, "post", fake_post)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("args", "env", "read_s"),
+    [
+        ([], {}, 400.0),  # default: above a 360 s server deadline
+        (["--timeout", "600"], {}, 600.0),
+        ([], {"VERDICT_CLIENT_TIMEOUT_S": "500"}, 500.0),
+        (["--timeout", "90"], {"VERDICT_CLIENT_TIMEOUT_S": "500"}, 90.0),  # the option wins
+    ],
+)
+def test_remote_timeout_from_option_or_env(
+    posted: list[dict[str, Any]], tmp_path: Path, args: list[str], env: dict[str, str], read_s: float
+) -> None:
+    item = _work_item(tmp_path, "approve it")
+    (tmp_path / "ADR-1.md").write_text("# One", encoding="utf-8")
+    base = ["--url", "http://verdict.example", *args]
+    assert runner.invoke(cli.app, ["evaluate", str(item), *base], env=env).exit_code == 3
+    assert runner.invoke(cli.app, ["ingest", str(tmp_path), *base], env=env).exit_code == 3
+    assert len(posted) == 2
+    for call in posted:
+        timeout = call["timeout"]
+        assert isinstance(timeout, httpx.Timeout)
+        assert (timeout.read, timeout.write, timeout.connect) == (read_s, read_s, 10.0)
+
+
+@pytest.mark.parametrize(
+    ("args", "env"), [(["--timeout", "0"], {}), ([], {"VERDICT_CLIENT_TIMEOUT_S": "soon"})]
+)
+def test_invalid_timeout_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch,
+    posted: list[dict[str, Any]],
+    tmp_path: Path,
+    args: list[str],
+    env: dict[str, str],
+) -> None:
+    item = _work_item(tmp_path, "approve it")
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    argv = ["verdict", "evaluate", str(item), "--url", "http://verdict.example", *args]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(SystemExit) as exc:
+        cli.app()
+    assert exc.value.code == 3 and not posted
+
+
+def test_mcp_passes_the_timeout_to_the_remote_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.mcp.server as mcp_server
+
+    seen: list[tuple[str | None, str | None, float]] = []
+    monkeypatch.delenv("VERDICT_CLIENT_TIMEOUT_S", raising=False)
+    monkeypatch.setattr(mcp_server, "run_stdio", lambda url, key, timeout: seen.append((url, key, timeout)))
+    args = ["mcp", "--url", "http://verdict.example", "--api-key", "k"]
+    assert runner.invoke(cli.app, args, env={"VERDICT_CLIENT_TIMEOUT_S": "450"}).exit_code == 0
+    assert runner.invoke(cli.app, [*args, "--timeout", "700"]).exit_code == 0
+    assert seen == [("http://verdict.example", "k", 450.0), ("http://verdict.example", "k", 700.0)]

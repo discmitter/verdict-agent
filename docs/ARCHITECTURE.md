@@ -383,7 +383,7 @@ flowchart LR
   and envelopes change between CLI versions: `CLI_ENGINE_SETTINGS__<ENGINE>__ARGS` replaces the default flags
   without a release. Claude Code (2.1.x) was verified end to end, Gemini (0.64) and Copilot (1.0) against
   their `--help`, Codex from its documentation only. HTTP callers must allow for the longer deadline
-  (`--max-time`, the CLI's and the MCP server's 120 s client timeout).
+  (`--max-time`; the CLI and the remote MCP server wait 400 s by default, above the 360 s deadline).
 - **Future work: MCP inside the CLI.** Most of these CLIs accept MCP servers, so verdict-agent could expose
   its read-only tools (search, dependency policy, runbook, diff stats) to the CLI over MCP and get a real
   tool loop back. It must never expose `request_verdict`: a CLI asking verdict-agent for a verdict while
