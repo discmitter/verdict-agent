@@ -47,6 +47,10 @@ class MalformedOutputError(RuntimeError):
     """The model did not return a parseable VerdictDraft."""
 
 
+class ModelUnavailableError(RuntimeError):
+    """No model may answer the request. We build the message (no provider detail), so callers may see it."""
+
+
 @dataclass
 class ToolResult:
     name: str
@@ -77,6 +81,7 @@ class DecisionRequest:
     investigate_prompt: str = ""
     decide_prompt: str = ""
     tool_results: list[ToolResult] = field(default_factory=list)
+    allow_fallback: bool = True  # False: a failing model escalates instead of handing over to a fallback
 
 
 class DecisionModel(Protocol):
@@ -104,6 +109,24 @@ def add_usage(a: Usage, b: Usage) -> Usage:
 
 def _failure(exc: BaseException) -> str:
     return "deadline exceeded" if isinstance(exc, TimeoutError) else type(exc).__name__
+
+
+class UnavailableModel:
+    """Stands in when no model may answer, e.g. the budget is spent and the request disallows fallback."""
+
+    provider = "none"
+    model = "none"
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+    async def investigate(
+        self, req: DecisionRequest, toolkit: ToolKit, max_iterations: int
+    ) -> tuple[list[ToolResult], Usage]:
+        raise ModelUnavailableError(self.reason)
+
+    async def decide(self, req: DecisionRequest) -> tuple[VerdictDraft, Usage]:
+        raise ModelUnavailableError(self.reason)
 
 
 def _usage_from_message(message: Any, provider: str, default_model: str) -> Usage:
@@ -142,11 +165,21 @@ class LangChainDecisionModel:
         self._deadline_s = deadline_s
         self._config: dict[str, Any] = {"callbacks": callbacks or [], "run_name": "verdict"}
 
-    def _with_fallbacks(self, build: Any) -> Any:
+    def _with_fallbacks(self, build: Any, allow_fallback: bool = True) -> Any:
         runnable = build(self._primary)
-        if self._fallbacks:
+        if self._fallbacks and allow_fallback:
             runnable = runnable.with_fallbacks([build(m) for m in self._fallbacks])
         return runnable
+
+    def _check_offline_fallback(self, req: DecisionRequest, exc: Exception) -> DecisionModel:
+        """The offline model to hand a failure to, or raise when there is none or the request forbids it."""
+        if not req.allow_fallback:
+            raise ModelUnavailableError(
+                f"{self.provider}/{self.model} failed ({_failure(exc)}) and the request disallows fallback"
+            ) from exc
+        if self._offline is None:
+            raise exc
+        return self._offline
 
     async def investigate(
         self, req: DecisionRequest, toolkit: ToolKit, max_iterations: int
@@ -154,7 +187,7 @@ class LangChainDecisionModel:
         from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
         tools = toolkit.langchain_tools()
-        runnable = self._with_fallbacks(lambda m: m.bind_tools(tools))
+        runnable = self._with_fallbacks(lambda m: m.bind_tools(tools), req.allow_fallback)
         messages: list[Any] = [SystemMessage(req.system_prompt), HumanMessage(req.investigate_prompt)]
         results: list[ToolResult] = []
         usage = Usage(provider=self.provider, model=self.model)
@@ -178,11 +211,10 @@ class LangChainDecisionModel:
         try:
             await asyncio.wait_for(loop(), timeout=self._deadline_s)
         except Exception as exc:
-            if self._offline is None:
-                raise
+            offline = self._check_offline_fallback(req, exc)
             reason = f"{self.provider}/{self.model}: {_failure(exc)}"
             log.warning("llm_investigate_fallback", error=_failure(exc))
-            extra, offline_usage = await self._offline.investigate(
+            extra, offline_usage = await offline.investigate(
                 req, toolkit, max(0, max_iterations - rounds + 1)
             )
             offline_usage = offline_usage.model_copy(update={"fallback_reason": reason})
@@ -192,15 +224,16 @@ class LangChainDecisionModel:
     async def decide(self, req: DecisionRequest) -> tuple[VerdictDraft, Usage]:
         from langchain_core.messages import HumanMessage, SystemMessage
 
-        runnable = self._with_fallbacks(lambda m: m.with_structured_output(VerdictDraft, include_raw=True))
+        runnable = self._with_fallbacks(
+            lambda m: m.with_structured_output(VerdictDraft, include_raw=True), req.allow_fallback
+        )
         messages = [SystemMessage(req.system_prompt), HumanMessage(req.decide_prompt)]
         try:
             out = await asyncio.wait_for(runnable.ainvoke(messages, config=self._config), self._deadline_s)
         except Exception as exc:
-            if self._offline is None:
-                raise
+            offline = self._check_offline_fallback(req, exc)
             log.warning("llm_decide_fallback", error=_failure(exc))
-            draft, offline_usage = await self._offline.decide(req)
+            draft, offline_usage = await offline.decide(req)
             reason = f"{self.provider}/{self.model}: {_failure(exc)}"
             return draft, offline_usage.model_copy(update={"fallback_reason": reason})
         usage = _usage_from_message(out.get("raw"), self.provider, self.model)

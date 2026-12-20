@@ -139,6 +139,7 @@ async def test_stdio_server_speaks_clean_mcp_with_the_real_engine() -> None:
     env = {
         **os.environ,
         "LLM_PROVIDER": "heuristic",
+        "HEURISTIC_MAY_RESOLVE": "true",
         "EMBEDDING_BACKEND": "hashing",
         "QDRANT_PATH": ":memory:",
         "DATA_DIR": ":memory:",

@@ -274,6 +274,7 @@ def _settings_for(live: bool, data_dir: Path, embedding: str = "hashing") -> Any
     offline: dict[str, Any] = {
         "llm_provider": "heuristic",
         "fallback_provider": "heuristic",
+        "heuristic_may_resolve": True,  # offline evals gate the pipeline; the heuristic plays the model
         "embedding_backend": embedding,
         "qdrant_url": None,
         "qdrant_api_key": None,

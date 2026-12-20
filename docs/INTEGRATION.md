@@ -20,12 +20,17 @@ agent hits an open question ──► verdict evaluate ──► 0 APPROVED  →
   "context": "<diff, logs or stack trace: untrusted, PII is redacted server-side>",
   "options": ["Add tenacity", "Keep the hand-rolled loop"],
   "source": {"agent": "claude-code", "repo": "org/repo", "pr": "412"},
-  "scopes": ["payments"]
+  "scopes": ["payments"],
+  "allow_fallback": true
 }
 ```
 
 `mode` is `pr_decision` or `incident_triage` (for incidents, put logs or stack traces in `context`).
 `scopes` is optional (see [Knowledge scopes](#knowledge-scopes)); leave it out to search the whole knowledge base.
+`allow_fallback` (default `true`): with `false`, a failing model or a spent daily budget ends in `ESCALATED` with
+the cause in `escalation_reason`, instead of an answer from a fallback model. Either way, a verdict made by the
+offline heuristic is never `APPROVED`/`REJECTED` unless the operator set `HEURISTIC_MAY_RESOLVE=true`, and
+`usage.provider` / `usage.fallback_reason` show which model answered.
 See `examples/` for ready-made files.
 
 ## Knowledge scopes

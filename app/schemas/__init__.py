@@ -55,6 +55,11 @@ class WorkItemContext(BaseModel):
         description="Knowledge scopes (folders) to answer from, e.g. ['payments']. Empty: the whole base.",
         examples=[["payments"], ["payments/checkout", "platform"]],
     )
+    allow_fallback: bool = Field(
+        default=True,
+        description="False: if the configured model fails or the daily budget is spent, escalate instead of "
+        "answering with a fallback model.",
+    )
 
     @field_validator("scopes")
     @classmethod

@@ -17,6 +17,7 @@ def make_offline_settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
         "llm_provider": "heuristic",
         "fallback_provider": "heuristic",
+        "heuristic_may_resolve": True,  # the heuristic stands in for a real model in these tests
         "embedding_backend": "hashing",
         "qdrant_url": None,
         "qdrant_path": ":memory:",
