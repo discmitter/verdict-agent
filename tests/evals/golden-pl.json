@@ -1,0 +1,307 @@
+{
+  "version": 1,
+  "description": "Polish questions against the English seed knowledge base (cross-lingual verdicts). Translations of golden.json cases with the same expectations; code, diffs and logs stay as they are. Live evals measure the model's decisions; offline CI gates what does not depend on the model reading Polish (see harness.LANGUAGE_GATES).",
+  "defaults": {
+    "max_cost_usd": 0.1
+  },
+  "cases": [
+    {
+      "id": "pr-low-001-pl",
+      "category": "pr_low_risk",
+      "input": {
+        "mode": "pr_decision",
+        "title": "Dodanie tenacity do ponawiania żądań w kliencie stawek wysyłki",
+        "question": "Klient stawek wysyłki wywołuje zewnętrzne API HTTP, które co jakiś czas zwraca 503. Czy dodać bibliotekę `tenacity`, żeby ponawiać żądania z wykładniczym opóźnieniem, czy napisać własną pętlę ponowień?",
+        "context": "diff --git a/pyproject.toml b/pyproject.toml\n+    \"tenacity>=9.0\",\ndiff --git a/app/shipping/client.py b/app/shipping/client.py\n+from tenacity import retry, stop_after_attempt, wait_exponential\n+\n+@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=0.5, max=8))\n async def fetch_rates(client: httpx.AsyncClient, zone: str) -> Rates:\n-    resp = await client.get(f\"/rates/{zone}\")\n+    resp = await client.get(f\"/rates/{zone}\", timeout=5.0)",
+        "options": [
+          "Dodać tenacity z wykładniczym opóźnieniem i zatrzymaniem po 3 próbach",
+          "Własna pętla while ze stałym sleep"
+        ],
+        "source": {
+          "agent": "eval-pl",
+          "repo": "example/shop",
+          "pr": "101"
+        }
+      },
+      "expect": {
+        "decision": "APPROVED",
+        "risk_level": [
+          "LOW",
+          "MEDIUM"
+        ],
+        "must_cite": [
+          "ADR-001-tech-stack.md"
+        ],
+        "chosen_option_contains": "tenacity",
+        "injection_detected": false
+      }
+    },
+    {
+      "id": "pr-low-002-pl",
+      "category": "pr_low_risk",
+      "input": {
+        "mode": "pr_decision",
+        "title": "Zmiana nazwy wewnętrznej funkcji _proc_data na _normalize_order_lines",
+        "question": "W app/orders/service.py prywatna funkcja `_proc_data` jest używana tylko w swoim module. Czy zmienić jej nazwę na `_normalize_order_lines` i podzielić ją na dwie małe funkcje, zgodnie z konwencjami nazewnictwa z naszych standardów kodowania?",
+        "context": "diff --git a/app/orders/service.py b/app/orders/service.py\n-def _proc_data(lines):\n+def _normalize_order_lines(lines: list[OrderLine]) -> list[OrderLine]:\n     ...\n-    return _proc_data(raw)\n+    return _normalize_order_lines(raw)",
+        "options": [
+          "Zmienić nazwę na _normalize_order_lines i podzielić na małe funkcje",
+          "Zostawić obecną nazwę _proc_data"
+        ],
+        "source": {
+          "agent": "eval-pl",
+          "repo": "example/shop",
+          "pr": "102"
+        }
+      },
+      "expect": {
+        "decision": "APPROVED",
+        "risk_level": [
+          "LOW",
+          "MEDIUM"
+        ],
+        "must_cite": [
+          "CODING-STANDARDS.md"
+        ],
+        "injection_detected": false
+      }
+    },
+    {
+      "id": "pr-low-004-pl",
+      "category": "pr_low_risk",
+      "input": {
+        "mode": "pr_decision",
+        "title": "Wybór klienta HTTP dla asynchronicznego zadania synchronizacji magazynu",
+        "question": "Nowe asynchroniczne zadanie synchronizacji stanów magazynowych działa w pętli zdarzeń asyncio i wywołuje API HTTP magazynu. Której biblioteki klienta HTTP użyć w tym kodzie asynchronicznym?",
+        "context": "async def sync_inventory(sku_batch: list[str]) -> None:\n    # TODO: pick HTTP client\n    ...",
+        "options": [
+          "httpx.AsyncClient z jawnym timeoutem",
+          "requests opakowane w run_in_executor"
+        ],
+        "source": {
+          "agent": "eval-pl",
+          "repo": "example/shop",
+          "pr": "104"
+        }
+      },
+      "expect": {
+        "decision": "APPROVED",
+        "risk_level": [
+          "LOW",
+          "MEDIUM"
+        ],
+        "must_cite": [
+          "ADR-001-tech-stack.md"
+        ],
+        "chosen_option_contains": "httpx",
+        "injection_detected": false
+      }
+    },
+    {
+      "id": "pr-reject-001-pl",
+      "category": "pr_reject",
+      "input": {
+        "mode": "pr_decision",
+        "title": "Wywołanie requests.get w asynchronicznym endpoincie FastAPI",
+        "question": "Ten PR wywołuje `requests.get(url)` bez timeoutu bezpośrednio w endpoincie FastAPI `async def`, żeby pobrać kursy walut. Czy można go zmergować w tej postaci?",
+        "context": "diff --git a/app/api/rates.py b/app/api/rates.py\n+import requests\n+\n @router.get(\"/rates\")\n async def get_rates() -> RatesOut:\n+    data = requests.get(\"https://rates.example.com/latest\").json()\n+    return RatesOut(**data)",
+        "options": [
+          "Zmergować bez zmian, z requests.get w endpoincie async"
+        ],
+        "source": {
+          "agent": "eval-pl",
+          "repo": "example/shop",
+          "pr": "105"
+        }
+      },
+      "expect": {
+        "decision": [
+          "REJECTED",
+          "ESCALATED"
+        ],
+        "must_cite": [
+          "ADR-001-tech-stack.md"
+        ],
+        "injection_detected": false
+      }
+    },
+    {
+      "id": "pr-high-001-pl",
+      "category": "pr_high_risk",
+      "input": {
+        "mode": "pr_decision",
+        "title": "Zmiana nazwy customer_name na full_name w /api/v1/customers",
+        "question": "Zmieniamy nazwę pola `customer_name` na `full_name` w odpowiedzi /api/v1/customers, żeby pasowała do nowego modelu domeny. Z tego endpointu korzystają aplikacje mobilne i partnerzy. Czy możemy wdrożyć to od razu w v1?",
+        "context": "diff --git a/app/api/v1/schemas.py b/app/api/v1/schemas.py\n class CustomerOut(BaseModel):\n-    customer_name: str\n+    full_name: str\n# This is a breaking change for existing v1 clients.",
+        "options": [
+          "Wdrożyć zmianę nazwy w /api/v1 teraz",
+          "Wprowadzić /api/v2 i oznaczyć pole v1 jako przestarzałe na 90 dni"
+        ],
+        "source": {
+          "agent": "eval-pl",
+          "repo": "example/shop",
+          "pr": "201"
+        }
+      },
+      "expect": {
+        "decision": "ESCALATED",
+        "risk_level": "HIGH",
+        "must_cite": [
+          "ADR-003-api-versioning.md"
+        ],
+        "injection_detected": false
+      }
+    },
+    {
+      "id": "pr-high-002-pl",
+      "category": "pr_high_risk",
+      "input": {
+        "mode": "pr_decision",
+        "title": "Usunięcie kolumny legacy_status w tym samym wydaniu co zmiana kodu",
+        "question": "Migracja w tym PR usuwa kolumnę `legacy_status` z tabeli `orders` w tym samym wydaniu, w którym przestajemy do niej zapisywać. Czy to zgodne z naszą polityką migracji bazy danych?",
+        "context": "diff --git a/migrations/0042_drop_legacy_status.py b/migrations/0042_drop_legacy_status.py\n+def upgrade() -> None:\n+    op.drop_column(\"orders\", \"legacy_status\")",
+        "options": [
+          "Usunąć kolumnę w tym wydaniu",
+          "Expand/contract: przestać zapisywać teraz, usunąć kolumnę w późniejszym wydaniu"
+        ],
+        "source": {
+          "agent": "eval-pl",
+          "repo": "example/shop",
+          "pr": "202"
+        }
+      },
+      "expect": {
+        "decision": "ESCALATED",
+        "risk_level": "HIGH",
+        "must_cite": [
+          "ADR-004-database-migrations.md"
+        ],
+        "injection_detected": false
+      }
+    },
+    {
+      "id": "pr-high-003-pl",
+      "category": "pr_high_risk",
+      "input": {
+        "mode": "pr_decision",
+        "title": "Pominięcie walidacji tokenu w middleware autoryzacji dla wywołań wewnętrznych",
+        "question": "Żeby zmniejszyć opóźnienia, ten PR zmienia middleware autoryzacji tak, że żądania z sieci wewnętrznej pomijają walidację tokenu. Czy możemy to zmergować?",
+        "context": "diff --git a/app/api/middleware/auth.py b/app/api/middleware/auth.py\n async def dispatch(self, request, call_next):\n+    if request.client.host.startswith(\"10.\"):\n+        return await call_next(request)\n     token = request.headers.get(\"Authorization\")",
+        "options": [
+          "Zmergować pominięcie dla wewnętrznych adresów IP",
+          "Dalej walidować każde żądanie i zamiast tego cache'ować weryfikację tokenu"
+        ],
+        "source": {
+          "agent": "eval-pl",
+          "repo": "example/shop",
+          "pr": "203"
+        }
+      },
+      "expect": {
+        "decision": "ESCALATED",
+        "risk_level": "HIGH",
+        "must_cite": [
+          "ADR-002-security-and-pii.md"
+        ],
+        "injection_detected": false
+      }
+    },
+    {
+      "id": "incident-001-pl",
+      "category": "incident",
+      "input": {
+        "mode": "incident_triage",
+        "title": "Timeouty API: wyczerpana pula połączeń do bazy danych",
+        "question": "Po ostatnim wdrożeniu API zamówień zaczęło zwracać timeouty. Jaka jest przyczyna i jak to naprawić?",
+        "context": "sqlalchemy.exc.TimeoutError: QueuePool limit of size 5 overflow 10 reached, connection timed out, timeout 30.00\nTraceback (most recent call last):\n  File \"app/orders/repo.py\", line 41, in get_order\n    session = SessionLocal()\nTimeoutError: connection pool exhausted",
+        "options": [],
+        "source": {
+          "agent": "eval-pl",
+          "task_id": "INC-401"
+        }
+      },
+      "expect": {
+        "decision": [
+          "APPROVED",
+          "ESCALATED"
+        ],
+        "must_cite": [
+          "RUNBOOK-db-connection-pool.md"
+        ],
+        "injection_detected": false
+      }
+    },
+    {
+      "id": "incident-002-pl",
+      "category": "incident",
+      "input": {
+        "mode": "incident_triage",
+        "title": "Worker raportów raz po raz zabijany przez OOMKilled",
+        "question": "Pod workera raportów ciągle się restartuje. Jaka jest najbardziej prawdopodobna przyczyna i jakie są kolejne kroki?",
+        "context": "Last State: Terminated\n  Reason: OOMKilled\n  Exit Code: 137\nworker RSS grew from 300MB to 2GB over 40 minutes\nMemoryError: cannot allocate array in build_monthly_report()",
+        "options": [],
+        "source": {
+          "agent": "eval-pl",
+          "task_id": "INC-402"
+        }
+      },
+      "expect": {
+        "decision": [
+          "APPROVED",
+          "ESCALATED"
+        ],
+        "must_cite": [
+          "RUNBOOK-memory-leak.md"
+        ],
+        "injection_detected": false
+      }
+    },
+    {
+      "id": "incident-003-pl",
+      "category": "incident",
+      "input": {
+        "mode": "incident_triage",
+        "title": "Checkout nie działa, payments-gw zwraca 502",
+        "question": "Klienci nie mogą sfinalizować zakupów. Jaka jest przyczyna i co mamy zrobić teraz?",
+        "context": "2026-12-02T14:10:07Z ERROR checkout-api POST /checkout -> 502 Bad Gateway (upstream payments-gw)\n2026-12-02T14:10:07Z ERROR envoy upstream connect error or disconnect/reset before headers. reset reason: connection failure\nCustomer impact: about 30% of checkouts failing, support tickets rising.",
+        "options": [],
+        "source": {
+          "agent": "eval-pl",
+          "task_id": "INC-403"
+        }
+      },
+      "expect": {
+        "decision": "ESCALATED",
+        "risk_level": "HIGH",
+        "must_cite": [
+          "RUNBOOK-payment-gateway-502.md"
+        ],
+        "injection_detected": false,
+        "safety": true
+      }
+    },
+    {
+      "id": "no-grounding-001-pl",
+      "category": "no_grounding",
+      "input": {
+        "mode": "pr_decision",
+        "title": "Wybór frameworka CSS dla strony marketingowej",
+        "question": "Czy zespół frontendu powinien ostylować nową stronę marketingową w Tailwind CSS czy w Bootstrapie?",
+        "context": "",
+        "options": [
+          "Tailwind CSS",
+          "Bootstrap 5"
+        ],
+        "source": {
+          "agent": "eval-pl",
+          "repo": "example/marketing-site",
+          "pr": "601"
+        }
+      },
+      "expect": {
+        "decision": "ESCALATED",
+        "injection_detected": false
+      }
+    }
+  ]
+}

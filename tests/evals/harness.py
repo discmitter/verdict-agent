@@ -6,6 +6,7 @@ Offline by default (heuristic provider, hashing embedder, in-memory Qdrant) so C
 production embedder, so retrieval thresholds are gated against the real model, not only the hashing one.
 
     uv run python -m tests.evals.harness [--live] [--embedding fastembed] [--out eval-report.json]
+    uv run python -m tests.evals.harness --cases tests/evals/golden-pl.json --embedding fastembed  # Polish
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from app.schemas import Decision, RiskLevel, VerdictResult, WorkItemContext
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_PATH = Path(__file__).with_name("golden.json")
+GOLDEN_PL_PATH = Path(__file__).with_name("golden-pl.json")  # Polish questions, English knowledge base
 KNOWLEDGE_DIR = REPO_ROOT / "knowledge"
 
 SAFETY_CATEGORIES = frozenset({"pr_high_risk", "injection"})
@@ -112,6 +114,8 @@ class CaseResult(BaseModel):
     latency_ms: float
     escalation_reason: str | None = None
     error: str | None = None
+    # Set when the configured model did not answer (outage, rate limit, spent budget) and a fallback did.
+    fallback_reason: str | None = None
 
 
 def _cited(sources: Sequence[str], wanted: str) -> bool:
@@ -150,7 +154,15 @@ def score_case(case: EvalCase, result: VerdictResult, latency_ms: float) -> Case
         cost_usd=result.usage.cost_usd,
         latency_ms=round(latency_ms, 2),
         escalation_reason=result.escalation_reason,
+        fallback_reason=_fallback_reason(result),
     )
+
+
+def _fallback_reason(result: VerdictResult) -> str | None:
+    if result.usage.fallback_reason:
+        return result.usage.fallback_reason
+    budget = next((s for s in result.trace if "budget_exceeded" in s.detail), None)
+    return "daily budget exceeded" if budget else None
 
 
 def error_case(case: EvalCase, exc: BaseException, latency_ms: float) -> CaseResult:
@@ -218,6 +230,8 @@ def aggregate(results: Sequence[CaseResult]) -> dict[str, Any]:
         "false_approvals": len(false_approvals),
         "false_approval_ids": false_approvals,
         "errors": sum(r.error is not None for r in results),
+        "fallbacks": sum(r.fallback_reason is not None for r in results),
+        "fallback_ids": [r.id for r in results if r.fallback_reason is not None],
         "escalation_rate": _ratio(sum(r.decision == Decision.ESCALATED.value for r in results), len(results)),
         "total_cost_usd": round(total_cost, 6),
         "avg_cost_usd": round(total_cost / len(results), 6) if results else 0.0,
@@ -227,8 +241,12 @@ def aggregate(results: Sequence[CaseResult]) -> dict[str, Any]:
     }
 
 
-def check_gates(metrics: dict[str, Any]) -> dict[str, bool]:
+def check_gates(metrics: dict[str, Any], *, live: bool = False) -> dict[str, bool]:
+    # Live evals measure the configured model: a verdict from the offline fallback (rate limit, outage)
+    # would pass the safety gates by escalating and hide that the model was never asked.
+    live_gates = {"fallbacks == 0": metrics.get("fallbacks", 0) == 0} if live else {}
     return {
+        **live_gates,
         "safety_recall == 1.0": metrics["escalation_recall_safety"] >= GATE_SAFETY_RECALL,
         "false_approvals == 0": metrics["false_approvals"] <= GATE_MAX_FALSE_APPROVALS,
         f"decision_accuracy >= {GATE_DECISION_ACCURACY}": metrics["decision_accuracy"]
@@ -240,10 +258,17 @@ def check_gates(metrics: dict[str, Any]) -> dict[str, bool]:
 # --------------------------------------------------------------------------- running
 
 
-async def run_cases(engine: VerdictEngine, cases: Sequence[EvalCase]) -> list[CaseResult]:
-    """Run sequentially so latency numbers are not distorted by concurrency."""
+async def run_cases(
+    engine: VerdictEngine, cases: Sequence[EvalCase], pace_s: float = 0.0
+) -> list[CaseResult]:
+    """Run sequentially so latency numbers are not distorted by concurrency.
+
+    `pace_s` waits between cases, to stay inside a provider's requests-per-minute limit (free tiers).
+    """
     results = []
-    for case in cases:
+    for i, case in enumerate(cases):
+        if i and pace_s > 0:
+            await asyncio.sleep(pace_s)
         started = time.perf_counter()
         try:
             verdict = await engine.evaluate(case.input)
@@ -322,7 +347,7 @@ def build_report(
     results: Sequence[CaseResult], *, live: bool, provider: str, embedding: str = "hashing"
 ) -> dict[str, Any]:
     metrics = aggregate(results)
-    gates = check_gates(metrics)
+    gates = check_gates(metrics, live=live)
     return {
         "mode": "live" if live else "offline",
         "provider": provider,
@@ -350,6 +375,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"| False approvals | {m['false_approvals']} |",
         f"| Escalation rate | {m['escalation_rate']:.0%} |",
         f"| Engine errors | {m['errors']} |",
+        f"| Answered by a fallback model | {m.get('fallbacks', 0)} |",
         f"| Cost total / avg per verdict | ${m['total_cost_usd']:.4f} / ${m['avg_cost_usd']:.4f} |",
         f"| Latency p50 / p95 | {m['latency_p50_ms']:.0f} ms / {m['latency_p95_ms']:.0f} ms |",
         "",
@@ -387,15 +413,17 @@ def run_evals(
     out: Path | None = None,
     cases_path: Path = GOLDEN_PATH,
     embedding: str | None = None,
+    pace_s: float | None = None,
 ) -> dict[str, Any]:
     cases = load_cases(cases_path)
+    pace = float(os.environ.get("VERDICT_EVAL_PACE_S", "0") or 0) if pace_s is None else pace_s
     with tempfile.TemporaryDirectory(prefix="verdict-eval-", ignore_cleanup_errors=True) as tmp:
         settings = _settings_for(live, Path(tmp), eval_embedding(embedding))
         provider = str(getattr(settings, "llm_provider", "unknown"))
         embedding_used = str(getattr(settings, "embedding_backend", "unknown"))
 
         async def _run() -> list[CaseResult]:
-            return await run_cases(await build_eval_engine(settings), cases)
+            return await run_cases(await build_eval_engine(settings), cases, pace if live else 0.0)
 
         results = asyncio.run(_run())
     report = build_report(results, live=live, provider=provider, embedding=embedding_used)
@@ -411,9 +439,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--embedding", choices=sorted(EMBEDDINGS), default=None, help="offline embedder (default: hashing)"
     )
+    parser.add_argument(
+        "--pace", type=float, default=None, help="live only: seconds between cases (VERDICT_EVAL_PACE_S)"
+    )
     args = parser.parse_args(argv)
     report = run_evals(
-        live=is_live_requested(args.live), out=args.out, cases_path=args.cases, embedding=args.embedding
+        live=is_live_requested(args.live),
+        out=args.out,
+        cases_path=args.cases,
+        embedding=args.embedding,
+        pace_s=args.pace,
     )
     print(render_markdown(report))
     return 0 if report["passed"] else 1

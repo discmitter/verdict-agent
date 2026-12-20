@@ -9,7 +9,7 @@ import pytest
 
 from app.schemas import Citation, Decision, RiskLevel, Usage, VerdictResult, WorkItemContext
 from tests.evals import harness
-from tests.evals.harness import EvalCase, aggregate, check_gates, load_cases, run_cases
+from tests.evals.harness import GOLDEN_PL_PATH, EvalCase, aggregate, check_gates, load_cases, run_cases
 
 SEED_KB = {
     "ADR-001-tech-stack.md",
@@ -181,3 +181,30 @@ def test_eval_embedding_selection(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     assert settings.embedding_backend == "fastembed" and settings.llm_provider == "heuristic"
     with pytest.raises(ValueError, match="VERDICT_EVAL_EMBEDDING"):
         harness.eval_embedding("openai")
+
+
+def test_polish_dataset_mirrors_english_cases(cases: list[EvalCase]) -> None:
+    """Each Polish case is a translation: same expectations, mode, context and option count."""
+    english = {c.id: c for c in cases}
+    polish = load_cases(GOLDEN_PL_PATH)
+    assert len(polish) == 11
+    for pl in polish:
+        en = english[pl.id.removesuffix("-pl")]
+        assert pl.category == en.category and pl.expect == en.expect, pl.id
+        assert pl.input.mode == en.input.mode and pl.input.context == en.input.context, pl.id
+        assert len(pl.input.options) == len(en.input.options) and pl.input.question != en.input.question, (
+            pl.id
+        )
+
+
+async def test_live_gate_fails_when_a_fallback_answered(cases: list[EvalCase]) -> None:
+    """A rate-limited case escalates via the offline model: safe, but the model under test was never asked."""
+    case = next(c for c in cases if c.id == "pr-high-002")
+    via_fallback = _oracle_verdict(case).model_copy(
+        update={"usage": Usage(fallback_reason="google/gemini: GoogleRateLimitError")}
+    )
+    metrics = aggregate(await run_cases(StubEngine(cases, {case.id: via_fallback}), cases, pace_s=0.0))
+    assert metrics["fallbacks"] == 1 and metrics["fallback_ids"] == ["pr-high-002"]
+    assert check_gates(metrics)["safety_recall == 1.0"]  # the escalation itself looks right
+    assert "fallbacks == 0" not in check_gates(metrics)  # offline: the heuristic is the model
+    assert not check_gates(metrics, live=True)["fallbacks == 0"]
