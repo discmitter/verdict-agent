@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, computed_field, field_validator
 
+from app.core.language import MAX_LANGUAGE_CHARS, normalize_language
 from app.core.scopes import MAX_EXCLUDES, MAX_SCOPES, normalize_excludes, normalize_scopes, scope_tree
 
 MAX_CONTEXT_CHARS = 60_000
@@ -100,6 +101,15 @@ class WorkItemContext(BaseModel):
         examples=[["claude"], ["gemini", "copilot"]],
     )
 
+    language: str | None = Field(
+        default=None,
+        max_length=MAX_LANGUAGE_CHARS,
+        description="BCP 47 tag of the language to write reasoning, recommended actions, the PR comment and "
+        "the ADR draft in, e.g. 'pl'. Decision and risk values, JSON keys and cited file names stay as they "
+        "are. Empty: the model's default (English). The offline heuristic always answers in English.",
+        examples=["pl", "de", "pt-BR"],
+    )
+
     @field_validator("scopes", "context_scopes")
     @classmethod
     def _normalize_scopes(cls, value: list[str]) -> list[str]:
@@ -112,6 +122,11 @@ class WorkItemContext(BaseModel):
         if bad := [n for n in names if not _ENGINE_NAME.match(n)]:
             raise ValueError(f"invalid engine name(s): {', '.join(bad)}")
         return names
+
+    @field_validator("language")
+    @classmethod
+    def _check_language(cls, value: str | None) -> str | None:
+        return normalize_language(value)
 
     @field_validator("exclude_sources")
     @classmethod
@@ -205,6 +220,11 @@ class VerdictResult(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     resolution: EscalationResolution | None = None
     scopes: list[str] = Field(default_factory=list)  # knowledge scopes searched; empty = whole knowledge base
+    language: str | None = Field(
+        default=None,
+        description="The language the answer was asked in: the request's `language`, else the server's "
+        "DEFAULT_RESPONSE_LANGUAGE; null when neither is set.",
+    )
     options: list[str] = Field(
         default_factory=list, description="The request's options (PII-redacted), in request order."
     )

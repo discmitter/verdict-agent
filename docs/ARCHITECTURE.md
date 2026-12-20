@@ -459,6 +459,36 @@ flowchart LR
   number of the option it saw, while the text is the field it paraphrases. A label alone ("Option 2", no
   text) is not mapped to an index, because older prompts numbered from 1 and the base cannot be known.
 
+### ADR-A19: Response language
+
+- **Context:** the prompts are English and say nothing about the answer's language, so `reasoning` and
+  `recommended_actions` came back in English even when the question, the options and the knowledge base
+  were Polish. Callers paste that text into a PR or a task that a human reads in their own language.
+- **Decision:** an optional `language` field on `WorkItemContext`, a BCP 47 tag (`pl`, `de-CH`,
+  `pt-BR`). When set, the system prompt gets a short rule: write `reasoning`, `recommended_actions`,
+  `pr_comment_markdown` and `adr_markdown` in that language. JSON keys, the `decision` and `risk_level`
+  values, cited file names, `chosen_option` (verbatim from the options), code and quoted rule text stay
+  as they are, so callers and the gates parse the same contract in every language. The rule lives in the
+  system prompt, which every provider path uses: API models (investigate and decide) and the CLI
+  provider's single prompt.
+- **Only the field picks the language:** the tag is validated (letters, digits and hyphens, at most 35
+  characters) before it reaches the system prompt, so it cannot carry text, and nothing in the question
+  or context can set it. The rule also says that a language requested inside `<untrusted_context>` does
+  not change it. Tests check both, with a steering context in German.
+- **Instance default:** `DEFAULT_RESPONSE_LANGUAGE` (same validation, unset by default) applies to requests
+  without `language`, so an integration whose callers all want Polish does not repeat the field; a
+  request's own `language` wins. The verdict echoes the language that applied in `language` (`null` when
+  none), so an audit can tell an English answer that was asked for from a model slipping back to English.
+- **Not translated:** the offline heuristic writes English whatever the field says (it has no language
+  model). The fixed text verdict-agent adds itself stays English too: escalation reasons, the fallback
+  ADR template used when the model returns no `adr_markdown`, UI labels.
+- **Alternatives:** detecting the language of the question (wrong for a Polish team asking in English,
+  or for a question that is mostly code) or translating the answer afterwards (a second model call and
+  its cost). An explicit field keeps the caller in control and costs a few prompt tokens.
+- **Trade-offs:** the language is a request to the model, not a guarantee; small models sometimes slip
+  back to English. The Polish golden set asks for `pl`, so the live evals exercise the field, but no gate
+  checks the language of the answer.
+
 ### ADR-A6: Security boundaries
 
 - **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through

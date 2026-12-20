@@ -251,6 +251,13 @@ def build_server(backend: Backend) -> MCPServer:
                 "(e.g. ['claude']): leave out an engine whose subscription window you need or have exhausted"
             ),
         ] = [],  # noqa: B006
+        language: Annotated[
+            str | None,
+            Field(
+                description="BCP 47 tag of the language for the reasoning and recommended actions "
+                "(e.g. 'pl'); decision values stay in English. Omit for English"
+            ),
+        ] = None,
         repo: Annotated[str | None, Field(description="Repository, for the audit trail")] = None,
         pr: Annotated[str | None, Field(description="Pull request or task id, for the audit trail")] = None,
     ) -> VerdictSummary:
@@ -270,6 +277,7 @@ def build_server(backend: Backend) -> MCPServer:
                 exclude_sources=exclude_sources,
                 context_scopes=context_scopes,
                 allowed_engines=allowed_engines,
+                language=language,
                 source=SourceRef(agent="mcp", repo=repo, pr=pr),
             )
         except ValidationError as exc:

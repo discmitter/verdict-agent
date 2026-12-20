@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from app.core.language import normalize_language
 from app.core.scopes import normalize_scopes
 
 Provider = Literal["heuristic", "anthropic", "google", "cli"]
@@ -42,6 +43,8 @@ class Settings(BaseSettings):
     llm_deadline_s: float = 30  # wall-clock cap per LLM stage, across retries and fallbacks
     llm_max_retries: int = 2
     max_tool_iterations: int = 3
+    # BCP 47 tag (e.g. `pl`) for requests that do not set `language`; the request's field wins. See ADR-A19.
+    default_response_language: str | None = None
     # LLM_PROVIDER=cli: coding-agent CLIs on the user's subscription (ADR-A14). Engines in preference order;
     # the first one installed (and allowed by the request's `allowed_engines`) answers.
     cli_engines: Annotated[list[str], NoDecode] = ["claude"]
@@ -96,6 +99,11 @@ class Settings(BaseSettings):
     langfuse_secret_key: SecretStr | None = None
     langfuse_host: str = "https://cloud.langfuse.com"
     log_level: str = "INFO"
+
+    @field_validator("default_response_language")
+    @classmethod
+    def _check_language(cls, value: str | None) -> str | None:
+        return normalize_language(value)
 
     @field_validator("verdict_api_keys", mode="before")
     @classmethod

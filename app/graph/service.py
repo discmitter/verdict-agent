@@ -94,6 +94,8 @@ class GraphVerdictEngine:
 
     async def evaluate(self, ctx: WorkItemContext) -> VerdictResult:
         verdict_id = uuid4().hex
+        if ctx.language is None and self.settings.default_response_language:
+            ctx = ctx.model_copy(update={"language": self.settings.default_response_language})
         start = perf_counter()
         structlog.contextvars.bind_contextvars(verdict_id=verdict_id)
         try:
@@ -155,6 +157,7 @@ class GraphVerdictEngine:
             usage=usage,
             latency_ms=round((perf_counter() - start) * 1000, 2),
             scopes=ctx.scopes,
+            language=ctx.language,
             options=options,
             context_used=state.get("background", []),
             **outcome,
