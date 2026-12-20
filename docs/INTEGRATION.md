@@ -136,7 +136,8 @@ descriptions, open questions, model reviews, backlog tasks, bot comments). Only 
 | Field | Use |
 | --- | --- |
 | `decision` | `APPROVED` / `REJECTED` / `ESCALATED` |
-| `chosen_option`, `recommended_actions` | What to do next |
+| `chosen_option`, `recommended_actions` | What to do next; `chosen_option` is the option's exact text when one of `options` was chosen |
+| `chosen_option_index` | 0-based index into the request's `options` of the chosen option (the recommended one when `ESCALATED`); `null` when no options were given or none fits. Match on this, not on the text |
 | `confidence`, `risk_level`, `escalation_reason` | Why it was (not) auto-resolved |
 | `citations[]` | Which rules (ADR, standard, runbook sections) grounded the answer |
 | `context_used[]` | Background from `context_scopes` shown to the model; never a basis |
@@ -388,7 +389,7 @@ calling the REST API need the same budget.
 
 | Tool | Does | Annotations |
 | --- | --- | --- |
-| `request_verdict` | Rules on a decision or incident; returns `decision`, `next_step`, `chosen_option`, `citations`, `escalation_reason`, `pr_comment_markdown` and the verdict `id` | records the verdict, not destructive |
+| `request_verdict` | Rules on a decision or incident; returns `decision`, `next_step`, `chosen_option`, `chosen_option_index`, `citations`, `escalation_reason`, `pr_comment_markdown` and the verdict `id` | records the verdict, not destructive |
 | `search_knowledge` | Searches ADRs, runbooks and standards without asking for a verdict | read-only |
 | `list_scopes` | Lists the knowledge scopes and their document counts (total, `rules`, `context`) | read-only |
 | `record_feedback` | Records how the user decided on a verdict (`agree` / `override`, optional 0-based `chosen_option_index`); latest wins | idempotent, not destructive |

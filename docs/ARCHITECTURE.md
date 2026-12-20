@@ -435,6 +435,30 @@ flowchart LR
   verdict holds; but whoever controls the template file controls the text of every ruling, like any other
   operator setting. File name and folder (`decisions/<scope>/ADR-HUMAN-<id8>.md`) are not configurable.
 
+### ADR-A18: The chosen option is an index, not only text
+
+- **Context:** `chosen_option` was free text. Models paraphrase an option, or copy the list numbering the
+  prompt showed them ("1. Add tenacity", "Option A: ..."), so a caller had to guess which option was chosen by
+  fuzzy-matching text. The escalation comment's "(recommended)" marker compared text too and was often
+  missing.
+- **Decision:** `VerdictResult.chosen_option_index` is the 0-based index into the request's `options`
+  (the chosen option, or the recommended one when `ESCALATED`). The prompt numbers options `[0]`, `[1]`, ...
+  and the model output schema (`VerdictDraft`, the same schema the structured-output providers and the CLI
+  engines get) asks for the index and the exact text. After `decide`, `resolve_choice`
+  (`app/core/options.py`) validates it: a valid index wins and `chosen_option` becomes that option's exact
+  text; an out-of-range index, or any index when no options were given, is dropped. Only then is free text
+  matched back to an option, ignoring list labels (`1.`, `[0]`, `(b)`, `Option 2:`), case, spacing and
+  Markdown emphasis, and only when exactly one option matches. Text that matches nothing is kept: with no
+  options, or in incident triage, the model's own recommendation still helps the human. The heuristic fills
+  the index for the option it picked.
+- **0-based:** like a JSON array and like `options[i]` in every client language. The PR comment for humans
+  keeps numbering options from 1.
+- **Compatibility:** `chosen_option` stays, and is now more reliable (exact option text when an option was
+  chosen). Stored verdicts without the field read back as `null`.
+- **Trade-off:** when a valid index and the text disagree, the index wins: the model was asked for the
+  number of the option it saw, while the text is the field it paraphrases. A label alone ("Option 2", no
+  text) is not mapped to an index, because older prompts numbered from 1 and the base cannot be known.
+
 ### ADR-A6: Security boundaries
 
 - **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through

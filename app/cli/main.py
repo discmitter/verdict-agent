@@ -144,7 +144,8 @@ def _summary(v: VerdictResult) -> str:
         f"cost={v.usage.cost_label()}  latency={v.latency_ms:.0f}ms  provider={v.usage.provider}  id={v.id}",
     ]
     if v.chosen_option:
-        lines.append(f"option: {v.chosen_option}")
+        index = f" [{v.chosen_option_index}]" if v.chosen_option_index is not None else ""
+        lines.append(f"option{index}: {v.chosen_option}")
     if v.escalation_reason:
         lines.append(f"escalation: {v.escalation_reason}")
     if v.injection_detected:

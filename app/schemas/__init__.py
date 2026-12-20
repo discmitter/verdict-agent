@@ -173,6 +173,11 @@ class VerdictResult(BaseModel):
     title: str
     decision: Decision
     chosen_option: str | None = None
+    chosen_option_index: int | None = Field(
+        default=None,
+        description="0-based index into the request's `options` of the chosen (or, when ESCALATED, "
+        "recommended) option; null when no options were given or none fits.",
+    )
     confidence: float = Field(ge=0.0, le=1.0)
     risk_level: RiskLevel
     reasoning: str

@@ -27,8 +27,14 @@ class VerdictDraft(BaseModel):
     """Structured output requested from the model."""
 
     decision: Decision = Field(description="APPROVED, REJECTED, or ESCALATED when a human must decide.")
+    chosen_option_index: int | None = Field(
+        default=None,
+        description="Number [n] of the option you choose or recommend, from the options list (0-based). "
+        "null when no options were given or none of them fits.",
+    )
     chosen_option: str | None = Field(
-        default=None, description="The option you choose or recommend (verbatim if options were given)."
+        default=None,
+        description="The option you choose or recommend: its exact text, without the [n] number.",
     )
     confidence: float = Field(ge=0.0, le=1.0, description="Calibrated confidence in the decision, 0..1.")
     risk_level: RiskLevel = Field(description="LOW, MEDIUM or HIGH according to the knowledge base rules.")
