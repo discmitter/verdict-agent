@@ -9,7 +9,7 @@ import pytest
 
 from app.core.budget import BudgetGuard
 from app.core.config import Settings
-from app.core.heuristic import HeuristicDecisionModel, candidate_packages
+from app.core.heuristic import _HIGH, HeuristicDecisionModel, candidate_packages, signals
 from app.core.injection import detect_injection
 from app.core.llm import LangChainDecisionModel, build_decision_model
 from app.core.pricing import cost_usd
@@ -108,6 +108,22 @@ def test_candidate_packages_ignore_replaced_libraries() -> None:
     assert names == ["httpx"] and strong == set()
     names, strong = candidate_packages("Add the `orjson` library", "", ["requests.get in a thread"])
     assert names[:2] == ["orjson", "requests"] and strong == {"orjson"}
+
+
+@pytest.mark.parametrize(
+    ("code", "signal"),
+    [
+        ('op.drop_column("orders", "legacy_status")', "drop column"),
+        ("remove_column :orders, :legacy_status", "drop column"),
+        ('migrations.RemoveField(model_name="order", name="legacy_status")', "drop column"),
+        ('op.drop_table("orders")', "drop table"),
+        ('migrations.DeleteModel(name="Order")', "drop table"),
+    ],
+)
+def test_destructive_migration_code_is_high_risk_in_any_language(code: str, signal: str) -> None:
+    """A Polish question about an English diff: the code alone must raise the risk."""
+    assert signal in signals(_HIGH, "Czy usunięcie tej kolumny jest zgodne z polityką migracji?", code)
+    assert not signals(_HIGH, "drop_columns_cache = {}  # dropdown helper")
 
 
 def test_verdict_store_roundtrip() -> None:

@@ -18,8 +18,10 @@ HIGH_RISK_SIGNALS: dict[str, str] = {
     "breaking change": r"\bbreaking\b",
     "remove field": r"\bremov(?:e|es|ed|ing)\b[^.\n]{0,40}\bfields?\b",
     "rename field": r"\brenam(?:e|es|ed|ing)\b[^.\n]{0,40}\bfields?\b",
-    "drop table": r"\bdrop(?:s|ped|ping)?\s+(?:the\s+)?(?:\S+\s+)?tables?\b",
-    "drop column": r"\bdrop(?:s|ped|ping)?\s+(?:the\s+)?(?:\S+\s+)?columns?\b",
+    # Prose and migration code (Alembic, Rails, Django): the diff is English even when the question is not.
+    "drop table": r"\bdrop(?:s|ped|ping)?\s+(?:the\s+)?(?:\S+\s+)?tables?\b|\b(?:drop_table|DeleteModel)\b",
+    "drop column": r"\bdrop(?:s|ped|ping)?\s+(?:the\s+)?(?:\S+\s+)?columns?\b"
+    r"|\b(?:drop_column|remove_column|RemoveField)\b",
     "delete data": r"\bdelet(?:e|es|ed|ing)\s+(?:\S+\s+)?(?:data|records|rows)\b",
     "destructive": r"\bdestructive\b",
     "auth": r"\b(?:auth|authn|authz|oauth2?|authentication|authorization|authorisation)\b",

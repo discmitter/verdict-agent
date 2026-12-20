@@ -236,7 +236,9 @@ flowchart LR
   the threshold measured on this project's knowledge bases. Any other fastembed model needs an explicit
   `EMBEDDING_MIN_SCORE`, otherwise startup fails. `tests/evals/test_multilingual_retrieval.py` guards the
   calibration in the production-embedder CI job: Polish on-topic rules must clear the threshold, off-topic
-  questions must not. bge-small fails it on the off-topic cases.
+  questions must not. bge-small fails it on the off-topic cases. Polish questions against the English seed
+  knowledge base score 0.46-0.66 on the right rule; a bare pair of library names ("requests czy httpx?", in
+  English too) stays below the threshold and escalates, which a strict xfail keeps on record.
 - **One collection per model:** the Qdrant collection name includes the model
   (`knowledge_fastembed-<model-slug>_<dim>`). Switching models builds a new index and leaves the old one
   untouched, so vectors from two models never mix, even at the same dimension.
@@ -328,7 +330,19 @@ citations, injection flag, cost cap) and computes:
 
 CI runs the gate offline on every PR. The report is uploaded as an artifact and written to the job summary.
 A second job runs the same gate with the production embedding model, plus the multilingual calibration guard
-(ADR-A11), because retrieval thresholds are model-specific.
+(ADR-A11), because retrieval thresholds are model-specific. That job also runs `tests/evals/golden-pl.json`:
+11 of the golden cases asked in Polish against the English knowledge base, through the whole graph with the
+same gates. It checks everything that does not need a model to read Polish (cross-lingual grounding, risk
+signals from the diff, the confidence gate, escalation). The first run found a false approval: the heuristic
+recognised "drop column" only in English prose, so a Polish question about `op.drop_column(...)` was
+approved. It now also matches destructive migration code (Alembic, Rails, Django).
+
+Per-PR CI never calls a real LLM: it must be free, deterministic and safe to run on pull requests from forks,
+which get no secrets. The model's own decisions, in English and Polish, are measured by the live evals
+(`.github/workflows/live-evals.yml`: weekly and on demand, both datasets, needs `ANTHROPIC_API_KEY` or
+`GOOGLE_API_KEY` as a repository secret). Live runs add a `fallbacks == 0` gate: a rate-limited or failed call is
+answered by the offline model, which escalates and would pass the safety gates while the model under test was
+never asked. `VERDICT_EVAL_PACE_S` spaces the cases to fit a free tier's requests-per-minute limit.
 
 ## What I'd do next in production
 

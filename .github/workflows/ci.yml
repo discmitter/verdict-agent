@@ -107,7 +107,9 @@ jobs:
         run: uv sync --frozen
 
       - name: Run eval gate (fastembed)
-        run: uv run pytest tests/evals/test_quality_gate.py tests/evals/test_multilingual_retrieval.py -q -rA
+        run: >-
+          uv run pytest -q -rA tests/evals/test_quality_gate.py tests/evals/test_multilingual_retrieval.py
+          tests/evals/test_multilingual_verdicts.py
 
       - name: Upload eval report
         if: always()
