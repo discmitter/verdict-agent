@@ -170,7 +170,7 @@ the deploy with them; manual deploys and the weekly run still evaluate.
 
 ```bash
 uv sync
-uv run uvicorn app.main:app --reload --port 7860      # or: make dev
+uv run uvicorn app.main:app --reload --port 7860      # or: make dev; open http://127.0.0.1:7860
 uv run pytest tests/unit && uv run pytest tests/evals # or: make test eval
 docker build -t verdict-agent . && docker run --rm -p 7860:7860 --env-file .env verdict-agent
 ```

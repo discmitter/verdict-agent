@@ -112,6 +112,12 @@ SHA-256>:<Idempotency-Key>`. To let a client re-run one request, delete that row
 verdict history and every key. Do not run more than one replica on one data directory: the in-flight guard
 is per process (ADR-A15).
 
+### Local calls take about 2 s each (Windows)
+Symptoms: every CLI, MCP or `curl` call to a local server is about 2 s slower than its `latency_ms`.
+The client uses `http://localhost:7860`. Uvicorn binds `127.0.0.1` (IPv4 only), and Windows resolves
+`localhost` to `::1` first, waits for that connection to fail, then retries on IPv4. Use
+`http://127.0.0.1:7860` in `--url`, `VERDICT_URL` and MCP client configs.
+
 ### Knowledge base lost on restart
 The container disk is ephemeral. The `knowledge/` seed is re-indexed on start (`SEED_ON_STARTUP=true`; incremental, so a
 persistent index only re-embeds changed files), but documents

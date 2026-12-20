@@ -10,9 +10,9 @@ Examples:
     verdict evaluate examples/pr_decision.json                       # run the engine in-process
     verdict evaluate pr.json --scope payments                        # answer from one team's knowledge
     verdict evaluate pr.json --url https://<app>.azurecontainerapps.io --json  # call a deployed instance
-    verdict ingest knowledge/ --url http://localhost:7860
+    verdict ingest knowledge/ --url http://127.0.0.1:7860
     verdict ingest payments-docs/ --scope payments                   # index a folder into one scope
-    verdict reindex --prune --url http://localhost:7860              # sync the server's KNOWLEDGE_DIR
+    verdict reindex --prune --url http://127.0.0.1:7860             # sync the server's KNOWLEDGE_DIR
     verdict mcp                                                      # MCP server (stdio)
     verdict serve
 """
@@ -328,7 +328,12 @@ def mcp_server(
 
 @app.command()
 def serve(
-    host: Annotated[str, typer.Option(help="Bind address.")] = "127.0.0.1",
+    host: Annotated[
+        str,
+        typer.Option(
+            help="Bind address. Clients use http://127.0.0.1:<port>, not localhost (slow on Windows)."
+        ),
+    ] = "127.0.0.1",
     port: Annotated[int, typer.Option(help="Port (7860 = container default).")] = 7860,
 ) -> None:
     """Run the API + UI (uvicorn)."""

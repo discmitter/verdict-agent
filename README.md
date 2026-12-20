@@ -59,10 +59,13 @@ flowchart LR
 
 ```bash
 uv sync
-uv run uvicorn app.main:app --port 7860           # UI on http://localhost:7860, API docs on /docs
+uv run uvicorn app.main:app --port 7860           # UI on http://127.0.0.1:7860, API docs on /docs
 uv run verdict evaluate examples/pr_decision.json # runs the engine locally, no server needed
 uv run pytest tests/unit && uv run pytest tests/evals
 ```
+
+Use `http://127.0.0.1:7860`, not `localhost`: the server listens on IPv4 only, and on Windows `localhost`
+resolves to `::1` first, so every connection waits about 2 s before it falls back to IPv4.
 
 Works keyless out of the box: the offline heuristic provider runs the whole pipeline but may only escalate
 (`HEURISTIC_MAY_RESOLVE=true` lets it approve and reject, e.g. for a keyless demo). For real model verdicts copy `.env.example` to `.env`

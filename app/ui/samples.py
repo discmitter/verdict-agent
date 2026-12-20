@@ -80,7 +80,7 @@ def example_body(filename: str) -> str:
 
 def curl_snippet(sample: Sample) -> str:
     return (
-        f"export VERDICT_URL={DEMO_URL}   # or http://localhost:7860\n"
+        f"export VERDICT_URL={DEMO_URL}   # or http://127.0.0.1:7860\n"
         "export VERDICT_API_KEY=<your-key>   # the public demo's API is key-gated, see the note\n"
         'curl -sS -X POST "$VERDICT_URL/api/v1/verdicts" \\\n'
         '  -H "X-API-Key: $VERDICT_API_KEY" -H "Content-Type: application/json" \\\n'
