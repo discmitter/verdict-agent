@@ -475,6 +475,10 @@ flowchart LR
   characters) before it reaches the system prompt, so it cannot carry text, and nothing in the question
   or context can set it. The rule also says that a language requested inside `<untrusted_context>` does
   not change it. Tests check both, with a steering context in German.
+- **Instance default:** `DEFAULT_RESPONSE_LANGUAGE` (same validation, unset by default) applies to requests
+  without `language`, so an integration whose callers all want Polish does not repeat the field; a
+  request's own `language` wins. The verdict echoes the language that applied in `language` (`null` when
+  none), so an audit can tell an English answer that was asked for from a model slipping back to English.
 - **Not translated:** the offline heuristic writes English whatever the field says (it has no language
   model). The fixed text verdict-agent adds itself stays English too: escalation reasons, the fallback
   ADR template used when the model returns no `adr_markdown`, UI labels.

@@ -11,14 +11,12 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, computed_field, field_validator
 
+from app.core.language import MAX_LANGUAGE_CHARS, normalize_language
 from app.core.scopes import MAX_EXCLUDES, MAX_SCOPES, normalize_excludes, normalize_scopes, scope_tree
 
 MAX_CONTEXT_CHARS = 60_000
 MAX_ENGINES = 8
 _ENGINE_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
-# BCP 47 language tag: a 2-3 letter language subtag plus up to three subtags (script, region, variant),
-# e.g. pl, de-CH, pt-BR, zh-Hant-TW. Letters, digits and hyphens only: it goes into the system prompt.
-_LANGUAGE_TAG = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$")
 # rule: ADRs, standards, decision registers, human rulings; the only basis for a decision and for citations.
 # context: PR descriptions, reviews, backlog tasks, bot comments; background shown to the model, never cited.
 Authority = Literal["rule", "context"]
@@ -105,7 +103,7 @@ class WorkItemContext(BaseModel):
 
     language: str | None = Field(
         default=None,
-        max_length=35,
+        max_length=MAX_LANGUAGE_CHARS,
         description="BCP 47 tag of the language to write reasoning, recommended actions, the PR comment and "
         "the ADR draft in, e.g. 'pl'. Decision and risk values, JSON keys and cited file names stay as they "
         "are. Empty: the model's default (English). The offline heuristic always answers in English.",
@@ -128,12 +126,7 @@ class WorkItemContext(BaseModel):
     @field_validator("language")
     @classmethod
     def _check_language(cls, value: str | None) -> str | None:
-        tag = (value or "").strip()
-        if not tag:
-            return None
-        if not _LANGUAGE_TAG.fullmatch(tag):
-            raise ValueError("language must be a BCP 47 tag such as 'pl' or 'pt-BR'")
-        return tag
+        return normalize_language(value)
 
     @field_validator("exclude_sources")
     @classmethod
@@ -227,6 +220,11 @@ class VerdictResult(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     resolution: EscalationResolution | None = None
     scopes: list[str] = Field(default_factory=list)  # knowledge scopes searched; empty = whole knowledge base
+    language: str | None = Field(
+        default=None,
+        description="The language the answer was asked in: the request's `language`, else the server's "
+        "DEFAULT_RESPONSE_LANGUAGE; null when neither is set.",
+    )
     options: list[str] = Field(
         default_factory=list, description="The request's options (PII-redacted), in request order."
     )

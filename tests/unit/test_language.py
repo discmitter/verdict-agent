@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -147,3 +148,33 @@ async def test_mcp_request_verdict_forwards_the_language() -> None:
         )
     assert not result.is_error
     assert engine.last_ctx is not None and engine.last_ctx.language == "pl"
+
+
+# ---------------------------------------------------------------- server default
+
+
+@pytest.mark.parametrize(
+    ("default", "requested", "effective"),
+    [(None, None, None), ("pl", None, "pl"), ("pl", "de", "de"), (None, "de", "de")],
+)
+async def test_default_language_applies_when_the_request_sets_none(
+    settings_factory: Callable[..., Settings],
+    default: str | None,
+    requested: str | None,
+    effective: str | None,
+) -> None:
+    model = _RecordingModel()
+    engine = build_engine(settings_factory(default_response_language=default), model=model)
+    verdict = await engine.evaluate(_item(language=requested))
+    assert verdict.language == effective  # echoed back for the audit trail
+    assert all(p == prompts.system_prompt(effective) for p in model.system_prompts)
+    assert engine.get_verdict(verdict.id).language == effective  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("bad", ["polish", "pl;rm", "en US"])
+def test_default_language_is_validated_like_the_field(
+    settings_factory: Callable[..., Settings], bad: str
+) -> None:
+    with pytest.raises(ValidationError, match="BCP 47"):
+        settings_factory(default_response_language=bad)
+    assert settings_factory(default_response_language=" pt-BR ").default_response_language == "pt-BR"
