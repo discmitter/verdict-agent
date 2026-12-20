@@ -40,7 +40,7 @@ flowchart LR
 - **Knowledge scopes (optional):** one service for the whole company, with the knowledge base split by folder per team, domain or project (`payments/`, `payments/checkout/`). A request with `"scopes": ["payments"]` answers from that folder, its sub-folders and the shared documents above it. Without `scopes` it searches everything. An unknown scope escalates instead of answering from someone else's rules.
 - **Rules vs. background:** documents are `rule` (ADRs, standards, decision registers) or `context` (PR descriptions, reviews, tasks), set in front matter or per folder. Only rules are cited and ground a verdict. Background from `context_scopes` reaches the model in a separate, labelled block, so an answer found only in a PR description escalates.
 - **Incremental knowledge base:** restarts and `verdict reindex --prune` (or `POST /api/v1/knowledge/reindex`) embed only new or changed documents and drop the ones whose file is gone, so a pipeline can rebuild the knowledge base after every merge.
-- **Provider-agnostic:** Anthropic Claude (default), Google Gemini, or an offline deterministic heuristic model, with retry → fallback model → fallback provider.
+- **Provider-agnostic:** Anthropic Claude (default), Google Gemini, coding-agent CLIs on your subscription (Claude Code, Gemini CLI, GitHub Copilot CLI, Codex CLI), or an offline deterministic heuristic model, with retry → fallback model → fallback provider.
 
 ## Engineering, not a prompt wrapper
 
@@ -67,6 +67,9 @@ uv run pytest tests/unit && uv run pytest tests/evals
 Works keyless out of the box: the offline heuristic provider runs the whole pipeline but may only escalate
 (`HEURISTIC_MAY_RESOLVE=true` lets it approve and reject, e.g. for a keyless demo). For real model verdicts copy `.env.example` to `.env`
 and set `LLM_PROVIDER=anthropic` + `ANTHROPIC_API_KEY` (or `LLM_PROVIDER=google` + `GOOGLE_API_KEY` for the free tier).
+No API key but a Claude, Copilot, Gemini or ChatGPT subscription? `LLM_PROVIDER=cli` runs the decision through your
+logged-in coding-agent CLI (`CLI_ENGINES=claude`), billed to the plan instead of per token
+([ADR-A14](docs/ARCHITECTURE.md#adr-a14-cli-agents-on-a-subscription-as-providers)).
 The knowledge base and questions can be in any of ~50 languages: the default embedding model is multilingual
 (`EMBEDDING_MODEL`, see [ADR-A11](docs/ARCHITECTURE.md#adr-a11-multilingual-embeddings-int8-one-collection-per-model)).
 

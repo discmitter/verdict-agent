@@ -41,6 +41,7 @@ coverage. An escalation rate near 0% is a safety smell: check the live eval repo
 | Fallback rate high | > 20% of verdicts on fallback provider in 1 h | Provider incident or bad key; see 429/529 below |
 | Escalation rate spike | > 2x weekly baseline | Check provider and model, budget fallback, KB loss after restart |
 | Live evals failing | any gate red | The deploy is blocked; see "Live evals block a deploy" |
+| Plan-limit escalations | any `usage limit is reached` reason (`LLM_PROVIDER=cli`) | The subscription window is spent; see "CLI provider" |
 | p95 latency | > 30 s for 15 min | Provider slowness; lower `LLM_TIMEOUT_S` or switch to the fallback model |
 
 ## Common incidents
@@ -58,6 +59,34 @@ Symptoms: all verdicts come from `provider=heuristic` (or `provider=none` for re
 1. Confirm the spend is legitimate (Langfuse, or verdicts grouped by `source.agent`). If an agent is looping on
    the API, revoke its key.
 2. To raise the limit, update the `DAILY_BUDGET_USD` secret and restart. The budget resets at 00:00 UTC.
+
+### CLI provider (`LLM_PROVIDER=cli`)
+Verdicts come from a coding-agent CLI on a subscription (ADR-A14): `usage.provider = cli`,
+`usage.billing = subscription`, `usage.engine` names the CLI. The `decide` trace step and the server log
+(`cli_engine_failed`, `cli_output_retry`, `cli_decide_fallback`) say what went wrong.
+
+- **Timeouts** (`timed out after 180s; the process was killed` or `deadline of 360s exceeded`): the CLI is
+  slow (high effort, long prompt, a throttled plan) or hangs on something interactive. Run the same CLI by
+  hand in an empty folder with the flags from `app/core/cli_engines.py` to see where it waits. Raise
+  `CLI_TIMEOUT_S` / `CLI_DEADLINE_S` (keep the deadline at least twice the timeout, for the retry) and the
+  callers' HTTP timeouts with them, or lower the effort (`CLI_ENGINE_SETTINGS__CLAUDE__EFFORT=low`). The
+  process tree is killed on timeout; if CLI processes pile up anyway, check that `taskkill` (Windows) is on
+  `PATH`.
+- **Exhausted plan** (`cli/<engine>: the subscription's usage limit is reached (resets …)`): expected
+  protection, not a bug. Verdicts escalate until the window resets; nothing falls back to another model.
+  Spread load by listing a second engine in `CLI_ENGINES` and letting callers pick with `allowed_engines`,
+  or move heavy callers to an API provider. Check whether a looping agent burns the shared window.
+- **Malformed output** (`malformed model output: <engine> returned no valid verdict after one retry: …`):
+  the reply was not one JSON object matching the schema, twice. The reason names the field and the rule.
+  A sudden spike usually means a CLI update changed its output envelope or flags: pin or roll back the CLI,
+  or override the flags with `CLI_ENGINE_SETTINGS__<ENGINE>__ARGS`. Prose around the JSON is rejected on
+  purpose; do not loosen the parser.
+- **CLI not found** (`no CLI engine is available: claude not installed`, `cli_engine_not_found` in the
+  `select_model` step and the log, which names the command): the CLI is not on the server's `PATH`. Install
+  it or set `CLI_ENGINE_SETTINGS__<ENGINE>__COMMAND` to its full path.
+- **Exit code errors** (`cli/<engine>: exited with code 1`): often an expired login. Log in again as the
+  user the server runs as (`claude`, `gemini`, `copilot login`, `codex login`). The redacted CLI error is in
+  the `cli_engine_failed` log line, never in the verdict.
 
 ### Cold start after scale to zero
 The app scales to zero replicas a few minutes after the last request (that is what keeps it free). The next
