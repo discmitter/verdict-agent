@@ -291,7 +291,7 @@ async def test_missing_cli_escalates_without_fallback(settings_factory: Callable
     engine = ClaudeCodeEngine(CliEngineSettings(command="verdict-no-such-cli-xyz"))
     v = await cli_engine(settings_factory, FakeRunner(), engine=engine).evaluate(TENACITY)
     assert v.decision == Decision.ESCALATED
-    assert v.escalation_reason == "no CLI engine is available: claude (`verdict-no-such-cli-xyz` not found)"
+    assert v.escalation_reason == "no CLI engine is available: claude not installed"
     assert v.usage.provider == "cli" and v.usage.fallback_reason is None
 
 
@@ -468,9 +468,7 @@ async def test_allowed_engine_not_installed_escalates(settings_factory: Callable
     engine = _two_engines(settings_factory, runner, gemini_command="verdict-no-such-gemini")
     v = await engine.evaluate(TENACITY.model_copy(update={"allowed_engines": ["gemini"]}))
     assert v.decision == Decision.ESCALATED and runner.calls == []
-    assert v.escalation_reason == (
-        "no allowed CLI engine is available: gemini (`verdict-no-such-gemini` not found)"
-    )
+    assert v.escalation_reason == ("no allowed CLI engine is available: gemini not installed")
 
 
 def test_allowed_engines_are_normalized_and_validated() -> None:

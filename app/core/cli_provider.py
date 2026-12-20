@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import tempfile
 from collections.abc import Mapping
 
@@ -175,12 +176,14 @@ class CliDecisionModel:
         for engine in candidates:
             if executable := engine.executable():
                 return engine, executable
-        missing = ", ".join(f"{e.name} (`{e.command}` not found)" for e in candidates)
+        # The configured command can be a server path: it goes to the log, the reason names the engine.
+        log.warning("cli_engine_not_found", commands=[e.command for e in candidates])
+        missing = ", ".join(e.name for e in candidates)
         which = "allowed " if allowed else ""
-        raise ModelUnavailableError(f"no {which}CLI engine is available: {missing}")
+        raise ModelUnavailableError(f"no {which}CLI engine is available: {missing} not installed")
 
     async def decide(self, req: DecisionRequest) -> tuple[VerdictDraft, Usage]:
-        engine, executable = self._select(req)
+        engine, executable = await asyncio.to_thread(self._select, req)  # PATH lookups hit the disk
         try:
             return await asyncio.wait_for(self._decide_with(engine, executable, req), self._deadline_s)
         except (MalformedOutputError, ModelUnavailableError):
@@ -219,13 +222,15 @@ class CliDecisionModel:
     async def _run(self, engine: CliEngine, argv: list[str], prompt: str) -> EngineReply:
         env = engine.env(os.environ if self._environ is None else self._environ)
         # An empty working directory: no project files, CLAUDE.md or settings for the CLI to pick up.
-        with tempfile.TemporaryDirectory(prefix="verdict-cli-", ignore_cleanup_errors=True) as cwd:
-            try:
-                result = await self._runner(argv, prompt, self._timeout_s, cwd, env)
-            except TimeoutError:
-                raise CliRunError(f"timed out after {self._timeout_s:g}s; the process was killed") from None
-            except OSError as exc:
-                raise CliRunError(f"could not start `{engine.command}` ({type(exc).__name__})") from None
+        cwd = await asyncio.to_thread(tempfile.mkdtemp, prefix="verdict-cli-")
+        try:
+            result = await self._runner(argv, prompt, self._timeout_s, cwd, env)
+        except TimeoutError:
+            raise CliRunError(f"timed out after {self._timeout_s:g}s; the process was killed") from None
+        except OSError as exc:
+            raise CliRunError(f"could not start {engine.name} ({type(exc).__name__})") from None
+        finally:
+            await asyncio.to_thread(shutil.rmtree, cwd, ignore_errors=True)
         reply = engine.parse(result)
         if reply.error is None:
             return reply
