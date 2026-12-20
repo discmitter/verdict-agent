@@ -102,6 +102,16 @@ once with `Retry-After: 10` (it does not wait for the engine). The UI waits inst
 Callers should retry after `Retry-After`, and the CLI exit code 3 means "do not proceed". For a pilot with SLAs,
 set `--min-replicas 1` (billed at the idle rate, leaves the free grant).
 
+### Idempotency-Key replays
+Records live in the `idempotency_keys` table of `DATA_DIR/verdicts.sqlite3` (key, body hash, verdict id,
+created_at), next to the verdicts. They survive a process restart, not a lost data directory: on the
+ephemeral-disk demo a new replica starts empty and a retried request runs again. Expired rows (older than
+`IDEMPOTENCY_TTL_S`) are purged on the next write. A row's `key` is `key:<first 16 hex of the API key's
+SHA-256>:<Idempotency-Key>`. To let a client re-run one request, delete that row
+(`DELETE FROM idempotency_keys WHERE key LIKE '%:<Idempotency-Key>'`); deleting `verdicts.sqlite3` clears
+verdict history and every key. Do not run more than one replica on one data directory: the in-flight guard
+is per process (ADR-A15).
+
 ### Knowledge base lost on restart
 The container disk is ephemeral. The `knowledge/` seed is re-indexed on start (`SEED_ON_STARTUP=true`; incremental, so a
 persistent index only re-embeds changed files), but documents

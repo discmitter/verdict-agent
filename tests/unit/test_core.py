@@ -14,7 +14,7 @@ from app.core.injection import detect_injection
 from app.core.llm import LangChainDecisionModel, build_decision_model
 from app.core.pricing import cost_usd
 from app.core.redaction import PIIRedactor
-from app.core.store import VerdictStore
+from app.core.store import IdempotencyRecord, IdempotencyRecordStore, VerdictStore
 from app.schemas import Decision, Mode, RiskLevel, VerdictResult
 
 SettingsFactory = Callable[..., Settings]
@@ -176,6 +176,17 @@ def test_verdict_store_roundtrip() -> None:
     assert store.get(v.id) == v
     assert [x.id for x in store.list(escalated_only=True)] == [v.id]
     assert store.get("missing") is None
+
+
+def test_idempotency_records_first_writer_wins_until_expiry(tmp_path: Path) -> None:
+    db = tmp_path / "verdicts.sqlite3"
+    store = IdempotencyRecordStore(db)
+    assert store.add("k", IdempotencyRecord("h1", "v1", 100.0), not_before=50.0)
+    assert not store.add("k", IdempotencyRecord("h2", "v2", 110.0), not_before=60.0)  # live key: kept
+    assert IdempotencyRecordStore(db).get("k", not_before=60.0) == IdempotencyRecord("h1", "v1", 100.0)
+    assert store.get("k", not_before=101.0) is None  # expired rows are ignored on read
+    assert store.add("other", IdempotencyRecord("h3", "v3", 200.0), not_before=150.0)
+    assert len(store) == 1  # ... and purged on write
 
 
 @pytest.mark.parametrize(

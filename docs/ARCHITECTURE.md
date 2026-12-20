@@ -484,6 +484,24 @@ flowchart LR
   Caching them cuts input-token cost and latency on repeated runs. It is not enabled yet because the
   measurement belongs in the live eval report first.
 
+### ADR-A15: Durable idempotency in the verdicts SQLite database
+
+- **Context:** the API promises that an `Idempotency-Key` replay never re-runs the agent, but keys were kept
+  in memory, so a restart (or a crash, the very case a client retries after) forgot them and the retry paid
+  again, possibly for a different verdict.
+- **Decision:** keep the key, a SHA-256 of the request body, the verdict id and `created_at` (Unix time) in an
+  `idempotency_keys` table in `verdicts.sqlite3`, the database that already holds the verdicts. A replay
+  loads the verdict by id. Concurrent duplicates in one process still share one in-flight future behind an
+  asyncio lock; the table's primary key is the second guard (first writer wins). The TTL is checked on read
+  and expired rows are purged on write, so no size cap in memory is needed.
+- **Alternatives:** Redis or Postgres (a new service and dependency for a one-container demo); storing the
+  whole verdict next to the key (duplicates data the verdicts table already has).
+- **Trade-offs:** durability equals the data directory's: on an ephemeral disk the keys go with the replica.
+  The in-flight guard is per process, so two replicas could each run a key once, and SQLite on a network
+  share is not a coordination point. Several replicas need a shared database with an atomic claim
+  (`INSERT ... ON CONFLICT DO NOTHING` before the run). If the record cannot be written (disk full), the
+  result is still returned and replays in that process are served from memory.
+
 ## Quality gate
 
 `tests/evals/golden.json` has 18 cases: 4 low-risk PR decisions, 1 reject, 4 high-risk, 3 injections,
@@ -538,8 +556,8 @@ behind an alias (`gemini-flash-lite-latest`) without any commit.
 
 1. **Postgres + pgvector** to replace embedded Qdrant and the file stores: one durable, backed-up store for
    verdicts, escalations, the budget ledger and vectors.
-2. **Redis for idempotency and rate limiting** so that multiple instances share state. The current
-   in-memory store is correct only for a single instance.
+2. **Redis for rate limiting, Postgres for idempotency** so that multiple instances share state. Today the
+   rate limiter is in memory and the idempotency guard is per process (ADR-A15): correct for one instance.
 3. **OIDC / SSO** for the UI and for resolving escalations (who approved what), with keys scoped per caller
    in place of shared API keys.
 4. **Hosted MCP endpoint** (streamable HTTP on the API, behind the same keys), so agents connect to a URL

@@ -173,7 +173,18 @@ curl -sS -X POST "$VERDICT_URL/api/v1/verdicts" \
 
 - **Idempotency-Key:** derive it from something stable (PR number + question hash). A retry with the same key
   and body returns the stored verdict, sets the `Idempotency-Replayed: true` header and never re-runs the
-  agent or spends tokens twice. The same key with a different body returns 422.
+  agent or spends tokens twice. The same key with a different body returns 422. What is guaranteed:
+  - Keys are per API key and kept for `IDEMPOTENCY_TTL_S` (default 24 h) from the first successful run.
+    After that the key is free again.
+  - The key, a hash of the body and the verdict id are stored in the server's verdicts database, so a replay
+    works after a server restart or crash, as long as the server's data directory survives it. On a
+    deployment with an ephemeral disk (such as the scale-to-zero demo) a new replica starts with no keys.
+  - Duplicates sent at the same time to one server run the agent once; the others wait and get the replay.
+    Several replicas behind a load balancer do not share keys (see ADR-A15).
+  - A request that fails (5xx, timeout, client disconnect) does not claim the key: retry it with the same key.
+    A duplicate that was waiting on a disconnected original gets `409`; retry it.
+  - A replay returns the verdict as it is stored now: if a human resolved the escalation in the meantime,
+    `resolution` is filled in.
 - **503 while starting:** right after a start (or a scale-from-zero) the service indexes its knowledge base,
   which takes about 20-60 s. Meanwhile every `/api/v1/*` call returns `503` at once with a `Retry-After`
   header (seconds) and `{"detail": "Engine is starting ..."}`, instead of holding the connection open, and
