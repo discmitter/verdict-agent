@@ -14,11 +14,14 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
 
 from app.core.config import Settings
+from app.core.logging import get_logger
 from app.core.redaction import PIIRedactor
 from app.core.scopes import is_excluded, scope_of, scope_tree
-from app.rag.chunker import chunk_markdown
+from app.rag.chunker import chunk_markdown, front_matter
 from app.rag.embeddings import Embedder
-from app.schemas import Citation, DocumentStats, IngestedDocument, IngestReport
+from app.schemas import Authority, Citation, DocumentStats, IngestedDocument, IngestReport
+
+log = get_logger(__name__)
 
 _ID_NAMESPACE = uuid.UUID("6f1c8a52-2b7e-4c1e-9a55-3d1f0c7b9e10")
 _MD_SUFFIXES = (".md", ".markdown")
@@ -53,6 +56,23 @@ def document_kind(source: str) -> str:
         if prefix in name:
             return kind
     return "Doc"
+
+
+def document_authority(source: str, meta: dict[str, str], context_scopes: Sequence[str] = ()) -> Authority:
+    """`authority:` front matter, else `context` inside KNOWLEDGE_CONTEXT_SCOPES, else `rule`.
+
+    An unrecognised value counts as `context`: a typo must not turn background into a basis for decisions.
+    """
+    declared = meta.get("authority", "").strip().lower()
+    if declared == "rule":
+        return "rule"
+    if declared == "context":
+        return "context"
+    if declared:
+        log.warning("unknown_document_authority", source=source, authority=declared[:40])
+        return "context"
+    tree = scope_tree(scope_of(source))
+    return "context" if any(s in tree for s in context_scopes) else "rule"
 
 
 def document_title(source: str, first_heading: str) -> str:
@@ -91,10 +111,17 @@ def scope_filter(scopes: Sequence[str]) -> qm.Filter | None:
 
 
 class KnowledgeStore:
-    def __init__(self, client: QdrantClient, embedder: Embedder, redactor: PIIRedactor | None = None) -> None:
+    def __init__(
+        self,
+        client: QdrantClient,
+        embedder: Embedder,
+        redactor: PIIRedactor | None = None,
+        context_scopes: Sequence[str] = (),
+    ) -> None:
         self._client = client
         self._embedder = embedder
         self._redactor = redactor or PIIRedactor()
+        self._context_scopes = list(context_scopes)  # documents there default to the `context` layer
         self._lock = threading.RLock()
         self.collection = f"knowledge_{embedder.name}_{embedder.dim}"
         self._ensure_collection()
@@ -112,21 +139,33 @@ class KnowledgeStore:
                 )
 
     @staticmethod
-    def _source_filter(source: str) -> qm.Filter:
+    def _source_filter(source: str) -> qm.Filter:  # deletes on re-ingest
         return qm.Filter(must=[qm.FieldCondition(key="source", match=qm.MatchValue(value=source))])
 
-    @classmethod
+    @staticmethod
     def _filter(
-        cls, source: str | None = None, scopes: Sequence[str] = (), exclude: Sequence[str] = ()
+        source: str | None = None,
+        scopes: Sequence[str] = (),
+        exclude: Sequence[str] = (),
+        layer: Authority | None = None,
     ) -> qm.Filter | None:
         by_scope = scope_filter(scopes)
-        must = cls._source_filter(source).must if source is not None else None
-        must_not: list[qm.Condition] | None = (
-            [qm.FieldCondition(key="source", match=qm.MatchAny(any=list(exclude)))] if exclude else None
-        )
-        if must is None and must_not is None:
+        must: list[qm.Condition] = []
+        must_not: list[qm.Condition] = []
+        if source is not None:
+            must.append(qm.FieldCondition(key="source", match=qm.MatchValue(value=source)))
+        if exclude:
+            must_not.append(qm.FieldCondition(key="source", match=qm.MatchAny(any=list(exclude))))
+        background = qm.FieldCondition(key="authority", match=qm.MatchValue(value="context"))
+        if layer == "context":
+            must.append(background)
+        elif layer == "rule":
+            must_not.append(background)  # chunks stored before layers existed have no field: rules
+        if not must and not must_not:
             return by_scope
-        return qm.Filter(must=must, should=by_scope.should if by_scope else None, must_not=must_not)
+        return qm.Filter(
+            must=must or None, should=by_scope.should if by_scope else None, must_not=must_not or None
+        )
 
     # ---- ingestion -------------------------------------------------------------------------------
     def ingest(self, files: dict[str, str]) -> IngestReport:
@@ -148,6 +187,7 @@ class KnowledgeStore:
         chunks = chunk_markdown(source, redacted.text)
         if not chunks:
             return None
+        authority = document_authority(source, front_matter(content), self._context_scopes)
         vectors = self._embedder.embed_documents([c.embedding_text for c in chunks])
         scope = scope_of(source)
         points = [
@@ -158,6 +198,7 @@ class KnowledgeStore:
                     "source": source,
                     "scope": scope,
                     "scope_tree": scope_tree(scope),
+                    "authority": authority,
                     "heading": c.heading,
                     "text": c.text,
                     "index": c.index,
@@ -170,7 +211,9 @@ class KnowledgeStore:
                 self.collection, points_selector=qm.FilterSelector(filter=self._source_filter(source))
             )
             self._client.upsert(self.collection, points=points)
-        return IngestedDocument(source=source, chunks=len(chunks), redactions=redacted.counts)
+        return IngestedDocument(
+            source=source, chunks=len(chunks), redactions=redacted.counts, authority=authority
+        )
 
     def ingest_directory(self, directory: str | Path) -> IngestReport:
         root = Path(directory)
@@ -193,10 +236,12 @@ class KnowledgeStore:
         source: str | None = None,
         scopes: Sequence[str] = (),
         exclude: Sequence[str] = (),
+        layer: Authority | None = None,
     ) -> list[Citation]:
         """Top-k citations; `scopes` limits them to what those scopes see (see app.rag.scopes).
 
         `exclude` lists exact document paths (resolve glob patterns once per request with `matching_sources`).
+        `layer` restricts the search to rules or to background; None searches both (retrieval inspector).
         """
         if not query.strip():
             return []
@@ -208,7 +253,7 @@ class KnowledgeStore:
                 query=vector,
                 limit=k * 3,  # over-fetch: long sections are split into several chunks under one heading
                 score_threshold=threshold,
-                query_filter=self._filter(source, scopes, exclude),
+                query_filter=self._filter(source, scopes, exclude, layer),
                 with_payload=True,
             )
         return dedupe_citations([self._citation(p.payload or {}, p.score) for p in response.points])[:k]
@@ -220,16 +265,19 @@ class KnowledgeStore:
             heading=str(payload.get("heading", "")),
             snippet=str(payload.get("text", ""))[:SNIPPET_CHARS],
             score=round(float(score), 4),
+            authority="context" if payload.get("authority") == "context" else "rule",
         )
 
-    def _scroll(self, source: str | None = None, scopes: Sequence[str] = ()) -> list[dict[str, Any]]:
+    def _scroll(
+        self, source: str | None = None, scopes: Sequence[str] = (), layer: Authority | None = None
+    ) -> list[dict[str, Any]]:
         payloads: list[dict[str, Any]] = []
         offset: Any = None
         with self._lock:
             while True:
                 points, offset = self._client.scroll(
                     self.collection,
-                    scroll_filter=self._filter(source, scopes),
+                    scroll_filter=self._filter(source, scopes, layer=layer),
                     limit=256,
                     offset=offset,
                     with_payload=True,
@@ -239,8 +287,8 @@ class KnowledgeStore:
                 if offset is None:
                     return payloads
 
-    def list_documents(self, scopes: Sequence[str] = ()) -> list[str]:
-        return sorted({str(p.get("source")) for p in self._scroll(scopes=scopes)})
+    def list_documents(self, scopes: Sequence[str] = (), layer: Authority | None = None) -> list[str]:
+        return sorted({str(p.get("source")) for p in self._scroll(scopes=scopes, layer=layer)})
 
     def matching_sources(self, patterns: Sequence[str]) -> list[str]:
         """Stored document paths matching any of the (normalized) glob patterns."""
@@ -267,6 +315,7 @@ class KnowledgeStore:
                 DocumentStats(
                     source=source,
                     scope=scope_of(source),
+                    authority="context" if payloads[0].get("authority") == "context" else "rule",
                     title=document_title(source, headings[0]),
                     kind=document_kind(source),
                     sections=len(set(headings)),

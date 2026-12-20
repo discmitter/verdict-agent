@@ -244,7 +244,11 @@ COMPANY_WIDE = "company-wide"
 def kb_rows(stats: list[DocumentStats]) -> list[list[Any]]:
     order = {kind: i for i, kind in enumerate(["ADR", "Standard", "Runbook", "Human ruling", "Doc"])}
     ranked = sorted(stats, key=lambda s: (s.scope, order.get(s.kind, 9), s.source))
-    return [[s.kind, s.title, s.scope or COMPANY_WIDE, s.sections, s.source] for s in ranked]
+    return [[_kind(s), s.title, s.scope or COMPANY_WIDE, s.sections, s.source] for s in ranked]
+
+
+def _kind(s: DocumentStats) -> str:
+    return f"{s.kind} (context)" if s.authority == "context" else s.kind
 
 
 def scope_choices(stats: list[DocumentStats]) -> list[tuple[str, str]]:
@@ -255,7 +259,12 @@ def scope_choices(stats: list[DocumentStats]) -> list[tuple[str, str]]:
 
 def search_rows(citations: list[Citation]) -> list[list[Any]]:
     return [
-        [round(c.score, 2), c.source, c.heading.split(" > ")[-1], " ".join(c.snippet.split())[:180]]
+        [
+            round(c.score, 2),
+            f"{c.source} (context)" if c.authority == "context" else c.source,
+            c.heading.split(" > ")[-1],
+            " ".join(c.snippet.split())[:180],
+        ]
         for c in citations
     ]
 

@@ -9,6 +9,8 @@ from typing import Annotated, Literal
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from app.core.scopes import normalize_scopes
+
 Provider = Literal["heuristic", "anthropic", "google"]
 # Multilingual (~50 languages), INT8: ~750 MB peak working set fits the 1 GiB demo container. See ADR-A11.
 DEFAULT_EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2-int8"
@@ -47,6 +49,9 @@ class Settings(BaseSettings):
     # Storage / knowledge
     data_dir: str = "data"
     knowledge_dir: str = "knowledge"
+    # Scopes whose documents default to the `context` layer (background, never a basis), e.g.
+    # `proj/prs,proj/reviews`. A document's `authority:` front matter overrides it. Applied at ingest time.
+    knowledge_context_scopes: Annotated[list[str], NoDecode] = []
     seed_on_startup: bool = True
 
     # API
@@ -69,6 +74,13 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [k.strip() for k in value.split(",") if k.strip()]
         return value
+
+    @field_validator("knowledge_context_scopes", mode="before")
+    @classmethod
+    def _split_context_scopes(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = [s for s in value.split(",") if s.strip()]
+        return normalize_scopes(value) if isinstance(value, list) else value
 
     @property
     def data_path(self) -> Path:

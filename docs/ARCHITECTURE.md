@@ -246,6 +246,35 @@ flowchart LR
   The image is fixed after build, but a checksum pin would be the next hardening step. The hashing test
   embedder now tokenizes Unicode letters, but its stopwords and stemmer stay English only.
 
+### ADR-A12: Knowledge layers - rules ground a verdict, context only informs it
+
+- **Context:** knowledge bases fed by a delivery pipeline hold more than rules. PR descriptions, model
+  reviews, backlog tasks and bot comments sit next to ADRs and the decision register, and can outnumber
+  them (reviews were 65% of the chunks in one integration). All documents weighed the same: a verdict
+  counted as grounded on any match, so a PR description ("this is how it was done") could justify a
+  decision as if it were a rule ("this is how we do it"), and a large pile of reviews pushed the rules out
+  of the top-k.
+- **Decision:** every chunk stores an `authority`: `rule` or `context`. It comes from the document's
+  `authority:` front matter, else from `KNOWLEDGE_CONTEXT_SCOPES` (folders whose documents default to
+  `context`), else `rule`, so existing knowledge bases behave as before. Only rules ground a verdict: the
+  `scopes` search, the investigation tools, `citations` and the grounding gate read the rule layer. A
+  request's `context_scopes` adds a second, separate search of the context layer with its own limit (4
+  passages). The model sees it in a block labelled "Additional information (not rules; never cite it as
+  the basis)", escaped like every other untrusted block, and the result lists it in `context_used`.
+- **Gate:** APPROVED/REJECTED needs a rule citation above the threshold. With background but no rule the
+  reason says so (`only additional context matched, which is never a basis`). A model whose
+  `cited_sources` names only context documents is escalated (`no basis in rules`). Context documents it
+  names next to a rule are dropped from `citations`.
+- **Alternatives:** score penalties for context documents (still a basis, just a weaker one, and the
+  penalty would need calibrating per model), or keeping such documents out of the index (the background
+  helps the model understand the change). `scopes` with negations (`!proj/reviews`) would exclude the
+  background instead of labelling it.
+- **Trade-offs:** the layer is fixed at ingest time. Changing `KNOWLEDGE_CONTEXT_SCOPES` needs a re-ingest
+  (the seed folder is re-indexed on every start, external knowledge bases must be ingested again). An
+  unrecognised `authority:` value counts as `context`, so a typo can lose a rule but never promote
+  background to a basis. Context passages cost prompt tokens, which is why there is no background
+  without `context_scopes`.
+
 ### ADR-A6: Security boundaries
 
 - **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through

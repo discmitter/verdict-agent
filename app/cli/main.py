@@ -149,11 +149,19 @@ def evaluate(
         list[str] | None,
         typer.Option(help="Knowledge scope to answer from (repeatable); overrides the file's `scopes`."),
     ] = None,
+    context_scope: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="Scope to take background (not rules) from (repeatable); overrides `context_scopes`."
+        ),
+    ] = None,
 ) -> None:
     """Ask for a verdict. Exit code: 0=APPROVED 1=REJECTED 2=ESCALATED 3=error."""
     ctx = _load_context(file)
     if scope:
         ctx = ctx.model_copy(update={"scopes": _scopes(scope)})
+    if context_scope:
+        ctx = ctx.model_copy(update={"context_scopes": _scopes(context_scope)})
     if url:
         verdict = _evaluate_remote(ctx, url, api_key, idempotency_key)
     else:

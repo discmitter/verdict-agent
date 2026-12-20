@@ -65,6 +65,12 @@ If the knowledge base also indexes your PRs, issues or tasks, pass the document 
 `exclude_sources` (path or glob, e.g. `prs/pr-121-*`). Otherwise the verdict cites the question as its own
 grounding. Put that text in `context` instead.
 
+### Background is not a rule
+
+If the project names folders with PR descriptions, reviews or tasks, pass them as `context_scopes`. The
+verdict then sees them as background, never as its basis, and lists them in `context_used`. Only
+`citations` (rules) justify a change: do not quote `context_used` as the reason in a commit or PR.
+
 ## Act on the answer
 
 | Verdict | CLI exit | What you do |

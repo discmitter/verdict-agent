@@ -35,7 +35,8 @@ class VerdictDraft(BaseModel):
     recommended_actions: list[str] = Field(default_factory=list, description="Concrete next steps.")
     cited_sources: list[str] = Field(
         default_factory=list,
-        description="Knowledge base file names you relied on, e.g. ADR-001-tech-stack.md.",
+        description="Rule files from <knowledge> you relied on, e.g. ADR-001-tech-stack.md. "
+        "Never files from <additional_context>.",
     )
     pr_comment_markdown: str = Field(default="", description="Optional PR comment in Markdown.")
     adr_markdown: str | None = Field(
@@ -75,8 +76,9 @@ class DecisionRequest:
     question: str
     context: str
     options: list[str]
-    citations: list[Citation]
+    citations: list[Citation]  # rules: the only basis for a decision
     injection_markers: list[str] = field(default_factory=list)
+    background: list[Citation] = field(default_factory=list)  # context layer: never a basis, never cited
     system_prompt: str = ""
     investigate_prompt: str = ""
     decide_prompt: str = ""
