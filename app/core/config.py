@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     trusted_proxy_hops: int = Field(default=0, ge=0, le=5)
 
     # Observability
+    # Hard switch for every exporter that ships traces (questions, context, diffs) off the host. False: no
+    # tracing callbacks are created and LangSmith env tracing is off, whatever keys the environment has.
+    telemetry_allowed: bool = True
     langfuse_public_key: SecretStr | None = None
     langfuse_secret_key: SecretStr | None = None
     langfuse_host: str = "https://cloud.langfuse.com"

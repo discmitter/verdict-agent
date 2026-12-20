@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 
 from app.api import router as api_router
 from app.api.deps import get_engine_dep, get_settings_dep
+from app.core.logging import telemetry_status
 
 logger = logging.getLogger("verdict.main")
 
@@ -61,6 +62,9 @@ def _health_route(app: FastAPI) -> None:
             "version": __version__,
             "provider": str(settings.llm_provider),
             "documents": None,
+            "telemetry": telemetry_status(
+                settings
+            ),  # "blocked" lists exporters TELEMETRY_ALLOWED=false stops
         }
         engine_status = getattr(request.app.state, "engine_status", "ready")
         if engine_status == "starting":
