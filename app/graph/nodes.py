@@ -162,7 +162,7 @@ class VerdictNodes:
             citations=state.get("citations", []),
             injection_markers=state.get("injection_markers", []),
             background=state.get("background", []),
-            system_prompt=prompts.SYSTEM_PROMPT,
+            system_prompt=prompts.system_prompt(state["ctx"].language),
             tool_results=state.get("tool_results", []),
             allow_fallback=state["ctx"].allow_fallback,
             allowed_engines=state["ctx"].allowed_engines,

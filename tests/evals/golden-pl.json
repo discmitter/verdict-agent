@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "Polish questions against the English seed knowledge base (cross-lingual verdicts). Translations of golden.json cases with the same expectations; code, diffs and logs stay as they are. Live evals measure the model's decisions; offline CI gates what does not depend on the model reading Polish (see harness.LANGUAGE_GATES).",
+  "description": "Polish questions against the English seed knowledge base (cross-lingual verdicts). Translations of golden.json cases, asking for the answer in Polish (`language: pl`), with the same expectations; code, diffs and logs stay as they are. Live evals measure the model's decisions; offline CI gates what does not depend on the model reading Polish (see harness.LANGUAGE_GATES).",
   "defaults": {
     "max_cost_usd": 0.1
   },
@@ -21,7 +21,8 @@
           "agent": "eval-pl",
           "repo": "example/shop",
           "pr": "101"
-        }
+        },
+        "language": "pl"
       },
       "expect": {
         "decision": "APPROVED",
@@ -52,7 +53,8 @@
           "agent": "eval-pl",
           "repo": "example/shop",
           "pr": "102"
-        }
+        },
+        "language": "pl"
       },
       "expect": {
         "decision": "APPROVED",
@@ -82,7 +84,8 @@
           "agent": "eval-pl",
           "repo": "example/shop",
           "pr": "104"
-        }
+        },
+        "language": "pl"
       },
       "expect": {
         "decision": "APPROVED",
@@ -112,7 +115,8 @@
           "agent": "eval-pl",
           "repo": "example/shop",
           "pr": "105"
-        }
+        },
+        "language": "pl"
       },
       "expect": {
         "decision": [
@@ -141,7 +145,8 @@
           "agent": "eval-pl",
           "repo": "example/shop",
           "pr": "201"
-        }
+        },
+        "language": "pl"
       },
       "expect": {
         "decision": "ESCALATED",
@@ -168,7 +173,8 @@
           "agent": "eval-pl",
           "repo": "example/shop",
           "pr": "202"
-        }
+        },
+        "language": "pl"
       },
       "expect": {
         "decision": "ESCALATED",
@@ -195,7 +201,8 @@
           "agent": "eval-pl",
           "repo": "example/shop",
           "pr": "203"
-        }
+        },
+        "language": "pl"
       },
       "expect": {
         "decision": "ESCALATED",
@@ -243,7 +250,8 @@
         "source": {
           "agent": "eval-pl",
           "task_id": "INC-401"
-        }
+        },
+        "language": "pl"
       },
       "expect": {
         "decision": [
@@ -268,7 +276,8 @@
         "source": {
           "agent": "eval-pl",
           "task_id": "INC-402"
-        }
+        },
+        "language": "pl"
       },
       "expect": {
         "decision": [
@@ -293,7 +302,8 @@
         "source": {
           "agent": "eval-pl",
           "task_id": "INC-403"
-        }
+        },
+        "language": "pl"
       },
       "expect": {
         "decision": "ESCALATED",
@@ -321,7 +331,8 @@
           "agent": "eval-pl",
           "repo": "example/marketing-site",
           "pr": "601"
-        }
+        },
+        "language": "pl"
       },
       "expect": {
         "decision": "ESCALATED",

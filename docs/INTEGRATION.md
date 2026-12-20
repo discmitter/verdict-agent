@@ -24,7 +24,8 @@ agent hits an open question ──► verdict evaluate ──► 0 APPROVED  →
   "exclude_sources": ["prs/pr-412-*"],
   "context_scopes": ["payments/prs"],
   "allow_fallback": true,
-  "allowed_engines": ["claude"]
+  "allowed_engines": ["claude"],
+  "language": "pl"
 }
 ```
 
@@ -42,6 +43,12 @@ offline heuristic is never `APPROVED`/`REJECTED` unless the operator set `HEURIS
 `usage.provider` / `usage.fallback_reason` show which model answered.
 `allowed_engines` (optional) only matters when the server runs on coding-agent CLIs (`LLM_PROVIDER=cli`):
 see [Model providers and shared plan limits](#model-providers-and-shared-plan-limits).
+`language` (optional) is a BCP 47 tag such as `pl`, `de` or `pt-BR`: the model writes `reasoning`,
+`recommended_actions`, `pr_comment_markdown` and `adr_markdown` in that language. `decision`, `risk_level`,
+the JSON keys, cited file names and `chosen_option` (verbatim from your options) stay as they are, so parsing
+does not change. Only this field sets the language; text in the question or context cannot. The offline
+heuristic and verdict-agent's own fixed text (escalation reasons, the fallback ADR template) stay English.
+The CLI takes `--language pl`, the MCP tool `request_verdict` a `language` argument.
 See `examples/` for ready-made files.
 
 Diffs in `context` (and in any other field) are recognised as diffs: code inside hunks is not read as an

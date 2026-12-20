@@ -97,6 +97,13 @@ def _scopes(raw: list[str] | None) -> list[str]:
         raise _fail(f"--scope: {exc}") from None
 
 
+def _with_language(ctx: WorkItemContext, language: str) -> WorkItemContext:
+    try:  # model_copy skips validation: validate the merged data instead
+        return WorkItemContext.model_validate({**ctx.model_dump(), "language": language})
+    except ValidationError as exc:
+        raise _fail(f"--language: {exc.errors()[0]['msg']}") from None
+
+
 def _load_context(path: Path) -> WorkItemContext:
     try:
         return WorkItemContext.model_validate_json(path.read_text(encoding="utf-8"))
@@ -179,9 +186,15 @@ def evaluate(
         ),
     ] = None,
     timeout: TimeoutOption = DEFAULT_CLIENT_TIMEOUT_S,
+    language: Annotated[
+        str | None,
+        typer.Option(help="BCP 47 tag for the reasoning's language, e.g. pl; overrides `language`."),
+    ] = None,
 ) -> None:
     """Ask for a verdict. Exit code: 0=APPROVED 1=REJECTED 2=ESCALATED 3=error."""
     ctx = _load_context(file)
+    if language:
+        ctx = _with_language(ctx, language)
     if scope:
         ctx = ctx.model_copy(update={"scopes": _scopes(scope)})
     if context_scope:

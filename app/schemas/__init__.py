@@ -16,6 +16,9 @@ from app.core.scopes import MAX_EXCLUDES, MAX_SCOPES, normalize_excludes, normal
 MAX_CONTEXT_CHARS = 60_000
 MAX_ENGINES = 8
 _ENGINE_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+# BCP 47 language tag: a 2-3 letter language subtag plus up to three subtags (script, region, variant),
+# e.g. pl, de-CH, pt-BR, zh-Hant-TW. Letters, digits and hyphens only: it goes into the system prompt.
+_LANGUAGE_TAG = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$")
 # rule: ADRs, standards, decision registers, human rulings; the only basis for a decision and for citations.
 # context: PR descriptions, reviews, backlog tasks, bot comments; background shown to the model, never cited.
 Authority = Literal["rule", "context"]
@@ -100,6 +103,15 @@ class WorkItemContext(BaseModel):
         examples=[["claude"], ["gemini", "copilot"]],
     )
 
+    language: str | None = Field(
+        default=None,
+        max_length=35,
+        description="BCP 47 tag of the language to write reasoning, recommended actions, the PR comment and "
+        "the ADR draft in, e.g. 'pl'. Decision and risk values, JSON keys and cited file names stay as they "
+        "are. Empty: the model's default (English). The offline heuristic always answers in English.",
+        examples=["pl", "de", "pt-BR"],
+    )
+
     @field_validator("scopes", "context_scopes")
     @classmethod
     def _normalize_scopes(cls, value: list[str]) -> list[str]:
@@ -112,6 +124,16 @@ class WorkItemContext(BaseModel):
         if bad := [n for n in names if not _ENGINE_NAME.match(n)]:
             raise ValueError(f"invalid engine name(s): {', '.join(bad)}")
         return names
+
+    @field_validator("language")
+    @classmethod
+    def _check_language(cls, value: str | None) -> str | None:
+        tag = (value or "").strip()
+        if not tag:
+            return None
+        if not _LANGUAGE_TAG.fullmatch(tag):
+            raise ValueError("language must be a BCP 47 tag such as 'pl' or 'pt-BR'")
+        return tag
 
     @field_validator("exclude_sources")
     @classmethod
