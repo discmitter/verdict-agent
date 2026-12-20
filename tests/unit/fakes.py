@@ -29,6 +29,9 @@ class FakeSettings:
     idempotency_ttl_s: int = 86_400
     llm_provider: str = "heuristic"
     trusted_proxy_hops: int = 0
+    telemetry_allowed: bool = True
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: str | None = None
 
 
 class FakeEngine:

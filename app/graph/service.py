@@ -14,7 +14,7 @@ import structlog
 from app.core.budget import BudgetGuard
 from app.core.config import Settings, get_settings
 from app.core.llm import DecisionModel, UnavailableModel, add_usage, build_decision_model
-from app.core.logging import configure_logging, get_logger
+from app.core.logging import configure_logging, enforce_telemetry_policy, get_logger
 from app.core.redaction import PIIRedactor
 from app.core.store import VerdictStore
 from app.graph.markdown import human_adr
@@ -234,6 +234,7 @@ def build_engine(
     """Build a fully wired engine. Tests pass offline settings (hashing embedder, `:memory:` stores)."""
     settings = settings or get_settings()
     configure_logging(settings.log_level)
+    enforce_telemetry_policy(settings)  # before any model exists, so a stray tracing env var cannot win
     redactor = PIIRedactor()
     embedder = make_embedder(
         settings.embedding_backend, settings.embedding_model, settings.embedding_min_score

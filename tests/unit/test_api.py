@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 from collections.abc import Iterator
 
 import httpx
@@ -11,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api.deps import client_ip, get_engine_dep, get_settings_dep
+from app.core.logging import LANGSMITH_TRACING_ENV
 from app.main import create_app
 from app.schemas import WorkItemContext
 from tests.unit.fakes import TEST_API_KEY, FakeEngine, FakeSettings
@@ -151,6 +153,13 @@ def test_search_and_resolve_escalation(client: TestClient, engine: FakeEngine) -
     )
 
 
+@pytest.fixture
+def no_tracing_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in LANGSMITH_TRACING_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.usefixtures("no_tracing_env")
 def test_healthz_is_public(client: TestClient) -> None:
     r = client.get("/healthz")
     assert r.status_code == 200
@@ -159,7 +168,18 @@ def test_healthz_is_public(client: TestClient) -> None:
         "provider": "heuristic",
         "documents": 1,
         "version": None,
+        "telemetry": {"allowed": True, "active": [], "blocked": []},
     }
+
+
+@pytest.mark.usefixtures("no_tracing_env")
+def test_healthz_flags_tracing_keys_blocked_by_the_telemetry_switch(engine: FakeEngine) -> None:
+    keys = {"langfuse_public_key": secrets.token_hex(8), "langfuse_secret_key": secrets.token_hex(8)}
+    with TestClient(_app(engine, FakeSettings(telemetry_allowed=False, **keys))) as c:
+        body = c.get("/healthz").json()
+    assert body["status"] == "ok"
+    assert body["telemetry"] == {"allowed": False, "active": [], "blocked": ["langfuse"]}
+    assert keys["langfuse_secret_key"] not in str(body)
 
 
 def test_unhandled_errors_do_not_leak(engine: FakeEngine) -> None:

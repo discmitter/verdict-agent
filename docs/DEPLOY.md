@@ -100,7 +100,10 @@ Azure portal → **Cost Management → Budgets → Add**: scope `verdict-agent-r
 80 %. With an LLM key, also set a monthly limit in the Anthropic Console; the app's own `DAILY_BUDGET_USD`
 switches to the $0 offline model when the day's spend is reached.
 
-Optional tracing: create a project on <https://cloud.langfuse.com> (Hobby) and add its keys:
+Optional tracing: create a project on <https://cloud.langfuse.com> (Hobby) and add its keys. Traces include
+the redacted questions, context and diffs; on an instance where that must not leave the host, set
+`TELEMETRY_ALLOWED=false` instead, which keeps tracing off even if keys are inherited, and also turns off
+Gradio analytics and Hugging Face Hub telemetry.
 
 ```bash
 az containerapp secret set -n verdict-agent -g verdict-agent-rg --secrets lf-pk=<pk> lf-sk=<sk>
@@ -111,7 +114,7 @@ az containerapp update -n verdict-agent -g verdict-agent-rg   --set-env-vars LAN
 
 ```bash
 URL=https://<printed-fqdn>
-curl -s $URL/healthz                       # {"status":"ok", "provider":..., "documents": 8}  (first call wakes it)
+curl -s $URL/healthz                       # {"status":"ok", "provider":..., "documents": 8, "telemetry": {...}}  (first call wakes it)
 open $URL/docs                             # OpenAPI (Swagger UI)
 open $URL/                                 # Gradio control plane
 curl -s -X POST $URL/api/v1/verdicts   -H "X-API-Key: <printed key>" -H "Content-Type: application/json"   --data @examples/pr_decision.json | jq '.decision, .citations[].source'

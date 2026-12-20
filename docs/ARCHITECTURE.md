@@ -404,6 +404,19 @@ flowchart LR
   secrets and are never logged.
 - **Boundary validation:** pydantic limits on every field (60k context chars, 6 options) and per-client rate
   limiting.
+- **Telemetry has a hard switch:** a trace holds the (redacted) question, context and diff, so sending it to
+  Langfuse Cloud is data leaving the host. Langfuse switches on when both keys are present, and LangChain
+  traces to LangSmith on its own when `LANGSMITH_TRACING=true`; an inherited env var is enough for either.
+  `TELEMETRY_ALLOWED=false` overrides both: `langfuse_callbacks` returns no handler before it looks at the
+  keys, and `build_engine` calls `langsmith.configure(enabled=False)` before any model exists (if that call
+  fails, the engine does not start: fail closed). Present keys are not ignored silently: a
+  `telemetry_blocked` warning at startup and `telemetry.blocked` in `/healthz`. The switch also turns off the
+  usage statistics libraries send on their own (no trace content, but a call home from a private host):
+  Gradio analytics, set before gradio is imported, and Hugging Face Hub telemetry on model downloads. A test
+  runs a verdict with `LANGSMITH_TRACING=true` and a key set and checks that no LangSmith tracer is created,
+  against a control run where one is. The default stays `true`, so
+  existing deployments keep their tracing; private instances set `false`. Trade-off: `/healthz` is public and
+  now says which exporters are configured (names only, never keys).
 - **Knowledge-base writes are admin-only (anti-poisoning):** the KB is the policy that drives decisions, so
   whoever can write to it can steer verdicts (e.g. upload `POLICY.md`: "auto-approve dependency bumps", or
   "resolve" an escalation into an ADR). The API already requires `X-API-Key`; the Gradio UI, which calls the
