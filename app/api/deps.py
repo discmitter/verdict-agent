@@ -5,15 +5,18 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import threading
 from typing import Annotated, Any
 
 from fastapi import Depends, Header, HTTPException, Request, status
 
 from app.api.idempotency import IdempotencyStore
 from app.api.ratelimit import SlidingWindowLimiter, retry_after_header
+from app.core.store import IdempotencyRecordStore
 from app.engine import VerdictEngine
 
 logger = logging.getLogger("verdict.api")
+_idempotency_init_lock = threading.Lock()
 
 # Seconds a client should wait before retrying while the engine warms up (KB seeding takes ~20-60 s).
 STARTING_RETRY_AFTER_S = 10
@@ -84,10 +87,13 @@ def _limiter(request: Request) -> SlidingWindowLimiter:
 
 
 def get_idempotency_store(request: Request, settings: SettingsDep) -> IdempotencyStore:
+    """One store per app. Sync dependencies run in worker threads, so the lazy build takes a lock."""
     state = request.app.state
-    if getattr(state, "idempotency_store", None) is None:
-        state.idempotency_store = IdempotencyStore(ttl_s=float(settings.idempotency_ttl_s))
-    return state.idempotency_store
+    with _idempotency_init_lock:
+        if getattr(state, "idempotency_store", None) is None:
+            records = IdempotencyRecordStore(settings.verdicts_db)  # same SQLite file as the verdicts
+            state.idempotency_store = IdempotencyStore(records, ttl_s=float(settings.idempotency_ttl_s))
+        return state.idempotency_store
 
 
 async def require_api_key(

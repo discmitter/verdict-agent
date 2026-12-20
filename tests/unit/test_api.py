@@ -6,6 +6,7 @@ import asyncio
 import secrets
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import httpx
 import pytest
@@ -13,9 +14,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api.deps import client_ip, get_engine_dep, get_settings_dep
+from app.api.idempotency import IdempotencyStore
 from app.core.logging import LANGSMITH_TRACING_ENV
+from app.core.store import IdempotencyRecordStore, VerdictStore
 from app.main import create_app
-from app.schemas import WorkItemContext
+from app.schemas import VerdictResult, WorkItemContext
 from tests.unit.fakes import TEST_API_KEY, FakeEngine, FakeSettings
 
 AUTH = {"X-API-Key": TEST_API_KEY}
@@ -218,17 +221,77 @@ def test_spoofed_forwarded_for_does_not_bypass_rate_limit(engine: FakeEngine) ->
     assert codes[:2] == [401, 401] and codes[2:] == [429, 429]
 
 
-async def test_idempotency_store_is_bounded() -> None:
-    from app.api.idempotency import IdempotencyStore
+def _idempotency_store(ttl_s: float = 86_400, clock: list[float] | None = None) -> IdempotencyStore:
+    now = clock if clock is not None else [1_000_000.0]
+    return IdempotencyStore(IdempotencyRecordStore(":memory:"), ttl_s=ttl_s, clock=lambda: now[0])
 
-    store = IdempotencyStore(ttl_s=86_400, max_entries=3)
+
+async def _load(engine: FakeEngine, verdict_id: str) -> VerdictResult | None:
+    return engine.get_verdict(verdict_id)
+
+
+async def test_idempotency_store_keeps_finished_runs_on_disk_not_in_memory() -> None:
+    store = _idempotency_store()
     engine = FakeEngine()
     ctx = WorkItemContext(title="approve it", question="q?")
     for i in range(10):
-        await store.run(f"key-{i}", "hash", lambda: engine.evaluate(ctx))
-    assert len(store) <= 4  # cap enforced on every insert (+ the one being added)
-    _, replayed = await store.run("key-9", "hash", lambda: engine.evaluate(ctx))
-    assert replayed  # the most recent keys are kept
+        await store.run(f"key-{i}", "hash", lambda: engine.evaluate(ctx), lambda v: _load(engine, v))
+    assert len(store) == 0  # memory holds only in-flight runs; client-chosen keys cannot grow it
+    _, replayed = await store.run("key-3", "hash", lambda: engine.evaluate(ctx), lambda v: _load(engine, v))
+    assert replayed and engine.evaluate_calls == 10
+
+
+async def test_idempotency_key_expires_after_the_ttl() -> None:
+    clock = [1_000_000.0]
+    store = _idempotency_store(ttl_s=60, clock=clock)
+    engine = FakeEngine()
+    ctx = WorkItemContext(title="approve it", question="q?")
+    first, _ = await store.run("k", "hash", lambda: engine.evaluate(ctx), lambda v: _load(engine, v))
+    clock[0] += 59
+    _, replayed = await store.run("k", "hash", lambda: engine.evaluate(ctx), lambda v: _load(engine, v))
+    assert replayed
+    clock[0] += 2  # past the TTL: the key is free again, even with another body
+    again, replayed = await store.run("k", "other", lambda: engine.evaluate(ctx), lambda v: _load(engine, v))
+    assert not replayed and again.id != first.id and engine.evaluate_calls == 2
+
+
+def test_idempotent_replay_survives_a_restart(tmp_path: Path) -> None:
+    """Replays come from the verdicts database: a new app and a new store over the same data dir."""
+    db = tmp_path / "verdicts.sqlite3"
+    settings = FakeSettings(verdicts_db=str(db))
+    headers = {**AUTH, "Idempotency-Key": "after-crash"}
+    before = FakeEngine(verdict_store=VerdictStore(db))
+    with TestClient(_app(before, settings)) as c:
+        first = c.post("/api/v1/verdicts", json=BODY, headers=headers)
+    assert first.status_code == 200 and before.evaluate_calls == 1
+
+    after = FakeEngine(verdict_store=VerdictStore(db))  # the process restarted: nothing in memory
+    with TestClient(_app(after, settings)) as c:
+        replay = c.post("/api/v1/verdicts", json=BODY, headers=headers)
+        conflict = c.post("/api/v1/verdicts", json={**BODY, "question": "other"}, headers=headers)
+    assert replay.status_code == 200
+    assert replay.headers["Idempotency-Replayed"] == "true"
+    assert replay.json() == first.json()
+    assert after.evaluate_calls == 0
+    assert conflict.status_code == 422
+
+
+def test_idempotency_failed_run_releases_the_key(engine: FakeEngine) -> None:
+    calls = {"n": 0}
+    original = engine.evaluate
+
+    async def flaky(ctx: WorkItemContext) -> VerdictResult:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("model down")
+        return await original(ctx)
+
+    engine.evaluate = flaky  # type: ignore[method-assign]
+    headers = {**AUTH, "Idempotency-Key": "flaky"}
+    with TestClient(_app(engine), raise_server_exceptions=False) as c:
+        assert c.post("/api/v1/verdicts", json=BODY, headers=headers).status_code == 500
+        retry = c.post("/api/v1/verdicts", json=BODY, headers=headers)
+    assert retry.status_code == 200 and "Idempotency-Replayed" not in retry.headers
 
 
 def test_upload_into_a_scope_and_search_within_scopes(client: TestClient, engine: FakeEngine) -> None:

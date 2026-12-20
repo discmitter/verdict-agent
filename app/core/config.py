@@ -121,6 +121,11 @@ class Settings(BaseSettings):
     def in_memory(self) -> bool:
         return self.data_dir == ":memory:"
 
+    @property
+    def verdicts_db(self) -> str | Path:
+        """SQLite file for verdicts and Idempotency-Key records (`:memory:` when DATA_DIR is)."""
+        return ":memory:" if self.in_memory else self.data_path / "verdicts.sqlite3"
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

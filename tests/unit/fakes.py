@@ -7,6 +7,7 @@ import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from app.core.store import VerdictStore
 from app.schemas import (
     Citation,
     Decision,
@@ -32,13 +33,15 @@ class FakeSettings:
     telemetry_allowed: bool = True
     langfuse_public_key: str | None = None
     langfuse_secret_key: str | None = None
+    verdicts_db: str = ":memory:"
 
 
 class FakeEngine:
     """Decision is driven by the title prefix: 'approve…', 'reject…', anything else escalates."""
 
-    def __init__(self, delay_s: float = 0.0) -> None:
+    def __init__(self, delay_s: float = 0.0, verdict_store: VerdictStore | None = None) -> None:
         self.delay_s = delay_s
+        self.verdict_store = verdict_store  # optional real SQLite store, to survive a simulated restart
         self.evaluate_calls = 0
         self.verdicts: dict[str, VerdictResult] = {}
         self.documents: dict[str, str] = {"ADR-001-tech-stack.md": "# Tech stack"}
@@ -71,6 +74,8 @@ class FakeEngine:
             escalation_reason="high risk" if decision == Decision.ESCALATED else None,
         )
         self.verdicts[verdict.id] = verdict
+        if self.verdict_store is not None:
+            self.verdict_store.save(verdict)
         return verdict
 
     def ingest_markdown(self, files: dict[str, str]) -> IngestReport:
@@ -109,6 +114,8 @@ class FakeEngine:
         ]
 
     def get_verdict(self, verdict_id: str) -> VerdictResult | None:
+        if self.verdict_store is not None:
+            return self.verdict_store.get(verdict_id)
         return self.verdicts.get(verdict_id)
 
     def list_verdicts(self, *, escalated_only: bool = False, limit: int = 50) -> list[VerdictResult]:

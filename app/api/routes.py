@@ -63,12 +63,16 @@ async def create_verdict(
     store: Annotated[IdempotencyStore, Depends(get_idempotency_store)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=200)] = None,
 ) -> VerdictResult:
-    """Rule on a decision or incident. Send `Idempotency-Key` to make retries safe (replays never re-run)."""
+    """Rule on a decision or incident. Send `Idempotency-Key` to make retries safe (replays never re-run,
+    also across a restart while the data directory persists)."""
     if not idempotency_key:
         return await engine.evaluate(ctx)
     try:
         result, replayed = await store.run(
-            f"{principal}:{idempotency_key}", _body_hash(ctx), lambda: engine.evaluate(ctx)
+            f"{principal}:{idempotency_key}",
+            _body_hash(ctx),
+            lambda: engine.evaluate(ctx),
+            lambda verdict_id: run_in_threadpool(engine.get_verdict, verdict_id),
         )
     except IdempotencyConflictError:
         raise HTTPException(

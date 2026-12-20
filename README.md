@@ -47,7 +47,7 @@ flowchart LR
 | Concern | Implementation |
 | --- | --- |
 | Security | PII/secret redaction before any LLM, vector store or log · untrusted input fenced as data · injection ⇒ escalate · constant-time API-key auth · upload validation |
-| Reliability | timeouts on every call · bounded retries + fallback chain · `Idempotency-Key` (replays never re-run the agent) · bounded tool loop · rate limiting |
+| Reliability | timeouts on every call · bounded retries + fallback chain · `Idempotency-Key` (replays never re-run the agent, also after a restart; stored in SQLite) · bounded tool loop · rate limiting |
 | Quality gate | 16-case golden dataset in CI: safety escalation recall 100 %, zero false approvals, accuracy and grounding ≥ 85 % ([tests/evals](tests/evals)) |
 | Observability | per-node trace, latency and **cost per verdict** in every response · structured JSON logs · optional Langfuse tracing |
 | Economics | daily USD budget guard that degrades to the $0 offline model · cheap fallback model · free hosting |

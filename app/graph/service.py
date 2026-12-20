@@ -243,7 +243,7 @@ def build_engine(
         make_qdrant_client(settings), embedder, redactor, context_scopes=settings.knowledge_context_scopes
     )
     in_memory = settings.in_memory
-    verdicts = VerdictStore(":memory:" if in_memory else settings.data_path / "verdicts.sqlite3")
+    verdicts = VerdictStore(settings.verdicts_db)
     budget = BudgetGuard(settings.daily_budget_usd, None if in_memory else settings.data_path / "budget.json")
     notes: list[str] = []
     if model is None:
