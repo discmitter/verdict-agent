@@ -266,7 +266,7 @@ curl -sS -X POST "$VERDICT_URL/api/v1/verdicts/$VERDICT_ID/feedback" \
 | Field | Meaning |
 | --- | --- |
 | `outcome` | `agree`: the human decided as the verdict said (for ESCALATED: as its recommendation, `chosen_option`, said). `override`: the human decided differently |
-| `chosen_option_index` | Optional. What the human chose, as a **0-based** index into the verdict's `options` (the request's options). Outside them: 422. |
+| `chosen_option_index` | Optional. What the human chose, as a **0-based** index into the verdict's `options` (the request's options). Outside them: 422. The escalation comment posted on the PR numbers options from 1 for people, so option "1." there is index `0` here |
 | `note` | Optional, up to 4,000 characters. PII-redacted before it is stored |
 | `given_by` | Optional, up to 100 characters (default `human`), for the audit trail |
 
