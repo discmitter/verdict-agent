@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from fnmatch import fnmatchcase
 
 MAX_SCOPES = 10
 MAX_SCOPE_CHARS = 200
 DECISIONS_DIR = "decisions"
+MAX_EXCLUDES = 20
+MAX_EXCLUDE_CHARS = 300
 _SEGMENT = re.compile(r"^[a-z0-9][a-z0-9._ -]{0,63}$")
 
 
@@ -38,6 +41,27 @@ def normalize_scopes(raw: Sequence[str]) -> list[str]:
     if len(raw) > MAX_SCOPES:
         raise ValueError(f"at most {MAX_SCOPES} scopes")
     return list(dict.fromkeys(normalize_scope(s) for s in raw))
+
+
+def normalize_excludes(raw: Sequence[str]) -> list[str]:
+    """Document paths or glob patterns (`prs/pr-121-*`), relative to the knowledge base root, lower-case."""
+    if len(raw) > MAX_EXCLUDES:
+        raise ValueError(f"at most {MAX_EXCLUDES} exclude patterns")
+    patterns: list[str] = []
+    for item in raw:
+        text = item.replace("\\", "/").strip().lstrip("/").lower()
+        if not text or len(text) > MAX_EXCLUDE_CHARS:
+            raise ValueError(f"exclude patterns must be 1-{MAX_EXCLUDE_CHARS} characters")
+        if ".." in text.split("/"):
+            raise ValueError(f"invalid exclude pattern {item!r}")
+        patterns.append(text)
+    return list(dict.fromkeys(patterns))
+
+
+def is_excluded(source: str, patterns: Sequence[str]) -> bool:
+    """Shell-style match on the whole path, case-insensitive; `*` also crosses folders."""
+    path = source.lower()
+    return any(fnmatchcase(path, p) for p in patterns)
 
 
 def scope_of(source: str) -> str:

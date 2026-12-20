@@ -15,7 +15,7 @@ from qdrant_client.http import models as qm
 
 from app.core.config import Settings
 from app.core.redaction import PIIRedactor
-from app.core.scopes import scope_of, scope_tree
+from app.core.scopes import is_excluded, scope_of, scope_tree
 from app.rag.chunker import chunk_markdown
 from app.rag.embeddings import Embedder
 from app.schemas import Citation, DocumentStats, IngestedDocument, IngestReport
@@ -116,12 +116,17 @@ class KnowledgeStore:
         return qm.Filter(must=[qm.FieldCondition(key="source", match=qm.MatchValue(value=source))])
 
     @classmethod
-    def _filter(cls, source: str | None = None, scopes: Sequence[str] = ()) -> qm.Filter | None:
+    def _filter(
+        cls, source: str | None = None, scopes: Sequence[str] = (), exclude: Sequence[str] = ()
+    ) -> qm.Filter | None:
         by_scope = scope_filter(scopes)
-        if source is None:
+        must = cls._source_filter(source).must if source is not None else None
+        must_not: list[qm.Condition] | None = (
+            [qm.FieldCondition(key="source", match=qm.MatchAny(any=list(exclude)))] if exclude else None
+        )
+        if must is None and must_not is None:
             return by_scope
-        by_source = cls._source_filter(source)
-        return by_source if by_scope is None else qm.Filter(must=by_source.must, should=by_scope.should)
+        return qm.Filter(must=must, should=by_scope.should if by_scope else None, must_not=must_not)
 
     # ---- ingestion -------------------------------------------------------------------------------
     def ingest(self, files: dict[str, str]) -> IngestReport:
@@ -187,8 +192,12 @@ class KnowledgeStore:
         min_score: float | None = None,
         source: str | None = None,
         scopes: Sequence[str] = (),
+        exclude: Sequence[str] = (),
     ) -> list[Citation]:
-        """Top-k citations; `scopes` limits them to what those scopes see (see app.rag.scopes)."""
+        """Top-k citations; `scopes` limits them to what those scopes see (see app.rag.scopes).
+
+        `exclude` lists exact document paths (resolve glob patterns once per request with `matching_sources`).
+        """
         if not query.strip():
             return []
         vector = self._embedder.embed_query(self._redactor.redact(query).text)
@@ -199,7 +208,7 @@ class KnowledgeStore:
                 query=vector,
                 limit=k * 3,  # over-fetch: long sections are split into several chunks under one heading
                 score_threshold=threshold,
-                query_filter=self._filter(source, scopes),
+                query_filter=self._filter(source, scopes, exclude),
                 with_payload=True,
             )
         return dedupe_citations([self._citation(p.payload or {}, p.score) for p in response.points])[:k]
@@ -232,6 +241,12 @@ class KnowledgeStore:
 
     def list_documents(self, scopes: Sequence[str] = ()) -> list[str]:
         return sorted({str(p.get("source")) for p in self._scroll(scopes=scopes)})
+
+    def matching_sources(self, patterns: Sequence[str]) -> list[str]:
+        """Stored document paths matching any of the (normalized) glob patterns."""
+        if not patterns:
+            return []
+        return [s for s in self.list_documents() if is_excluded(s, patterns)]
 
     def scope_exists(self, scope: str) -> bool:
         """True when at least one document lives in `scope` or below it."""

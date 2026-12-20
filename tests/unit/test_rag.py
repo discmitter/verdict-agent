@@ -6,7 +6,14 @@ import pytest
 from qdrant_client import QdrantClient
 
 from app.core.config import DEFAULT_EMBEDDING_MODEL
-from app.core.scopes import normalize_scope, normalize_scopes, scope_of, scope_tree
+from app.core.scopes import (
+    is_excluded,
+    normalize_excludes,
+    normalize_scope,
+    normalize_scopes,
+    scope_of,
+    scope_tree,
+)
 from app.rag import FastEmbedEmbedder, HashingEmbedder, KnowledgeStore, chunk_markdown, make_embedder
 from app.rag.embeddings import KNOWN_MODELS, _register_custom, model_slug, tokenize
 from app.rag.store import normalize_source
@@ -223,3 +230,34 @@ def test_custom_model_registration_is_idempotent() -> None:
     _register_custom(custom)
     names = [m["model"] for m in TextEmbedding.list_supported_models()]
     assert names.count(custom.name) == 1
+
+
+def test_exclude_patterns_are_normalized_and_validated() -> None:
+    assert normalize_excludes(["\\PRS\\pr-121-*", "prs/pr-121-*", "backlog/Issue-026.md"]) == [
+        "prs/pr-121-*",
+        "backlog/issue-026.md",
+    ]
+    for bad in (["../secrets.md"], [""], ["x" * 301], ["a.md"] * 21):
+        with pytest.raises(ValueError):
+            normalize_excludes(bad)
+    assert is_excluded("prs/PR-121-retry.md", ["prs/pr-121-*"])
+    assert is_excluded("team/prs/pr-121-retry.md", ["*/pr-121-*"])  # `*` crosses folders
+    assert not is_excluded("prs/pr-1210-other.md", ["prs/pr-121-*"])
+
+
+def test_search_never_returns_excluded_documents() -> None:
+    store = _store()
+    store.ingest(
+        {
+            "rules/retries.md": "# Retries\n\nRetry network calls with exponential backoff and jitter.",
+            "prs/pr-121-retry.md": "# PR 121\n\nShould we retry network calls with exponential backoff?",
+        }
+    )
+    question = "Should we retry network calls with exponential backoff?"
+    assert "prs/pr-121-retry.md" in {h.source for h in store.search(question, k=5, min_score=0.0)}
+    excluded = store.matching_sources(["prs/pr-121-*"])
+    assert excluded == ["prs/pr-121-retry.md"]
+    hits = store.search(question, k=5, min_score=0.0, exclude=excluded)
+    assert [h.source for h in hits] == ["rules/retries.md"]
+    assert store.search(question, k=5, min_score=0.0, scopes=["prs"], exclude=excluded) == []
+    assert store.matching_sources([]) == []

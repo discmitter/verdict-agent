@@ -185,6 +185,13 @@ def build_server(backend: Backend) -> MCPServer:
             Mode, Field(description="pr_decision, or incident_triage for logs")
         ] = Mode.PR_DECISION,
         scopes: Scopes = [],  # noqa: B006
+        exclude_sources: Annotated[
+            list[str],
+            Field(
+                description="Knowledge base documents never to cite, as paths or globs (e.g. the PR or issue "
+                "export the question came from: prs/pr-121-*)"
+            ),
+        ] = [],  # noqa: B006
         repo: Annotated[str | None, Field(description="Repository, for the audit trail")] = None,
         pr: Annotated[str | None, Field(description="Pull request or task id, for the audit trail")] = None,
     ) -> VerdictSummary:
@@ -201,6 +208,7 @@ def build_server(backend: Backend) -> MCPServer:
                 context=context,
                 options=options,
                 scopes=scopes,
+                exclude_sources=exclude_sources,
                 source=SourceRef(agent="mcp", repo=repo, pr=pr),
             )
         except ValidationError as exc:
