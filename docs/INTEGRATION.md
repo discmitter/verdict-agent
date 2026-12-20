@@ -198,7 +198,7 @@ curl -sS -X POST "$VERDICT_URL/api/v1/verdicts" \
   -H "X-API-Key: $VERDICT_API_KEY" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: pr-412-retry-question-v1" \
-  --max-time 120 \
+  --connect-timeout 10 --max-time 400 \
   --data @question.json
 ```
 
@@ -268,6 +268,25 @@ the full report) and exits 0, or 3 on any error.
 
 While the server is starting, `--url` calls exit 3 at once with
 `error: HTTP 503: Engine is starting ... (retry after 10 s)` on stderr. A loop may retry after that delay.
+
+### Client timeouts
+
+A verdict can take as long as the server's deadline for its slowest stage. With a fast hosted model that is
+seconds; with a slow or self-hosted provider and a raised deadline it can be several minutes. The clients of a
+remote server (`verdict evaluate --url`, `verdict ingest --url`, `verdict mcp --url`) therefore wait up to
+**400 s** for a response by default, comfortably above a 360 s server deadline, while connecting still fails
+after 10 s, so an unreachable server is reported quickly.
+
+```bash
+uv run verdict evaluate question.json --url "$VERDICT_URL" --timeout 600   # one call
+export VERDICT_CLIENT_TIMEOUT_S=600                                        # every call, including MCP
+```
+
+`--timeout` wins over `VERDICT_CLIENT_TIMEOUT_S`; values from 1 to 3600 s are accepted, anything else is a
+usage error (exit 3). A client timeout is exit 3 (fail closed) or an MCP tool error, never a verdict. Keep it
+above the server's deadline: a client that gives up first turns a slow but valid verdict into an error and
+wastes the tokens the server spent on it. Agents have their own tool-call limit on top of this (in Claude Code, `MCP_TOOL_TIMEOUT` in milliseconds), so
+raise it as well when verdicts take minutes. Your own scripts calling the REST API need the same budget.
 
 ## MCP server
 
@@ -430,7 +449,7 @@ def ask_verdict(ctx: dict) -> dict:
         f"{os.environ['VERDICT_URL']}/api/v1/verdicts",
         json=ctx,
         headers={"X-API-Key": os.environ["VERDICT_API_KEY"], "Idempotency-Key": key},
-        timeout=120,
+        timeout=httpx.Timeout(400, connect=10),  # see "Client timeouts"
     )
     resp.raise_for_status()  # on any failure: do not proceed
     return resp.json()

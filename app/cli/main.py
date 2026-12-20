@@ -10,9 +10,10 @@ Examples:
     verdict evaluate examples/pr_decision.json                       # run the engine in-process
     verdict evaluate pr.json --scope payments                        # answer from one team's knowledge
     verdict evaluate pr.json --url https://<app>.azurecontainerapps.io --json  # call a deployed instance
+    verdict evaluate pr.json --url http://127.0.0.1:7860 --timeout 600         # wait longer for a slow server
     verdict ingest knowledge/ --url http://127.0.0.1:7860
     verdict ingest payments-docs/ --scope payments                   # index a folder into one scope
-    verdict reindex --prune --url http://127.0.0.1:7860             # sync the server's KNOWLEDGE_DIR
+    verdict reindex --prune --url http://127.0.0.1:7860              # sync the server's KNOWLEDGE_DIR
     verdict mcp                                                      # MCP server (stdio)
     verdict serve
 """
@@ -30,15 +31,31 @@ import typer
 from pydantic import ValidationError
 
 from app.core.client import retry_hint
+from app.core.client_timeout import (
+    CLIENT_TIMEOUT_ENV,
+    DEFAULT_CLIENT_TIMEOUT_S,
+    MAX_CLIENT_TIMEOUT_S,
+    MIN_CLIENT_TIMEOUT_S,
+    client_timeout,
+)
 from app.core.scopes import normalize_scopes
 from app.engine import get_engine
 from app.schemas import Decision, IngestReport, VerdictResult, WorkItemContext
 
 EXIT_CODES = {Decision.APPROVED: 0, Decision.REJECTED: 1, Decision.ESCALATED: 2}
 EXIT_ERROR = 3
-HTTP_TIMEOUT_S = 120.0
 REINDEX_TIMEOUT_S = 1_800.0  # the first re-index after an upgrade embeds the whole knowledge base
 UPLOAD_BATCH = 20
+TimeoutOption = Annotated[
+    float,
+    typer.Option(
+        "--timeout",
+        envvar=CLIENT_TIMEOUT_ENV,
+        min=MIN_CLIENT_TIMEOUT_S,
+        max=MAX_CLIENT_TIMEOUT_S,
+        help="Seconds to wait for the server's response (--url only). Connecting still fails after 10 s.",
+    ),
+]
 
 
 class _VerdictTyper(typer.Typer):
@@ -103,14 +120,14 @@ def _http_error(response: httpx.Response) -> typer.Exit:
 
 
 def _evaluate_remote(
-    ctx: WorkItemContext, url: str, api_key: str | None, idempotency_key: str | None
+    ctx: WorkItemContext, url: str, api_key: str | None, idempotency_key: str | None, timeout_s: float
 ) -> VerdictResult:
     try:
         response = httpx.post(
             f"{url.rstrip('/')}/api/v1/verdicts",
             json=ctx.model_dump(mode="json"),
             headers=_headers(api_key, idempotency_key),
-            timeout=HTTP_TIMEOUT_S,
+            timeout=client_timeout(timeout_s),
         )
     except httpx.HTTPError as exc:
         raise _fail(f"request to {url} failed: {type(exc).__name__}") from None
@@ -158,6 +175,7 @@ def evaluate(
             help="Scope to take background (not rules) from (repeatable); overrides `context_scopes`."
         ),
     ] = None,
+    timeout: TimeoutOption = DEFAULT_CLIENT_TIMEOUT_S,
 ) -> None:
     """Ask for a verdict. Exit code: 0=APPROVED 1=REJECTED 2=ESCALATED 3=error."""
     ctx = _load_context(file)
@@ -166,7 +184,7 @@ def evaluate(
     if context_scope:
         ctx = ctx.model_copy(update={"context_scopes": _scopes(context_scope)})
     if url:
-        verdict = _evaluate_remote(ctx, url, api_key, idempotency_key)
+        verdict = _evaluate_remote(ctx, url, api_key, idempotency_key, timeout)
     else:
         try:
             verdict = asyncio.run(get_engine().evaluate(ctx))
@@ -197,17 +215,19 @@ def _by_folder(files: dict[str, str]) -> dict[str, list[tuple[str, str]]]:
     return groups
 
 
-def _ingest_remote(files: dict[str, str], url: str, api_key: str | None) -> dict[str, Any]:
+def _ingest_remote(files: dict[str, str], url: str, api_key: str | None, timeout_s: float) -> dict[str, Any]:
     merged: dict[str, Any] = {"documents": [], "skipped": []}
     for folder, items in sorted(_by_folder(files).items()):
         for start in range(0, len(items), UPLOAD_BATCH):
-            body = _upload_batch(items[start : start + UPLOAD_BATCH], folder, url, api_key)
+            body = _upload_batch(items[start : start + UPLOAD_BATCH], folder, url, api_key, timeout_s)
             merged["documents"] += body.get("documents", [])
             merged["skipped"] += body.get("skipped", [])
     return merged
 
 
-def _upload_batch(batch: list[tuple[str, str]], folder: str, url: str, api_key: str | None) -> dict[str, Any]:
+def _upload_batch(
+    batch: list[tuple[str, str]], folder: str, url: str, api_key: str | None, timeout_s: float
+) -> dict[str, Any]:
     multipart = [("files", (name, text.encode("utf-8"), "text/markdown")) for name, text in batch]
     try:
         response = httpx.post(
@@ -215,7 +235,7 @@ def _upload_batch(batch: list[tuple[str, str]], folder: str, url: str, api_key: 
             files=multipart,
             data={"scope": folder} if folder else None,
             headers=_headers(api_key),
-            timeout=HTTP_TIMEOUT_S,
+            timeout=client_timeout(timeout_s),
         )
     except httpx.HTTPError as exc:
         raise _fail(f"request to {url} failed: {type(exc).__name__}") from None
@@ -237,6 +257,7 @@ def ingest(
     scope: Annotated[
         str | None, typer.Option(help="Index everything into this scope (sub-folders become sub-scopes).")
     ] = None,
+    timeout: TimeoutOption = DEFAULT_CLIENT_TIMEOUT_S,
 ) -> None:
     """Index a folder of Markdown (ADRs, runbooks, Obsidian vault). Sub-folders are knowledge scopes."""
     files = _collect_markdown(directory)
@@ -244,7 +265,7 @@ def ingest(
         prefix = _scopes([scope])[0]
         files = {f"{prefix}/{name}": text for name, text in files.items()}
     if url:
-        report = _ingest_remote(files, url, api_key)
+        report = _ingest_remote(files, url, api_key, timeout)
     else:
         try:
             report = get_engine().ingest_markdown(files).model_dump(mode="json")
@@ -319,11 +340,12 @@ def mcp_server(
     api_key: Annotated[
         str | None, typer.Option(envvar="VERDICT_API_KEY", help="X-API-Key for --url.")
     ] = None,
+    timeout: TimeoutOption = DEFAULT_CLIENT_TIMEOUT_S,
 ) -> None:
     """Run the MCP server over stdio for Claude Code, Copilot, Cursor, Codex and other agents."""
     from app.mcp.server import run_stdio
 
-    run_stdio(url, api_key)
+    run_stdio(url, api_key, timeout)
 
 
 @app.command()

@@ -149,6 +149,13 @@ async def test_remote_backend_reports_when_to_retry_a_starting_server() -> None:
         await backend.document_stats()
 
 
+def test_remote_backend_waits_long_for_a_verdict_but_connects_fast() -> None:
+    default = RemoteBackend("https://verdict.example", None)._client.timeout
+    assert (default.read, default.write, default.connect) == (400.0, 400.0, 10.0)
+    custom = RemoteBackend("https://verdict.example", None, timeout_s=600)._client.timeout
+    assert (custom.read, custom.connect) == (600.0, 10.0)
+
+
 async def test_stdio_server_speaks_clean_mcp_with_the_real_engine() -> None:
     """Real `verdict mcp` subprocess: any log line on stdout would break the protocol."""
     env = {

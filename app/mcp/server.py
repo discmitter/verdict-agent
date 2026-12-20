@@ -19,6 +19,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, ValidationError
 
 from app.core.client import retry_hint
+from app.core.client_timeout import DEFAULT_CLIENT_TIMEOUT_S, client_timeout
 from app.engine import VerdictEngine
 from app.schemas import (
     Citation,
@@ -32,7 +33,6 @@ from app.schemas import (
     scope_counts,
 )
 
-HTTP_TIMEOUT_S = 120.0
 NEXT_STEP = {
     Decision.APPROVED: "Proceed with chosen_option.",
     Decision.REJECTED: "Do not proceed. Change the approach as the reasoning explains.",
@@ -135,11 +135,18 @@ class RemoteBackend:
     """A deployed verdict-agent over REST (`X-API-Key`). Errors become ToolErrors, never partial results."""
 
     def __init__(
-        self, url: str, api_key: str | None, transport: httpx.AsyncBaseTransport | None = None
+        self,
+        url: str,
+        api_key: str | None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        timeout_s: float = DEFAULT_CLIENT_TIMEOUT_S,
     ) -> None:
         headers = {"X-API-Key": api_key} if api_key else {}
         self._client = httpx.AsyncClient(
-            base_url=f"{url.rstrip('/')}/api/v1", headers=headers, timeout=HTTP_TIMEOUT_S, transport=transport
+            base_url=f"{url.rstrip('/')}/api/v1",
+            headers=headers,
+            timeout=client_timeout(timeout_s),
+            transport=transport,
         )
         self._url = url
 
@@ -278,10 +285,12 @@ def _validation_message(exc: ValidationError) -> str:
     return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'input'}: {e['msg']}" for e in exc.errors())
 
 
-def run_stdio(url: str | None = None, api_key: str | None = None) -> None:
-    """Entry point of `verdict mcp`."""
+def run_stdio(
+    url: str | None = None, api_key: str | None = None, timeout_s: float = DEFAULT_CLIENT_TIMEOUT_S
+) -> None:
+    """Entry point of `verdict mcp`; `timeout_s` applies to `--url` requests only."""
     if url:
-        backend: Backend = RemoteBackend(url, api_key)
+        backend: Backend = RemoteBackend(url, api_key, timeout_s=timeout_s)
     else:
         from app.engine import get_engine
 
