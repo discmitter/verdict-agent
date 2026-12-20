@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal
@@ -12,12 +13,16 @@ from pydantic import BaseModel, Field, computed_field, field_validator
 from app.core.scopes import MAX_EXCLUDES, MAX_SCOPES, normalize_excludes, normalize_scopes
 
 MAX_CONTEXT_CHARS = 60_000
+MAX_ENGINES = 8
+_ENGINE_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 # rule: ADRs, standards, decision registers, human rulings; the only basis for a decision and for citations.
 # context: PR descriptions, reviews, backlog tasks, bot comments; background shown to the model, never cited.
 Authority = Literal["rule", "context"]
 # added: a new source; updated: content, layer or ingest format changed, re-embedded;
 # unchanged: the stored content hash matches, nothing was embedded.
 IngestStatus = Literal["added", "updated", "unchanged"]
+# api: metered per-token spend; subscription: a CLI on the user's plan; none: offline model, nothing billed.
+Billing = Literal["api", "subscription", "none"]
 
 
 class Mode(StrEnum):
@@ -82,10 +87,27 @@ class WorkItemContext(BaseModel):
         examples=[["prs/pr-121-*", "backlog/issue-026.md"]],
     )
 
+    allowed_engines: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_ENGINES,
+        description="CLI engines this verdict may use (LLM_PROVIDER=cli), e.g. the ones whose subscription "
+        "window the caller still has room in. Empty: any configured engine. None of them available, or the "
+        "engine reports an exhausted plan: ESCALATED, never a silent fallback. Ignored by API providers.",
+        examples=[["claude"], ["gemini", "copilot"]],
+    )
+
     @field_validator("scopes", "context_scopes")
     @classmethod
     def _normalize_scopes(cls, value: list[str]) -> list[str]:
         return normalize_scopes(value)
+
+    @field_validator("allowed_engines")
+    @classmethod
+    def _normalize_engines(cls, value: list[str]) -> list[str]:
+        names = list(dict.fromkeys(v.strip().lower() for v in value if v.strip()))
+        if bad := [n for n in names if not _ENGINE_NAME.match(n)]:
+            raise ValueError(f"invalid engine name(s): {', '.join(bad)}")
+        return names
 
     @field_validator("exclude_sources")
     @classmethod
@@ -119,8 +141,26 @@ class Usage(BaseModel):
     model: str = "heuristic"
     input_tokens: int = 0
     output_tokens: int = 0
-    cost_usd: float = 0.0
+    cost_usd: float = Field(
+        default=0.0,
+        description="Metered per-token API spend in USD. Calls billed to a subscription (`billing: "
+        "subscription`) add nothing here: their price is the plan, not $0.",
+    )
     fallback_reason: str | None = None  # set when the configured model failed and the offline model answered
+    billing: Billing = Field(
+        default="none",
+        description="api: per-token API spend (counts against DAILY_BUDGET_USD); subscription: a coding-"
+        "agent CLI on the user's plan, limited by the plan's usage windows; none: the offline model.",
+    )
+    engine: str | None = Field(
+        default=None, description="The CLI engine that answered (claude, gemini, …) when provider is cli."
+    )
+
+    def cost_label(self) -> str:
+        """`$0.0123`, or `subscription` when nothing was metered and a plan paid for the call."""
+        if self.billing == "subscription" and self.cost_usd == 0:
+            return "subscription"
+        return f"${self.cost_usd:.4f}"
 
 
 class VerdictResult(BaseModel):

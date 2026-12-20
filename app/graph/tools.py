@@ -24,6 +24,20 @@ def _list_items(text: str) -> list[str]:
     return [m.group(1).strip() for line in text.splitlines() if (m := _LIST_ITEM.match(line))]
 
 
+def diff_files(diff: str) -> list[str]:
+    """Paths a unified diff touches, in order of appearance."""
+    files: list[str] = []
+    for line in diff.splitlines():
+        if (m := _DIFF_FILE.match(line)) and (path := m.group(1) or m.group(2)) not in files:
+            files.append(path)
+    return files
+
+
+def path_query(path: str) -> str:
+    """`app/payments/retry_client.py` -> `app payments retry client py`: a search query from a file path."""
+    return " ".join(w for w in re.split(r"[/\\_.-]+", path) if w)
+
+
 class KnowledgeToolKit:
     """Tools bound to one request: the store, its (redacted) context, scopes and excluded documents.
 
@@ -183,14 +197,12 @@ class KnowledgeToolKit:
 
     def diff_stats(self, context: str = "") -> ToolResult:
         diff = context or self._context
-        files: list[str] = []
+        files = diff_files(diff)
         added = removed = 0
         for line in diff.splitlines():
-            if m := _DIFF_FILE.match(line):
-                path = m.group(1) or m.group(2)
-                if path not in files:
-                    files.append(path)
-            elif line.startswith("+") and not line.startswith("+++"):
+            if _DIFF_FILE.match(line):
+                continue
+            if line.startswith("+") and not line.startswith("+++"):
                 added += 1
             elif line.startswith("-") and not line.startswith("---"):
                 removed += 1

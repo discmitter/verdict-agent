@@ -35,6 +35,8 @@ def friendly_model(provider: str, model: str = "") -> str:
     provider, name = provider.lower(), model.lower()
     if provider == "heuristic":
         return OFFLINE_MODEL
+    if provider == "cli":
+        return "CLI agent (subscription)"
     families = {
         "google": ("Gemini", [("flash-lite", "Flash-Lite"), ("flash", "Flash"), ("pro", "Pro")]),
         "anthropic": ("Claude", [("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus")]),
@@ -123,7 +125,7 @@ def _model_note(v: VerdictResult, configured_provider: str | None) -> str | None
 
 def render_badge(v: VerdictResult, configured_provider: str | None = None) -> str:
     meta = (
-        f"confidence {v.confidence:.0%} · risk {v.risk_level.value} · ${v.usage.cost_usd:.4f} · "
+        f"confidence {v.confidence:.0%} · risk {v.risk_level.value} · {v.usage.cost_label()} · "
         f"{format_latency(v.latency_ms)} · {html.escape(friendly_model(v.usage.provider, v.usage.model))}"
     )
     notes: list[tuple[str, str]] = []

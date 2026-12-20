@@ -6,18 +6,29 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.core.scopes import normalize_scopes
 
-Provider = Literal["heuristic", "anthropic", "google"]
+Provider = Literal["heuristic", "anthropic", "google", "cli"]
 # Multilingual (~50 languages), INT8: ~750 MB peak working set fits the 1 GiB demo container. See ADR-A11.
 DEFAULT_EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2-int8"
 
 
+class CliEngineSettings(BaseModel):
+    """Overrides for one CLI engine (LLM_PROVIDER=cli). Unset fields keep the engine's defaults."""
+
+    command: str | None = None  # executable name or path, e.g. `claude` or `/opt/bin/claude`
+    model: str | None = None  # passed with the engine's model flag; unset = the CLI's own default
+    effort: str | None = None  # reasoning effort, where the CLI supports it (claude, copilot, codex)
+    args: list[str] | None = None  # replaces the engine's default flags (model/effort/schema still added)
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", env_nested_delimiter="__"
+    )
 
     # LLM providers
     llm_provider: Provider = "heuristic"
@@ -31,6 +42,13 @@ class Settings(BaseSettings):
     llm_deadline_s: float = 30  # wall-clock cap per LLM stage, across retries and fallbacks
     llm_max_retries: int = 2
     max_tool_iterations: int = 3
+    # LLM_PROVIDER=cli: coding-agent CLIs on the user's subscription (ADR-A14). Engines in preference order;
+    # the first one installed (and allowed by the request's `allowed_engines`) answers.
+    cli_engines: Annotated[list[str], NoDecode] = ["claude"]
+    # Per-engine overrides, e.g. CLI_ENGINE_SETTINGS__CLAUDE__MODEL=sonnet or a JSON object.
+    cli_engine_settings: dict[str, CliEngineSettings] = {}
+    cli_timeout_s: float = Field(default=180, gt=0)  # one CLI run; the process is killed when it expires
+    cli_deadline_s: float = Field(default=360, gt=0)  # wall-clock cap for the decide stage, incl. the retry
     min_confidence: float = 0.75
     # The offline heuristic matches phrases; it does not understand code. By default it may only escalate,
     # so a keyless run, a model outage or a spent budget never yields APPROVED/REJECTED. True: CI evals, demo.
@@ -77,6 +95,13 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [k.strip() for k in value.split(",") if k.strip()]
         return value
+
+    @field_validator("cli_engines", mode="before")
+    @classmethod
+    def _split_engines(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.split(",")
+        return [str(e).strip().lower() for e in value if str(e).strip()] if isinstance(value, list) else value
 
     @field_validator("knowledge_context_scopes", mode="before")
     @classmethod

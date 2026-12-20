@@ -35,7 +35,7 @@ flowchart LR
         Q[(Qdrant embedded<br/>+ fastembed)]
         BUD[Budget guard + cost ledger]
     end
-    LLM[LLM provider factory<br/>Anthropic / Gemini / heuristic]
+    LLM[LLM provider factory<br/>Anthropic / Gemini / CLI agents / heuristic]
     LF[Langfuse traces<br/>optional]
     A -- shell out --> CLI
     A -- REST --> API
@@ -175,7 +175,7 @@ flowchart LR
 ### ADR-A5: Provider-agnostic factory with a fallback chain
 
 - **Decision:** `LLM_PROVIDER` picks `anthropic` (default for quality: Sonnet), `google` (Gemini free tier,
-  good for zero-cost pilots) or `heuristic`. On timeouts, 429/529 or malformed output, the chain is: bounded
+  good for zero-cost pilots), `cli` (a coding-agent CLI on a subscription, ADR-A14) or `heuristic`. On timeouts, 429/529 or malformed output, the chain is: bounded
   retries with backoff, then the cheaper model of the same vendor (Haiku), then `FALLBACK_PROVIDER`
   (heuristic by default, which may only escalate; see ADR-A4). `allow_fallback: false` on a request skips
   the whole chain after the retries.
@@ -319,6 +319,76 @@ flowchart LR
   There is no delete endpoint yet, so an uploaded document or a ruling leaves the index only when the
   index is rebuilt.
 
+### ADR-A14: CLI agents on a subscription as providers
+
+- **Context:** verdict-agent is not a model. It retrieves, builds the prompt, calls a model and then
+  enforces the guarantees (redaction, grounding, confidence and risk gates, escalation). Providers were
+  API-key only, but many users of coding agents pay for a subscription (Claude Pro/Max, GitHub Copilot,
+  Gemini, ChatGPT) instead of a per-token account, and without a key the only option was the heuristic,
+  which by default may only escalate (ADR-A4).
+- **Decision:** `LLM_PROVIDER=cli` runs the decide step through a coding-agent CLI in print mode. Engines
+  are pluggable (`app/core/cli_engines.py`): Claude Code (`claude -p --output-format json`), Gemini CLI
+  (`gemini --output-format json`), GitHub Copilot CLI (`copilot -p --silent`) and Codex CLI (`codex exec -`).
+  An engine is a small class: argv, envelope parsing, the variables to keep from the child. `CLI_ENGINES`
+  sets the preference order, `CLI_ENGINE_SETTINGS` the command, model, effort and flags per engine. A new
+  engine is one class and one registry entry; the graph does not change.
+- **Decide contract:** a CLI returns text, not a validated object. The prompt is the same redacted,
+  delimited prompt an API model gets, plus "reply with exactly one JSON object" and
+  `VerdictDraft.model_json_schema()`. The reply is unwrapped from the envelope (Claude Code's `result` or
+  `structured_output`, Gemini's `response`, plain stdout otherwise) and must be one JSON object: whitespace
+  and a single code fence are allowed, prose before or after it is not, because a hedge next to the JSON
+  can contradict it. It is validated with `VerdictDraft.model_validate_json`. A failure is retried once with
+  the validation error; a second failure raises `MalformedOutputError` and the verdict escalates with a
+  readable reason (`malformed model output: claude returned no valid verdict after one retry: the JSON
+  object does not match the schema: field 'risk_level': Input should be 'LOW', 'MEDIUM' or 'HIGH'`).
+  Reasons list field locations and rules, never the model's text. Where a CLI has a native schema option (Claude Code `--json-schema`), it is passed too;
+  the parsing stays the safety net.
+- **No tools inside the CLI, evidence upfront:** a CLI runs in its own process, so verdict-agent cannot see
+  or serve its tool calls. With a CLI provider `investigate` is skipped (trace status `skipped`, with the
+  reason) and `retrieve_context` does the work upfront: more queries (including ones built from the file
+  paths in the diff), more passages (8 instead of 6), the deterministic tool plan the heuristic uses
+  (dependency policy, runbook, risk searches) and a local `diff_stats`. Results become citations exactly as
+  tool results do: rule layer only, above the threshold, `exclude_sources` applied (ADR-A12).
+- **Isolation:** the prompt goes over stdin, never argv, so request data never shows in process listings.
+  Each run gets an empty temporary working directory, so the CLI picks up no project files, `CLAUDE.md` or
+  settings. Engines run with tools off where the CLI allows it (Claude Code: `--tools ""`,
+  `--strict-mcp-config`, `--permission-mode dontAsk`, a replaced system prompt), otherwise read-only (Gemini
+  `--approval-mode plan`, Copilot `--deny-tool=shell --deny-tool=write`, Codex `--sandbox read-only`).
+  verdict-agent's own secrets and the vendor's API-key variables are removed from the child environment, so
+  a CLI cannot silently switch from the subscription to metered billing.
+- **Timeouts in minutes:** a CLI run starts a process and a session (13 s for one verdict in the end-to-end
+  check, longer with high effort or a busy plan) where an API call takes a few seconds. `CLI_TIMEOUT_S` (180)
+  bounds one run, `CLI_DEADLINE_S` (360) the whole decide stage including the retry. A timeout kills the
+  process tree (`taskkill /T` on Windows, the process group elsewhere) and is handled like an API timeout:
+  the heuristic fallback (escalate-only by default), or with `allow_fallback: false` an escalation.
+- **Billing:** `usage.billing` is `api`, `subscription` or `none`, and `usage.engine` names the CLI engine.
+  `cost_usd` stays a float meaning metered API spend, so subscription calls report `0.0` with
+  `billing: "subscription"` and the UI and CLI show "subscription" instead of `$0.0000`. Making `cost_usd`
+  nullable was the alternative: more explicit, but it breaks every client that sums or formats the field,
+  and a mixed verdict (CLI decide after an API call) would need a rule anyway. `BudgetGuard` only counts
+  `billing: api`, and a spent API budget does not downgrade a CLI model.
+- **Shared plan limits:** the caller (an agent runner, CI) and verdict-agent draw on the same subscription
+  windows, and only the caller knows which ones it still needs. A request's `allowed_engines` restricts the
+  engines this verdict may use. If none of them is configured or installed, or the engine reports an
+  exhausted plan (`usage limit`, `rate limit`, `quota`, `429`, ... in a failed run), the verdict escalates
+  with a reason that names the engine and, when the CLI says, the reset time. It never falls back to the
+  heuristic, whatever `allow_fallback` says: an answer from a different model while the caller thinks its
+  engine decided would be a silent fallback. Limit text is only looked for in failed runs, so a question
+  about rate limiting cannot trip it.
+- **Alternatives:** calling the vendors' APIs with the subscription's credentials (not what the plans allow,
+  and it breaks when the CLI's auth changes) or driving the CLIs' interactive mode (fragile, no clean exit).
+- **Trade-offs:** no tool loop, so the model cannot ask a follow-up search; the upfront retrieval covers the
+  common cases and the eval gate shows the rest. A CLI run starts a Node process and a fresh session, so
+  latency is higher and token use includes the CLI's own system prompt (where it cannot be replaced). Flags
+  and envelopes change between CLI versions: `CLI_ENGINE_SETTINGS__<ENGINE>__ARGS` replaces the default flags
+  without a release. Claude Code (2.1.x) was verified end to end, Gemini (0.64) and Copilot (1.0) against
+  their `--help`, Codex from its documentation only. HTTP callers must allow for the longer deadline
+  (`--max-time`, the CLI's and the MCP server's 120 s client timeout).
+- **Future work: MCP inside the CLI.** Most of these CLIs accept MCP servers, so verdict-agent could expose
+  its read-only tools (search, dependency policy, runbook, diff stats) to the CLI over MCP and get a real
+  tool loop back. It must never expose `request_verdict`: a CLI asking verdict-agent for a verdict while
+  deciding one would recurse.
+
 ### ADR-A6: Security boundaries
 
 - **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through
@@ -349,6 +419,8 @@ flowchart LR
   `latency_ms` plus a per-node trace are attached.
 - **Budget cap:** `DAILY_BUDGET_USD` (default $2, $1 recommended on a public demo). Once it is exceeded, the
   service downgrades to the heuristic provider for the rest of the UTC day, so verdicts escalate (ADR-A4).
+  Calls billed to a subscription (`usage.billing: subscription`, ADR-A14) are limited by the plan's windows,
+  not by this budget, and never count against it.
 - **Cheap model first where it is safe:** Haiku is the fallback model. A cascade that tries Haiku first and
   falls back to Sonnet when confidence is low is a cheap next experiment, and live evals show whether accuracy
   holds.

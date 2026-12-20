@@ -121,7 +121,7 @@ def _evaluate_remote(
 def _summary(v: VerdictResult) -> str:
     lines = [
         f"{v.decision.value}  confidence={v.confidence:.2f}  risk={v.risk_level.value}  "
-        f"cost=${v.usage.cost_usd:.4f}  latency={v.latency_ms:.0f}ms  provider={v.usage.provider}  id={v.id}",
+        f"cost={v.usage.cost_label()}  latency={v.latency_ms:.0f}ms  provider={v.usage.provider}  id={v.id}",
     ]
     if v.chosen_option:
         lines.append(f"option: {v.chosen_option}")

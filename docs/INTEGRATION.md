@@ -23,7 +23,8 @@ agent hits an open question ──► verdict evaluate ──► 0 APPROVED  →
   "scopes": ["payments"],
   "exclude_sources": ["prs/pr-412-*"],
   "context_scopes": ["payments/prs"],
-  "allow_fallback": true
+  "allow_fallback": true,
+  "allowed_engines": ["claude"]
 }
 ```
 
@@ -39,6 +40,8 @@ See [Knowledge layers](#knowledge-layers).
 the cause in `escalation_reason`, instead of an answer from a fallback model. Either way, a verdict made by the
 offline heuristic is never `APPROVED`/`REJECTED` unless the operator set `HEURISTIC_MAY_RESOLVE=true`, and
 `usage.provider` / `usage.fallback_reason` show which model answered.
+`allowed_engines` (optional) only matters when the server runs on coding-agent CLIs (`LLM_PROVIDER=cli`):
+see [Model providers and shared plan limits](#model-providers-and-shared-plan-limits).
 See `examples/` for ready-made files.
 
 ## Knowledge scopes
@@ -103,7 +106,47 @@ descriptions, open questions, model reviews, backlog tasks, bot comments). Only 
 | `pr_comment_markdown` | Ready to post as a PR comment |
 | `adr_markdown` | Draft ADR for the decision (commit it to keep the knowledge base growing) |
 | `injection_detected`, `redactions` | Security signals |
-| `usage.cost_usd`, `latency_ms`, `id` | Economics and correlation |
+| `usage.cost_usd`, `latency_ms`, `id` | Economics and correlation: `cost_usd` is metered API spend in USD |
+| `usage.billing`, `usage.engine` | `api` (per-token), `subscription` (a CLI on a plan; `cost_usd` is 0, the plan pays) or `none` (offline model); the CLI engine that answered |
+
+## Model providers and shared plan limits
+
+The operator picks the model with `LLM_PROVIDER`; callers do not need to know which one it is, but the
+result says (`usage.provider`, `usage.model`, `usage.billing`, `usage.engine`).
+
+| `LLM_PROVIDER` | Billing | Notes |
+| --- | --- | --- |
+| `anthropic` | `api` | Sonnet, Haiku as fallback model; counts against `DAILY_BUDGET_USD` |
+| `google` | `api` | Gemini (free tier available) |
+| `cli` | `subscription` | A coding-agent CLI on the user's plan: `claude`, `gemini`, `copilot`, `codex` ([ADR-A14](ARCHITECTURE.md#adr-a14-cli-agents-on-a-subscription-as-providers)) |
+| `heuristic` | `none` | Offline and deterministic; may only escalate unless `HEURISTIC_MAY_RESOLVE=true` |
+
+With `LLM_PROVIDER=cli`, `CLI_ENGINES=claude,gemini` lists the engines in order of preference; the first one
+installed (and allowed by the request) answers. The CLI must be logged in for the user the server runs as.
+Each run is bounded by `CLI_TIMEOUT_S` (default 180 s), the decide stage by `CLI_DEADLINE_S` (default 360 s).
+**Raise your client timeout to match** (`--max-time` in curl; the `verdict` CLI and the remote MCP server
+wait 120 s), or lower `CLI_DEADLINE_S`. A client that gives up early can replay with its `Idempotency-Key`.
+
+**Shared plan limits.** An agent runner and a verdict-agent on `LLM_PROVIDER=cli` usually draw on the same
+subscription windows (the 5-hour and weekly limits of a Claude plan, Copilot's session and weekly limits).
+The caller knows which windows it still needs; verdict-agent does not. The contract:
+
+- **Caller → verdict-agent:** send `allowed_engines` with the engines this verdict may use, for example the
+  ones whose window still has room, or not the one your own agents need for the next hour. Empty or absent:
+  any configured engine. API providers ignore the field (the `select_model` trace step says so).
+- **verdict-agent → caller:** `usage.engine` says which engine (and so which window) a verdict used. When no
+  allowed engine is configured or installed, or the engine reports an exhausted plan, the verdict is
+  `ESCALATED` and `escalation_reason` says why:
+  - `cli/<engine>: the subscription's usage limit is reached (resets at 2026-01-01T00:00Z)`: the window is
+    spent (the reset part appears when the CLI gives one). Stop sending that engine until then.
+  - `none of the allowed engines (<names>) is configured (CLI_ENGINES: <names>)` or
+    `no allowed CLI engine is available: <engine> not installed`: a configuration problem.
+- **Never a silent fallback:** in these cases verdict-agent does not hand the question to the offline
+  heuristic, whatever `allow_fallback` says. `allow_fallback` still decides what happens when the CLI times
+  out or crashes: with `true` the heuristic answers (and only escalates by default), with `false` the verdict
+  escalates (`cli/claude: timed out after 180s; the process was killed; the request disallows fallback`).
+- A CLI reply that is not one valid JSON verdict is retried once, then escalated
+  (`malformed model output: …`).
 
 ## REST
 

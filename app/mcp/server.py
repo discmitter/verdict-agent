@@ -206,6 +206,13 @@ def build_server(backend: Backend) -> MCPServer:
                 "the verdict model as additional information, never as a basis for the decision"
             ),
         ] = [],  # noqa: B006
+        allowed_engines: Annotated[
+            list[str],
+            Field(
+                description="CLI engines the verdict may use when verdict-agent runs on coding-agent CLIs "
+                "(e.g. ['claude']): leave out an engine whose subscription window you need or have exhausted"
+            ),
+        ] = [],  # noqa: B006
         repo: Annotated[str | None, Field(description="Repository, for the audit trail")] = None,
         pr: Annotated[str | None, Field(description="Pull request or task id, for the audit trail")] = None,
     ) -> VerdictSummary:
@@ -224,6 +231,7 @@ def build_server(backend: Backend) -> MCPServer:
                 scopes=scopes,
                 exclude_sources=exclude_sources,
                 context_scopes=context_scopes,
+                allowed_engines=allowed_engines,
                 source=SourceRef(agent="mcp", repo=repo, pr=pr),
             )
         except ValidationError as exc:
