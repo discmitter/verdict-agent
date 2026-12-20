@@ -474,6 +474,9 @@ behind an alias (`gemini-flash-lite-latest`) without any commit.
 - *Model variance:* the gates are thresholds over 29 cases, and the deploy still waits for a human
   approval. A one-off miss is re-run; a repeated one is a regression. During a provider outage, a manual
   deploy with `skip_live_evals` bypasses the gate and says so in the run summary.
+- *Batches:* `LIVE_EVALS_ON_MERGE=false` (repository variable) makes a merge build its image only. The gate
+  is not bypassed: nothing deploys without it, and the manual deploy at the end of a batch evaluates the
+  batch's head once instead of spending the free tier on every merge.
 
 ## What I'd do next in production
 
