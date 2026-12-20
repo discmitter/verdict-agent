@@ -63,6 +63,9 @@ class Settings(BaseSettings):
     embedding_model: str = DEFAULT_EMBEDDING_MODEL  # fastembed model; part of the Qdrant collection name
     # Overrides the measured threshold of a known model; required for a model outside KNOWN_MODELS.
     embedding_min_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    # Citations one document may take in a verdict (different headings of one file count together), so a
+    # long document cannot fill every citation slot. Upper bound: the verdict's citation limit (6).
+    max_citations_per_source: int = Field(default=2, ge=1, le=6)
     qdrant_url: str | None = None
     qdrant_api_key: SecretStr | None = None
     qdrant_path: str = "data/qdrant"

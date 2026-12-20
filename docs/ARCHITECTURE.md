@@ -489,6 +489,26 @@ flowchart LR
   back to English. The Polish golden set asks for `pl`, so the live evals exercise the field, but no gate
   checks the language of the answer.
 
+### ADR-A20: A cap on citations per document
+
+- **Context:** citations are deduplicated per (document, heading). A long document (an issue export, a
+  runbook with many sections) has many headings, so it could take every slot: in one integration four of
+  five citations came from one issue. Worse, the per-query search returns the top 4, so a document whose
+  sections all match better hid an applicable ADR from the model entirely.
+- **Decision:** `MAX_CITATIONS_PER_SOURCE` (default 2, 1 to 6) caps the citations one document may hold.
+  It applies in the store's search, in every merge of citation groups (retrieval, upfront tools,
+  investigation tools) and to the background block. When documents already at their cap fill a whole page
+  of search results, the search runs again without them (at most 3 queries), so lower-scoring documents
+  are still found. The retrieval inspector shows raw hits, uncapped.
+- **Knowledge layers:** rules and background are searched and merged separately (ADR-A12), so the cap never
+  trades a rule citation for a background passage. A single relevant document still gets up to the cap, so
+  the grounding gate sees the same evidence as before.
+- **Alternatives:** Qdrant's group-by search (one query, but its behaviour and index requirements differ
+  between embedded and server mode), or backfilling the empty slots from the capped document (more text
+  from one file, which a long section already gives).
+- **Trade-offs:** a verdict may carry fewer citations than before when one document is the only match. A
+  search that hits the cap costs one or two extra vector queries (milliseconds on embedded Qdrant).
+
 ### ADR-A6: Security boundaries
 
 - **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through

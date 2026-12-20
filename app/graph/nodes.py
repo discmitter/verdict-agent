@@ -26,7 +26,7 @@ from app.core.options import resolve_choice
 from app.core.redaction import PIIRedactor, merge_counts
 from app.graph import markdown, prompts
 from app.graph.tools import KnowledgeToolKit, diff_files, path_query
-from app.rag.store import KnowledgeStore, dedupe_citations
+from app.rag.store import KnowledgeStore, cap_per_source, dedupe_citations
 from app.schemas import Citation, Decision, Mode, RiskLevel, ToolCallRecord, TraceStep, Usage, WorkItemContext
 
 log = get_logger(__name__)
@@ -119,8 +119,12 @@ def _tool_names(results: list[ToolResult]) -> str:
     return ", ".join(r.name for r in results) or "no tools"
 
 
-def merge_citations(*groups: list[Citation], limit: int = MAX_CITATIONS) -> list[Citation]:
-    return dedupe_citations([c for group in groups for c in group])[:limit]
+def merge_citations(
+    *groups: list[Citation], limit: int = MAX_CITATIONS, per_source: int | None = None
+) -> list[Citation]:
+    """Best citations first, at most `per_source` from one document: one long file with many headings
+    cannot take every slot from the other documents that matched."""
+    return cap_per_source(dedupe_citations([c for group in groups for c in group]), per_source)[:limit]
 
 
 def _file_name(source: str) -> str:
@@ -151,6 +155,10 @@ class VerdictNodes:
         self.store = store
         self.model = model
         self.redactor = redactor
+
+    @property
+    def _per_source(self) -> int:
+        return self.settings.max_citations_per_source
 
     def _request(self, state: GraphState) -> DecisionRequest:
         return DecisionRequest(
@@ -218,17 +226,33 @@ class VerdictNodes:
         excluded = await asyncio.to_thread(self.store.matching_sources, state["ctx"].exclude_sources)
         # Two searches with their own limits: a large context layer cannot push the rules out of the top-k.
         rules = [
-            await asyncio.to_thread(self.store.search, q, k=4, scopes=scopes, exclude=excluded, layer="rule")
+            await asyncio.to_thread(
+                self.store.search,
+                q,
+                k=4,
+                scopes=scopes,
+                exclude=excluded,
+                layer="rule",
+                per_source=self._per_source,
+            )
             for q in queries
         ]
         background = [
             await asyncio.to_thread(
-                self.store.search, q, k=3, scopes=context_scopes, exclude=excluded, layer="context"
+                self.store.search,
+                q,
+                k=3,
+                scopes=context_scopes,
+                exclude=excluded,
+                layer="context",
+                per_source=self._per_source,
             )
             for q in (queries if context_scopes else [])
         ]
-        citations = merge_citations(*rules, limit=MAX_CITATIONS_UPFRONT if upfront else MAX_CITATIONS)
-        context_used = merge_citations(*background, limit=MAX_BACKGROUND)
+        citations = merge_citations(
+            *rules, limit=MAX_CITATIONS_UPFRONT if upfront else MAX_CITATIONS, per_source=self._per_source
+        )
+        context_used = merge_citations(*background, limit=MAX_BACKGROUND, per_source=self._per_source)
         tools: dict[str, Any] = {}
         if upfront:
             tools = await self._upfront_tools({**state, "citations": citations, "excluded_sources": excluded})
@@ -254,6 +278,7 @@ class VerdictNodes:
             context=state["context"],
             scopes=state.get("scopes", []),
             exclude=state.get("excluded_sources", []),
+            per_source=self._per_source,
         )
 
     def _tool_citations(self, results: list[ToolResult]) -> list[Citation]:
@@ -276,7 +301,10 @@ class VerdictNodes:
             "tool_results": results,
             "tool_calls": [_record(r) for r in results],
             "citations": merge_citations(
-                state.get("citations", []), self._tool_citations(results), limit=MAX_CITATIONS_UPFRONT
+                state.get("citations", []),
+                self._tool_citations(results),
+                limit=MAX_CITATIONS_UPFRONT,
+                per_source=self._per_source,
             ),
         }
 
@@ -299,7 +327,9 @@ class VerdictNodes:
         return {
             "tool_results": results,
             "tool_calls": records,
-            "citations": merge_citations(state.get("citations", []), tool_citations),
+            "citations": merge_citations(
+                state.get("citations", []), tool_citations, per_source=self._per_source
+            ),
             "usage": [usage],
             "_detail": f"{len(results)} tool call(s): {', '.join(r.name for r in results) or 'none'}"
             + (f"; fallback to offline model ({usage.fallback_reason})" if usage.fallback_reason else ""),

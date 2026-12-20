@@ -7,7 +7,7 @@ import re
 import threading
 import unicodedata
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -30,6 +30,7 @@ log = get_logger(__name__)
 _ID_NAMESPACE = uuid.UUID("6f1c8a52-2b7e-4c1e-9a55-3d1f0c7b9e10")
 _MD_SUFFIXES = (".md", ".markdown")
 SNIPPET_CHARS = 600
+SEARCH_ROUNDS = 3  # with per_source: queries per search, each without the documents already at their cap
 _TITLE_PREFIX = re.compile(r"^(?:ADR-[\w-]+|RUNBOOK)\s*:\s*", re.IGNORECASE)
 # Part of every content hash. Bump it when chunking or the chunk payload changes: every document is then
 # re-embedded once on the next ingest instead of keeping chunks in the old format.
@@ -130,6 +131,19 @@ def dedupe_citations(citations: list[Citation]) -> list[Citation]:
         if key not in best or c.score > best[key].score:
             best[key] = c
     return sorted(best.values(), key=lambda c: -c.score)
+
+
+def cap_per_source(citations: list[Citation], per_source: int | None) -> list[Citation]:
+    """Keep order, dropping citations once their document already has `per_source`; None: no cap."""
+    if per_source is None:
+        return citations
+    taken: dict[str, int] = {}
+    kept: list[Citation] = []
+    for c in citations:
+        if taken.get(c.source, 0) < per_source:
+            taken[c.source] = taken.get(c.source, 0) + 1
+            kept.append(c)
+    return kept
 
 
 def scope_filter(scopes: Sequence[str]) -> qm.Filter | None:
@@ -374,26 +388,38 @@ class KnowledgeStore:
         scopes: Sequence[str] = (),
         exclude: Sequence[str] = (),
         layer: Authority | None = None,
+        per_source: int | None = None,
     ) -> list[Citation]:
         """Top-k citations; `scopes` limits them to what those scopes see (see app.rag.scopes).
 
         `exclude` lists exact document paths (resolve glob patterns once per request with `matching_sources`).
         `layer` restricts the search to rules or to background; None searches both (retrieval inspector).
+        `per_source` caps the hits from one document. When documents at their cap fill the whole page of
+        results, the search runs again without them, so a long document cannot hide the others.
         """
         if not query.strip():
             return []
         vector = self._embedder.embed_query(self._redactor.redact(query).text)
         threshold = self.min_score if min_score is None else min_score
-        with self._lock:
-            response = self._client.query_points(
-                self.collection,
-                query=vector,
-                limit=k * 3,  # over-fetch: long sections are split into several chunks under one heading
-                score_threshold=threshold,
-                query_filter=self._filter(source, scopes, exclude, layer),
-                with_payload=True,
-            )
-        return dedupe_citations([self._citation(p.payload or {}, p.score) for p in response.points])[:k]
+        found: list[Citation] = []
+        skip = list(exclude)
+        for _ in range(SEARCH_ROUNDS):
+            with self._lock:
+                points = self._client.query_points(
+                    self.collection,
+                    query=vector,
+                    limit=k * 3,  # over-fetch: long sections are split into several chunks under one heading
+                    score_threshold=threshold,
+                    query_filter=self._filter(source, scopes, skip, layer),
+                    with_payload=True,
+                ).points
+            found = dedupe_citations(found + [self._citation(p.payload or {}, p.score) for p in points])
+            kept = cap_per_source(found, per_source)
+            if per_source is None or len(kept) >= k or len(points) < k * 3:  # enough, or nothing more
+                break
+            counts = Counter(c.source for c in kept)
+            skip += sorted(s for s, n in counts.items() if n >= per_source and s not in skip)
+        return cap_per_source(found, per_source)[:k]
 
     @staticmethod
     def _citation(payload: dict[str, Any], score: float) -> Citation:
