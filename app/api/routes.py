@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-import re
+import unicodedata
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile, status
@@ -18,7 +18,7 @@ from app.api.deps import (
     require_engine_ready,
 )
 from app.api.idempotency import IdempotencyConflictError, IdempotencyStore, IdempotentRunAbortedError
-from app.core.scopes import MAX_SCOPES, normalize_scopes
+from app.core.scopes import MAX_SCOPES, is_safe_name, normalize_scopes
 from app.schemas import (
     Citation,
     Decision,
@@ -33,7 +33,7 @@ from app.schemas import (
 
 MAX_UPLOAD_BYTES = 1_000_000
 MAX_UPLOAD_FILES = 20
-_SAFE_MD_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,150}\.md$")
+MAX_FILENAME_CHARS = 154
 
 # Order matters: rate limit + auth first, then the warm-up check, so anonymous callers still get 401/429.
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_key), Depends(require_engine_ready)])
@@ -124,20 +124,31 @@ async def resolve_verdict(
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)[:200]) from None
 
 
+def normalize_markdown_name(name: str | None) -> str | None:
+    """A bare `*.md` filename in NFC, or None: no directories, no traversal, no hidden files.
+
+    Unicode letters and digits are allowed (`Decyzje-ąę.md`, `_shared.md`). Shared with the UI uploader.
+    """
+    if not name:
+        return None
+    name = unicodedata.normalize("NFC", name)
+    if ".." in name or not name.endswith(".md") or not is_safe_name(name, MAX_FILENAME_CHARS):
+        return None
+    return name
+
+
 def is_safe_markdown_name(name: str | None) -> bool:
-    """A bare `*.md` filename: no directories, no traversal, no hidden files. Shared with the UI uploader."""
-    if not name or ".." in name:
-        return False
-    return _SAFE_MD_NAME.fullmatch(name) is not None
+    return normalize_markdown_name(name) is not None
 
 
 def _validate_filename(name: str | None) -> str:
-    if not name or not is_safe_markdown_name(name):
+    safe = normalize_markdown_name(name)
+    if safe is None:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "Each file must be a plain '*.md' filename (letters, digits, '._- ', no paths)",
+            "Each file must be a plain '*.md' filename (letters, digits, '_' and '.- ', no paths)",
         )
-    return name
+    return safe
 
 
 async def _read_markdown(upload: UploadFile) -> tuple[str, str]:
