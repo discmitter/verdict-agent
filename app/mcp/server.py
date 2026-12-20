@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Annotated, Any, Protocol
 
 import httpx
@@ -19,9 +19,18 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, ValidationError
 
 from app.core.client import retry_hint
-from app.core.scopes import scope_tree
 from app.engine import VerdictEngine
-from app.schemas import Citation, Decision, DocumentStats, Mode, SourceRef, VerdictResult, WorkItemContext
+from app.schemas import (
+    Citation,
+    Decision,
+    DocumentStats,
+    Mode,
+    ScopeInfo,
+    SourceRef,
+    VerdictResult,
+    WorkItemContext,
+    scope_counts,
+)
 
 HTTP_TIMEOUT_S = 120.0
 NEXT_STEP = {
@@ -66,11 +75,6 @@ class KnowledgeHit(BaseModel):
     authority: str = Field(default="rule", description="rule (a basis for decisions) or context (background)")
 
 
-class ScopeInfo(BaseModel):
-    scope: str = Field(description='Folder path; "" is the company-wide root')
-    documents: int = Field(description="Documents in this scope and below it")
-
-
 def _section(c: Citation) -> str:
     return f"{c.source} § {c.heading.split(' > ')[-1]}" if c.heading else c.source
 
@@ -91,14 +95,6 @@ def summarize(v: VerdictResult) -> VerdictSummary:
         scopes=v.scopes,
         pr_comment_markdown=v.pr_comment_markdown,
     )
-
-
-def scope_counts(stats: Sequence[DocumentStats]) -> list[ScopeInfo]:
-    counts: dict[str, int] = {"": len(stats)}
-    for s in stats:
-        for scope in scope_tree(s.scope):
-            counts[scope] = counts.get(scope, 0) + 1
-    return [ScopeInfo(scope=k, documents=n) for k, n in sorted(counts.items())]
 
 
 # ---------------------------------------------------------------- backends
@@ -269,7 +265,10 @@ def build_server(backend: Backend) -> MCPServer:
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
     async def list_scopes() -> list[ScopeInfo]:
-        """List the knowledge scopes (team, domain or project folders) and how many documents each holds."""
+        """List the knowledge scopes (team, domain or project folders) and how many documents each holds.
+
+        `rules` documents can ground a verdict; `context` documents are background only.
+        """
         return scope_counts(await backend.document_stats())
 
     return server

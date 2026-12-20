@@ -55,8 +55,8 @@ Write a good question:
 ### Scopes
 
 One knowledge base can hold many teams, one folder (scope) each. If the project's instructions name a
-verdict-agent scope, pass it as `scopes`. Otherwise call `list_scopes` (MCP) and pick the scope that clearly
-matches this repository or team. If none clearly matches, leave `scopes` empty to search everything. An
+verdict-agent scope, pass it as `scopes`. Otherwise call `list_scopes` (MCP, or
+`GET /api/v1/knowledge/scopes` over REST) and pick the scope that clearly matches this repository or team. If none clearly matches, leave `scopes` empty to search everything. An
 unknown scope comes back ESCALATED, so do not guess names.
 
 ### The question's own source

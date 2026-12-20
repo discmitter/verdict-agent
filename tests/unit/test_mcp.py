@@ -13,7 +13,7 @@ from mcp import Client, StdioServerParameters
 from mcp.server.mcpserver.exceptions import ToolError
 
 from app.mcp.server import LocalBackend, RemoteBackend, build_server, scope_counts
-from app.schemas import WorkItemContext
+from app.schemas import ScopeInfo, WorkItemContext
 from tests.unit.fakes import FakeEngine
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -104,6 +104,7 @@ def test_scope_counts_include_parents() -> None:
         ("a", 2),
         ("a/b", 1),
     ]
+    assert scope_counts([]) == [ScopeInfo(scope="", documents=0, rules=0, context=0)]
 
 
 async def test_remote_backend_forwards_to_the_rest_api() -> None:

@@ -25,8 +25,10 @@ from app.schemas import (
     DocumentStats,
     EscalationResolution,
     IngestReport,
+    ScopeInfo,
     VerdictResult,
     WorkItemContext,
+    scope_counts,
 )
 
 MAX_UPLOAD_BYTES = 1_000_000
@@ -189,6 +191,12 @@ async def reindex_knowledge(
 async def list_knowledge(engine: EngineDep) -> DocumentList:
     stats = await run_in_threadpool(engine.document_stats)
     return DocumentList(documents=[d.source for d in stats], count=len(stats), stats=stats)
+
+
+@router.get("/knowledge/scopes", response_model=list[ScopeInfo], tags=["knowledge"])
+async def list_knowledge_scopes(engine: EngineDep) -> list[ScopeInfo]:
+    """Knowledge scopes (folders) with document counts per layer; the same data as MCP `list_scopes`."""
+    return scope_counts(await run_in_threadpool(engine.document_stats))
 
 
 @router.get("/knowledge/search", response_model=list[Citation], tags=["knowledge"])
