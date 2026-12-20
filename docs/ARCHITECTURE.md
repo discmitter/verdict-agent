@@ -75,11 +75,13 @@ flowchart TD
 flowchart LR
     DEV[git push / PR] --> GH[GitHub Actions CI<br/>ruff, unit tests,<br/>offline eval gate]
     GH -- success on main --> DEP[deploy-azure workflow]
+    DEP -- same commit --> LIVE[live evals<br/>real provider, EN + PL golden sets]
+    LIVE -- gates green --> APPR[approval<br/>production environment]
     DEP -- docker push sha-tag --> GHCR[GHCR image<br/>public, free]
-    DEP -- OIDC login, az containerapp update --> ACA[Azure Container Apps<br/>Consumption, 0.5 vCPU / 1 GiB, scale 0..1]
+    APPR -- OIDC login, az containerapp update --> ACA[Azure Container Apps<br/>Consumption, 0.5 vCPU / 1 GiB, scale 0..1]
     GHCR --> ACA
     DEP -- smoke test --> HZ[/healthz/]
-    SCHED[weekly / manual] --> LIVE[live-evals workflow<br/>real provider, report artifact]
+    SCHED[weekly / manual] --> LIVE
     ACA --> SEC[Container App secrets<br/>LLM keys, VERDICT_API_KEYS,<br/>DAILY_BUDGET_USD, LANGFUSE_*]
 ```
 
@@ -158,8 +160,9 @@ flowchart LR
 - **Limits (be honest):** it does not understand code. It matches phrases, so its approvals are shallow and its
   escalations are over-eager. **Offline evals gate the pipeline and the guardrails** (redaction, injection
   handling, escalation routing, grounding, contract and cost accounting). They do **not** measure model
-  quality. **Live evals** (`live-evals.yml`, weekly or on demand, real provider) measure the model's decision
-  accuracy, grounding and cost on the same golden set. Use the live report to choose models and tune prompts.
+  quality. **Live evals** (`live-evals.yml`, before every deploy and weekly, real provider) measure the
+  model's decision accuracy, grounding and cost on the same golden set, and a failing gate blocks the deploy.
+  Use the live report to choose models and tune prompts.
 - **It may only escalate (default):** an integration test with real non-English questions showed the problem.
   The heuristic approved all four at confidence 0.88, including one that should have escalated, and a model
   outage or a spent budget silently turned real-model verdicts into these. Now the confidence gate escalates
@@ -339,10 +342,27 @@ approved. It now also matches destructive migration code (Alembic, Rails, Django
 
 Per-PR CI never calls a real LLM: it must be free, deterministic and safe to run on pull requests from forks,
 which get no secrets. The model's own decisions, in English and Polish, are measured by the live evals
-(`.github/workflows/live-evals.yml`: weekly and on demand, both datasets, needs `ANTHROPIC_API_KEY` or
-`GOOGLE_API_KEY` as a repository secret). Live runs add a `fallbacks == 0` gate: a rate-limited or failed call is
-answered by the offline model, which escalates and would pass the safety gates while the model under test was
-never asked. `VERDICT_EVAL_PACE_S` spaces the cases to fit a free tier's requests-per-minute limit.
+(`.github/workflows/live-evals.yml`, both datasets). Live runs add a `fallbacks == 0` gate: a rate-limited or
+failed call is answered by the offline model, which escalates and would pass the safety gates while the model
+under test was never asked. `VERDICT_EVAL_PACE_S` spaces the cases to fit a free tier's requests-per-minute
+limit.
+
+**Live evals gate the deploy.** `deploy-azure.yml` runs them on the merged commit, in parallel with the
+image build, and the deploy waits for both: a merge that makes the model approve what it should escalate
+builds an image but never reaches the app. A weekly run stays, because a provider can change the model
+behind an alias (`gemini-flash-lite-latest`) without any commit.
+
+- *Why after the merge, not on the PR:* every PR is still checked, because each squash merge is one
+  commit evaluated before it deploys. Running on PRs would spend the free tier on every push, and fork PRs
+  get no secrets. The cost: a failing gate leaves `main` ahead of the app until a follow-up PR fixes it.
+- *Keys:* secrets of the `live-evals` environment, which only `main` may use. A workflow edited on a PR
+  branch cannot read them, and the eval job gets no package or Azure token.
+- *Provider:* the `LIVE_EVAL_PROVIDER` variable, else whichever key is set. Naming a provider makes its key
+  mandatory (a missing key fails the gate). With no key at all, as in a keyless fork, the gate skips with a
+  notice and the deploy goes ahead.
+- *Model variance:* the gates are thresholds over 29 cases, and the deploy still waits for a human
+  approval. A one-off miss is re-run; a repeated one is a regression. During a provider outage, a manual
+  deploy with `skip_live_evals` bypasses the gate and says so in the run summary.
 
 ## What I'd do next in production
 

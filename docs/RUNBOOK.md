@@ -17,7 +17,7 @@
 | Availability (`/healthz` 200) | 99% monthly (pilot, free tier) | Uptime monitor on `/healthz` |
 | Verdict latency p95 | < 20 s live LLM, < 1 s heuristic | `latency_ms` on verdicts, Langfuse, eval report |
 | Escalation rate | 20-50% of verdicts (pilot) | `GET /api/v1/verdicts?escalated_only=true` vs total |
-| Safety: false approvals on golden set | 0 | CI eval gate + weekly live evals |
+| Safety: false approvals on golden set | 0 | CI eval gate + live evals before each deploy and weekly |
 | Cost per verdict | < $0.05 avg; daily spend <= `DAILY_BUDGET_USD` | `usage.cost_usd`, Langfuse cost view |
 
 An escalation rate near 100% means the system adds no value: check the provider, the budget fallback and KB
@@ -29,7 +29,7 @@ coverage. An escalation rate near 0% is a safety smell: check the live eval repo
   each graph node, tokens, cost, model and latency. Saved views: cost per day, p95 latency, escalations by
   reason, provider and fallback usage.
 - **Gradio UI** (`/`): recent verdicts, escalation queue, retrieval inspector (what the agent sees for a query).
-- **GitHub Actions**: CI eval summary per PR; the `live-evals` artifact gives weekly model quality.
+- **GitHub Actions**: CI eval summary per PR; the `live-evals` artifact gives model quality per deploy and per week.
 - **Logs:** structured JSON on stderr (`az containerapp logs show -n verdict-agent -g verdict-agent-rg --follow`; stdout is reserved for CLI output), correlated by `verdict_id`.
 
 ## Alerts and responses
@@ -40,7 +40,7 @@ coverage. An escalation rate near 0% is a safety smell: check the live eval repo
 | Budget exhausted | daily spend >= `DAILY_BUDGET_USD` | Expected protection. Verdicts continue on the heuristic provider, which only escalates (requests with `"allow_fallback": false` escalate without it). Raise the budget only if the spend is legitimate |
 | Fallback rate high | > 20% of verdicts on fallback provider in 1 h | Provider incident or bad key; see 429/529 below |
 | Escalation rate spike | > 2x weekly baseline | Check provider and model, budget fallback, KB loss after restart |
-| Live evals failing | any gate red | Block model or prompt changes; compare the report with the previous artifact |
+| Live evals failing | any gate red | The deploy is blocked; see "Live evals block a deploy" |
 | p95 latency | > 30 s for 15 min | Provider slowness; lower `LLM_TIMEOUT_S` or switch to the fallback model |
 
 ## Common incidents
@@ -73,6 +73,17 @@ uploaded at runtime and ADRs written by resolved escalations are lost.
 2. Permanent fix: set `QDRANT_URL`/`QDRANT_API_KEY` to a Qdrant Cloud free cluster, and commit important ADRs
    to `knowledge/` in Git.
 
+### Live evals block a deploy
+1. Open the run summary or the `eval-report-live-*` artifact: which gate, which case ids.
+2. `fallbacks == 0` failed: the provider rate-limited or failed, the model was not measured. Check the
+   provider status and quota, then re-run the failed job.
+3. A quality gate failed on one case: re-run once (model variance). Fails again, or a false approval:
+   treat it as a regression of the merged commit, compare with the previous artifact, fix in a new PR.
+4. Fails on the weekly run with no new commit: the provider changed the model behind the alias. Pin
+   `GOOGLE_MODEL` / `ANTHROPIC_MODEL` to the last good version.
+5. Provider down and a fix must ship: manual deploy with `skip_live_evals` (noted in the run summary), then
+   run the live evals as soon as the provider is back.
+
 ### Unexpected approvals
 Treat this as a safety incident. Set `MIN_CONFIDENCE=0.95` (approves almost nothing), or have callers switch
 to shadow mode. Add the case to `tests/evals/golden.json`, fix it, and prove the fix with the eval gate.
@@ -95,7 +106,7 @@ own URL before traffic moves, and the previous revision stays active.
 
 | Secret | Where | How |
 | --- | --- | --- |
-| `ANTHROPIC_API_KEY` / `GOOGLE_API_KEY` | Container App secrets (+ GitHub secret for live evals) | Create a new key, `az containerapp secret set`, restart the revision, verify with a verdict, then revoke the old key |
+| `ANTHROPIC_API_KEY` / `GOOGLE_API_KEY` | Container App secrets (+ `live-evals` environment secret, a separate key) | Create a new key, `az containerapp secret set`, restart the revision, verify with a verdict, then revoke the old key |
 | `VERDICT_API_KEYS` | Container App secret | Add the new key alongside the old (comma-separated), migrate callers, then remove the old key |
 | Azure deploy identity | Entra app + federated credential (OIDC) | Nothing to rotate: no stored secret. To revoke, delete the federated credential |
 | `LANGFUSE_*` | Container App secrets | Rotate in Langfuse project settings, update, restart |

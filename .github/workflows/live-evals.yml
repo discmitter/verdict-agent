@@ -1,31 +1,47 @@
 name: Live evals
 
-# Measures real model quality. Offline CI only gates the pipeline and guardrails (heuristic provider).
-# Costs cents per run (18 English + 11 Polish cases) and is capped by DAILY_BUDGET_USD.
+# Measures real model quality: the golden set (18 English + 11 Polish cases) through the real provider.
+# Offline CI only gates the pipeline and guardrails (heuristic provider). Runs:
+#   - before every deploy of main (called by deploy-azure.yml): a failing gate blocks the deploy;
+#   - weekly, because a provider can change the model behind an alias (e.g. gemini-flash-lite-latest);
+#   - on demand.
+# LLM keys are secrets of the `live-evals` environment, which only main may use: a workflow edited on a PR
+# branch never reads them. Costs cents per run and is capped by DAILY_BUDGET_USD.
 on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to evaluate
+        type: string
+        required: true
+      provider:
+        description: LLM provider (auto = the LIVE_EVAL_PROVIDER variable, else the one with a key)
+        type: string
+        default: auto
   workflow_dispatch:
     inputs:
       provider:
-        description: LLM provider to evaluate
+        description: LLM provider (auto = the LIVE_EVAL_PROVIDER variable, else the one with a key)
         type: choice
-        options: [anthropic, google]
-        default: anthropic
+        options: [auto, google, anthropic]
+        default: auto
   schedule:
     - cron: "0 6 * * 1" # Mondays 06:00 UTC
 
 permissions:
   contents: read
 
-concurrency:
-  group: live-evals
-  cancel-in-progress: false
-
 jobs:
   live-evals:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    environment: live-evals
+    # One run at a time: parallel runs would share a free tier's requests-per-minute limit.
+    concurrency:
+      group: live-evals
+      cancel-in-progress: false
     env:
-      LLM_PROVIDER: ${{ inputs.provider || 'anthropic' }}
+      REQUESTED_PROVIDER: ${{ (inputs.provider != 'auto' && inputs.provider) || vars.LIVE_EVAL_PROVIDER || '' }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
       LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
@@ -33,28 +49,42 @@ jobs:
       EMBEDDING_BACKEND: fastembed
       DAILY_BUDGET_USD: "3"
       VERDICT_EVAL_LIVE: "1"
-      # Gemini's free tier allows ~15 requests a minute and a verdict makes two calls. A rate-limited case
-      # falls back to the offline model and fails the "fallbacks == 0" gate, so pace the free tier.
-      VERDICT_EVAL_PACE_S: ${{ (inputs.provider || 'anthropic') == 'google' && '10' || '0' }}
       UV_PYTHON: "3.12"
     steps:
-      - name: Check provider secret
+      - name: Choose provider
         id: guard
         shell: bash
         run: |
-          if [ "$LLM_PROVIDER" = "google" ]; then key="$GOOGLE_API_KEY"; name=GOOGLE_API_KEY
-          else key="$ANTHROPIC_API_KEY"; name=ANTHROPIC_API_KEY; fi
-          if [ -z "$key" ]; then
-            echo "::notice title=Live evals skipped::Secret $name is not configured."
-            echo "### Live evals skipped: secret \`$name\` is not configured." >> "$GITHUB_STEP_SUMMARY"
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
+          provider="$REQUESTED_PROVIDER"
+          if [ -z "$provider" ]; then
+            if [ -n "$GOOGLE_API_KEY" ]; then provider=google
+            elif [ -n "$ANTHROPIC_API_KEY" ]; then provider=anthropic; fi
           fi
+          case "$provider" in
+            google) key="$GOOGLE_API_KEY"; name=GOOGLE_API_KEY ;;
+            anthropic) key="$ANTHROPIC_API_KEY"; name=ANTHROPIC_API_KEY ;;
+            "")
+              # Nothing configured (e.g. a fork running keyless): skip, and a deploy goes ahead without the gate.
+              echo "::notice title=Live evals skipped::No LLM key in the live-evals environment."
+              echo "### Live evals skipped: no \`GOOGLE_API_KEY\` or \`ANTHROPIC_API_KEY\` in the \`live-evals\` environment." >> "$GITHUB_STEP_SUMMARY"
+              echo "run=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            *) echo "::error title=Live evals::Unknown provider '$provider'."; exit 1 ;;
+          esac
+          if [ -z "$key" ]; then
+            # A provider was asked for by name: a missing key fails instead of silently skipping the deploy gate.
+            echo "::error title=Live evals::$provider was requested but $name is not set in the live-evals environment."
+            exit 1
+          fi
+          echo "LLM_PROVIDER=$provider" >> "$GITHUB_ENV"
+          # Gemini's free tier allows ~15 requests a minute and a verdict makes two calls. A rate-limited case
+          # falls back to the offline model and fails the "fallbacks == 0" gate, so pace the free tier.
+          if [ "$provider" = google ]; then echo "VERDICT_EVAL_PACE_S=10" >> "$GITHUB_ENV"; fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
 
       - if: steps.guard.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
       - if: steps.guard.outputs.run == 'true'
