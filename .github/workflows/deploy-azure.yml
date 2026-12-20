@@ -3,7 +3,9 @@ name: Deploy to Azure Container Apps
 # GitHub is the source of truth. After CI is green on main:
 #   1. build the image and push it to GHCR, tagged with the commit SHA (free for public repos);
 #      in parallel, run the live evals (live-evals.yml) on the same commit with the real model: a failing
-#      gate stops here, so a change that makes the model approve what it should escalate never deploys;
+#      gate stops here, so a change that makes the model approve what it should escalate never deploys.
+#      With the repository variable LIVE_EVALS_ON_MERGE=false a merge only builds the image: no live evals,
+#      no deploy. A manual run then evaluates and deploys the batch once;
 #   2. if Azure is configured, wait for a human to approve the `production` environment, then blue/green:
 #      create a new revision with 0 % traffic, smoke-test it on its own URL, then move 100 % of traffic to
 #      it. A failing revision never receives users (zero downtime).
@@ -82,10 +84,17 @@ jobs:
           done
           echo "run=true" >> "$GITHUB_OUTPUT"
 
+      - name: Note when merges do not deploy
+        if: github.event_name == 'workflow_run' && vars.LIVE_EVALS_ON_MERGE == 'false'
+        run: |
+          echo "::notice title=Live evals and deploy skipped::LIVE_EVALS_ON_MERGE=false. Run this workflow manually to evaluate and deploy."
+          echo "### Image only: LIVE_EVALS_ON_MERGE=false, so no live evals and no deploy for this merge." >> "$GITHUB_STEP_SUMMARY"
+
   live-evals:
     if: >-
       (github.event_name == 'workflow_dispatch' && !inputs.skip_live_evals) ||
-      (github.event.workflow_run.conclusion == 'success' &&
+      (vars.LIVE_EVALS_ON_MERGE != 'false' &&
+       github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main')
     # Read-only: the evals get no package or Azure token, only the keys of the `live-evals` environment.
@@ -98,7 +107,8 @@ jobs:
 
   deploy:
     needs: [build, live-evals]
-    # The live evals must pass. They may be missing only when a maintainer skipped them on a manual run.
+    # The live evals must pass. They may be missing only when a maintainer skipped them on a manual run;
+    # when LIVE_EVALS_ON_MERGE=false skips them on a merge, the deploy is skipped too.
     if: >-
       !cancelled() && needs.build.result == 'success' && needs.build.outputs.azure == 'true' &&
       (needs.live-evals.result == 'success' ||

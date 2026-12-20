@@ -74,6 +74,11 @@ it rolls the app blue/green. Approve in
 Manual deploy: **Actions → Deploy to Azure Container Apps → Run workflow** (tick `skip_live_evals` only when
 the provider is down and the fix cannot wait).
 
+Merging a batch of PRs and deploying once at the end: `gh variable set LIVE_EVALS_ON_MERGE --body false`.
+Each merge then only builds its image (no live evals, no deploy waiting for approval); the manual run at the
+end runs the live evals on the head of `main` and deploys it. Delete the variable (or set `true`) to gate
+every merge again.
+
 ### Pull requests get a preview
 
 `preview.yml` builds every same-repo PR and deploys it as a labelled revision with 0 % production traffic; the
@@ -155,7 +160,8 @@ gh variable set LIVE_EVAL_PROVIDER --body google --repo <owner>/<repo>  # option
 
 Without any key the workflow skips with a notice and deploys go ahead ungated. `LIVE_EVAL_PROVIDER` picks the
 provider when both keys are set, and makes the gate mandatory: if its key goes missing, the deploy is
-blocked instead of silently skipping the evals.
+blocked instead of silently skipping the evals. `LIVE_EVALS_ON_MERGE=false` skips the evals on merges and
+the deploy with them; manual deploys and the weekly run still evaluate.
 
 ## Running locally (Windows / macOS / Linux)
 
