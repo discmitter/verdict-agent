@@ -1,4 +1,4 @@
-"""Gradio control plane: hero · Try it · Knowledge · Escalations.
+"""Gradio control plane: hero · Try it · Knowledge · Escalations · Stats.
 
 Calls the engine in-process because it runs inside the same container. Reads and evaluations are open (per-IP
 cooldown + daily budget protect the public demo); anything that WRITES to the shared knowledge base (Markdown
@@ -26,17 +26,25 @@ from app.ui.render import (
     empty_outputs,
     error_stamp,
     friendly_model,
+    how_label,
     inbox_rows,
     kb_rows,
     kb_summary,
     pending_stamp,
     placeholder_stamp,
+    render_agreement,
+    render_badge,
+    render_details,
     render_escalation,
     render_hero,
     render_kb_stats,
+    render_stats_summary,
     render_verdict,
     scope_choices,
     search_rows,
+    stats_rows,
+    tool_rows,
+    trace_rows,
 )
 from app.ui.samples import (
     INTEGRATION_NOTE,
@@ -173,6 +181,8 @@ def build_ui(
                 load_inbox, inbox_view = _inbox_tab(
                     engine_factory, limiter, keys_factory, writeback_factory()
                 )
+            with gr.Tab("Stats", id="stats") as stats_tab:
+                load_stats, stats_view = _stats_tab(engine_factory)
 
         def load_kb() -> tuple[Any, ...]:
             return kb_outputs(engine_factory().document_stats())
@@ -185,6 +195,7 @@ def build_ui(
         demo.load(load_page, outputs=[hero, scope_pick, *kb_view], show_progress="hidden", **PRIVATE)
         kb_tab.select(load_kb, outputs=kb_view, **PRIVATE)
         inbox_tab.select(load_inbox, outputs=inbox_view, **PRIVATE)  # auto-load, newest open item preselected
+        stats_tab.select(load_stats, outputs=stats_view, **PRIVATE)
     return demo
 
 
@@ -511,3 +522,104 @@ def _inbox_tab(
         resolve, inputs=[selected, option, note, resolve_key], outputs=outcome, **PRIVATE
     ).success(load_inbox, outputs=inbox_view, **PRIVATE)
     return load_inbox, inbox_view
+
+
+RECENT_VERDICTS = 50
+SUMMARY_WINDOW = 1_000
+STATS_NOTE = (
+    "Read-only totals over the stored verdicts (already PII-redacted). The same data comes from "
+    "`GET /api/v1/verdicts` and `GET /api/v1/verdicts/stats`, see [API docs](/docs)."
+)
+
+
+def _stats_tab(engine_factory: EngineFactory) -> tuple[Callable[[], Any], list[Any]]:
+    """Returns (async loader, components it refreshes); build_ui runs the loader when the tab is selected."""
+    with gr.Row(equal_height=True):
+        gr.Markdown(STATS_NOTE)
+        refresh = gr.Button("Refresh", variant="secondary", size="sm", scale=0, min_width=96)
+    summary_html = gr.HTML('<div class="va-stats">Loading…</div>')
+    gr.Markdown("**Agreement with humans** — from feedback recorded on verdicts")
+    agreement_html = gr.HTML()
+    ids = gr.State([])
+    table = gr.Dataframe(
+        headers=[
+            "time",
+            "mode",
+            "title",
+            "decision",
+            "risk",
+            "conf.",
+            "model",
+            "latency",
+            "cost",
+            "feedback",
+        ],
+        label=f"Recent verdicts (newest {RECENT_VERDICTS}) · click a row to see how it decided",
+        interactive=False,
+        wrap=True,
+        column_widths=["9%", "10%", "23%", "11%", "8%", "6%", "11%", "7%", "7%", "8%"],
+        elem_classes=["va-table", "va-wide"],
+    )
+    with gr.Row(equal_height=True):
+        lookup = gr.Textbox(
+            label="Verdict id", max_length=64, scale=4, placeholder="id from the API or the table"
+        )
+        open_btn = gr.Button("Open", variant="secondary", scale=0, min_width=96)
+    badge = gr.HTML()
+    details = gr.Markdown()
+    with gr.Accordion(how_label(), open=False) as how:
+        tool_calls = gr.Dataframe(headers=["tool", "args", "result"], label="Tool calls", wrap=True)
+        trace = gr.Dataframe(headers=["node", "status", "ms", "detail"], label="Trace", wrap=True)
+
+    async def load_stats() -> tuple[Any, ...]:
+        engine = await asyncio.to_thread(engine_factory)
+
+        def read() -> tuple[Any, ...]:  # three SQLite reads, off the event loop
+            verdicts = engine.list_verdicts(limit=RECENT_VERDICTS)
+            return engine.verdict_summary(SUMMARY_WINDOW), engine.feedback_stats(), verdicts
+
+        summary, agreement, verdicts = await asyncio.to_thread(read)
+        return (
+            render_stats_summary(summary),
+            render_agreement(agreement),
+            [v.id for v in verdicts],
+            stats_rows(verdicts),
+        )
+
+    def on_row(row_ids: list[str], evt: gr.SelectData) -> Any:
+        row = evt.index[0] if isinstance(evt.index, (list, tuple)) else evt.index
+        if not isinstance(row, int) or not 0 <= row < len(row_ids):
+            return gr.update()
+        return row_ids[row]
+
+    async def show(verdict_id: str | None) -> tuple[Any, ...]:
+        wanted = (verdict_id or "").strip()[:64]
+        if not wanted:
+            return "", "", gr.update(label=how_label()), [], []
+        engine = await asyncio.to_thread(engine_factory)
+        verdict = await asyncio.to_thread(engine.get_verdict, wanted)
+        if verdict is None:
+            return (
+                error_stamp("Not found", "No stored verdict has this id."),
+                "",
+                gr.update(label=how_label()),
+                [],
+                [],
+            )
+        return (
+            render_badge(verdict),
+            render_details(verdict),
+            gr.update(label=how_label(verdict)),
+            tool_rows(verdict),
+            trace_rows(verdict),
+        )
+
+    stats_view = [summary_html, agreement_html, ids, table]
+    detail = [badge, details, how, tool_calls, trace]
+    refresh.click(load_stats, outputs=stats_view, **PRIVATE)
+    table.select(on_row, inputs=ids, outputs=lookup, **PRIVATE).then(
+        show, inputs=lookup, outputs=detail, **PRIVATE
+    )
+    open_btn.click(show, inputs=lookup, outputs=detail, **PRIVATE)
+    lookup.submit(show, inputs=lookup, outputs=detail, **PRIVATE)
+    return load_stats, stats_view

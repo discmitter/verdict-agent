@@ -10,7 +10,15 @@ from typing import Any
 import gradio as gr
 
 from app.core.scopes import scope_tree
-from app.schemas import Citation, DocumentStats, VerdictResult
+from app.schemas import (
+    AgreementStats,
+    Citation,
+    Decision,
+    DocumentStats,
+    FeedbackStats,
+    VerdictResult,
+    VerdictSummary,
+)
 from app.ui.theme import BRAND_GLYPH
 
 REPO_URL = "https://github.com/discmitter/verdict-agent"
@@ -189,16 +197,22 @@ def how_label(v: VerdictResult | None = None) -> str:
     return f"How it decided · {len(v.trace)} steps · {format_latency(v.latency_ms)}"
 
 
+def tool_rows(v: VerdictResult) -> list[list[Any]]:
+    return [[t.name, json.dumps(t.args, default=str)[:200], t.result_summary[:300]] for t in v.tool_calls]
+
+
+def trace_rows(v: VerdictResult) -> list[list[Any]]:
+    return [[s.node, s.status, round(s.duration_ms, 1), s.detail[:200]] for s in v.trace]
+
+
 def render_verdict(v: VerdictResult, configured_provider: str | None = None) -> tuple[Any, ...]:
     """Outputs in UI order: stamp, details, how-it-decided label, tools, trace, PR comment, ADR, raw JSON."""
-    tools = [[t.name, json.dumps(t.args, default=str)[:200], t.result_summary[:300]] for t in v.tool_calls]
-    trace = [[s.node, s.status, round(s.duration_ms, 1), s.detail[:200]] for s in v.trace]
     return (
         render_badge(v, configured_provider),
         render_details(v),
         gr.update(label=how_label(v)),
-        tools,
-        trace,
+        tool_rows(v),
+        trace_rows(v),
         v.pr_comment_markdown,
         v.adr_markdown or "",
         json.loads(v.model_dump_json()),
@@ -310,3 +324,120 @@ def render_escalation(v: VerdictResult) -> str:
     if v.resolution:
         lines += ["", f"**Resolved:** {v.resolution.chosen_option} by {v.resolution.resolved_by}"]
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- stats tab
+
+
+def _pct(rate: float | None) -> str:
+    return "—" if rate is None else f"{rate:.0%}"
+
+
+def _usd(amount: float | None) -> str:
+    return "—" if amount is None else f"${amount:.4f}"
+
+
+def _card(label: str, value: str, sub: str = "", css: str = "") -> str:
+    sub_html = f'<div class="sub">{html.escape(sub)}</div>' if sub else ""
+    return (
+        f'<div class="va-card {css}"><div class="label">{html.escape(label)}</div>'
+        f'<div class="value">{html.escape(value)}</div>{sub_html}</div>'
+    )
+
+
+def model_mix(models: dict[str, int]) -> str:
+    """{'google/gemini-…': 12, 'heuristic/heuristic': 3} -> 'Gemini Flash-Lite 12 · offline demo model 3'."""
+    named: dict[str, int] = {}
+    for key, count in models.items():
+        provider, _, model = key.partition("/")
+        label = friendly_model(provider, model)
+        named[label] = named.get(label, 0) + count
+    return " · ".join(f"{label} {count}" for label, count in sorted(named.items(), key=lambda kv: -kv[1]))
+
+
+EMPTY_STATS = (
+    '<div class="va-stats">No verdicts yet — run a sample on <strong>Try it</strong>, then refresh.</div>'
+)
+
+
+def render_stats_summary(summary: VerdictSummary) -> str:
+    """Summary cards: volume, decisions, latency, metered cost, models and fallbacks."""
+    if not summary.verdicts:
+        return EMPTY_STATS
+    d = summary.decisions
+    scope = f"the most recent {summary.window:,}" if summary.verdicts >= summary.window else "all stored"
+    p50 = "—" if summary.latency_p50_ms is None else format_latency(summary.latency_p50_ms)
+    p95 = "—" if summary.latency_p95_ms is None else format_latency(summary.latency_p95_ms)
+    escalated = f"{_pct(summary.escalation_rate)} to a human"
+    cards = [
+        _card("Verdicts", f"{summary.verdicts:,}", scope),
+        _card("Approved", f"{d[Decision.APPROVED]:,}", css="approved"),
+        _card("Rejected", f"{d[Decision.REJECTED]:,}", css="rejected"),
+        _card("Escalated", f"{d[Decision.ESCALATED]:,}", escalated, css="escalated"),
+        _card("Latency p50", p50, f"p95 {p95}"),
+        _card("Metered cost", _usd(summary.cost_total_usd), f"avg {_usd(summary.cost_avg_usd)} per verdict"),
+        _card("Fallbacks", f"{summary.fallbacks:,}", "answered by the offline model"),
+    ]
+    models = html.escape(model_mix(summary.models))
+    return (
+        f'<div class="va-cards">{"".join(cards)}</div>'
+        f'<div class="va-stats"><span class="sub">Models: {models}</span></div>'
+    )
+
+
+FEEDBACK_HOWTO = (
+    "<strong>No feedback yet.</strong> Record whether the human agreed with a verdict: "
+    "<code>POST /api/v1/verdicts/{id}/feedback</code>, <code>verdict feedback &lt;id&gt; agree</code> "
+    "(or <code>override</code>), or the MCP tool <code>record_feedback</code>."
+)
+
+
+def _agreement_table(title: str, groups: list[tuple[str, AgreementStats]]) -> str:
+    cells = "".join(
+        f"<tr><td>{html.escape(name)}</td><td>{_pct(a.agreement_rate)}</td>"
+        f"<td>{a.agree} / {a.agree + a.override}</td></tr>"
+        for name, a in groups
+        if a.verdicts
+    )
+    return (
+        f'<table class="va-agree"><thead><tr><th>{html.escape(title)}</th><th>agreement</th>'
+        f"<th>agree / rated</th></tr></thead><tbody>{cells}</tbody></table>"
+    )
+
+
+def render_agreement(stats: FeedbackStats) -> str:
+    """Agreement rate overall, per decision and per risk level; an empty state explains how to record it."""
+    overall = stats.overall
+    rated = overall.agree + overall.override
+    if not rated:
+        return f'<div class="va-stats va-empty">{FEEDBACK_HOWTO}</div>'
+    cards = [
+        _card("Agreement", _pct(overall.agreement_rate), "humans agreed with the verdict"),
+        _card("Rated", f"{rated:,}", f"{overall.without_feedback:,} without feedback"),
+        _card("Overridden", f"{overall.override:,}", "humans decided otherwise"),
+    ]
+    by_decision = [(d.value, a) for d, a in stats.by_decision.items()]
+    by_risk = [(r.value, a) for r, a in stats.by_risk_level.items()]
+    return (
+        f'<div class="va-cards">{"".join(cards)}</div><div class="va-agree-grid">'
+        f"{_agreement_table('decision', by_decision)}{_agreement_table('risk', by_risk)}</div>"
+    )
+
+
+def stats_rows(verdicts: list[VerdictResult]) -> list[list[Any]]:
+    """Recent verdicts table. Plain-text cells: the Dataframe shows them as text, never as HTML."""
+    return [
+        [
+            v.created_at.strftime("%m-%d %H:%M"),  # the id stays in a gr.State for row selection
+            MODE_LABELS.get(v.mode.value, v.mode.value),
+            v.title,
+            v.decision.value,
+            v.risk_level.value,
+            f"{v.confidence:.0%}",
+            friendly_model(v.usage.provider, v.usage.model),
+            format_latency(v.latency_ms),
+            v.usage.cost_label(),
+            v.feedback.outcome if v.feedback else "—",
+        ]
+        for v in verdicts
+    ]

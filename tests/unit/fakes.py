@@ -20,6 +20,7 @@ from app.schemas import (
     RiskLevel,
     VerdictFeedback,
     VerdictResult,
+    VerdictSummary,
     WorkItemContext,
 )
 
@@ -145,6 +146,23 @@ class FakeEngine:
         )
         self.verdicts[verdict_id] = verdict.model_copy(update={"feedback": recorded})
         return self.verdicts[verdict_id]
+
+    def verdict_summary(self, window: int = 1_000) -> VerdictSummary:
+        recent = list(self.verdicts.values())[-window:]
+        return VerdictSummary.from_rows(
+            (
+                (
+                    v.decision,
+                    v.latency_ms,
+                    v.usage.cost_usd,
+                    v.usage.provider,
+                    v.usage.model,
+                    v.usage.fallback_reason is not None,
+                )
+                for v in recent
+            ),
+            window=window,
+        )
 
     def feedback_stats(self) -> FeedbackStats:
         return FeedbackStats.from_counts(

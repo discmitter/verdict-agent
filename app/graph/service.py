@@ -38,6 +38,7 @@ from app.schemas import (
     Usage,
     VerdictFeedback,
     VerdictResult,
+    VerdictSummary,
     WorkItemContext,
 )
 
@@ -258,6 +259,9 @@ class GraphVerdictEngine:
 
     def feedback_stats(self) -> FeedbackStats:
         return self.verdicts.feedback_stats()
+
+    def verdict_summary(self, window: int = 1_000) -> VerdictSummary:
+        return self.verdicts.summary(window)
 
     def _write_back(self, verdict: VerdictResult, adr_id: str, adr: str) -> tuple[str | None, str | None]:
         """Index the ruling (a rule document, ADR-A12) and persist it. Returns (indexed source, file path)."""
