@@ -28,8 +28,18 @@ from app.core.options import resolve_choice
 from app.core.redaction import PIIRedactor, merge_counts
 from app.graph import markdown, prompts
 from app.graph.tools import KnowledgeToolKit, diff_files, path_query
-from app.rag.store import KnowledgeStore, cap_per_source, dedupe_citations
-from app.schemas import Citation, Decision, Mode, RiskLevel, ToolCallRecord, TraceStep, Usage, WorkItemContext
+from app.rag.store import KnowledgeStore, cap_per_source
+from app.schemas import (
+    Citation,
+    Decision,
+    Mode,
+    QueryKind,
+    RiskLevel,
+    ToolCallRecord,
+    TraceStep,
+    Usage,
+    WorkItemContext,
+)
 
 log = get_logger(__name__)
 MAX_CITATIONS = 6
@@ -38,6 +48,7 @@ MAX_BACKGROUND = 4  # context-layer passages: own search, own limit, so they nev
 MAX_CITATIONS_UPFRONT = 8
 MAX_PATH_QUERIES = 3
 MAX_UPFRONT_TOOLS = 6
+QUERY_ORDER: tuple[QueryKind, ...] = ("question", "options", "tool", "path", "context")
 
 
 class GraphState(TypedDict, total=False):
@@ -133,12 +144,45 @@ def _tool_names(results: list[ToolResult]) -> str:
     return ", ".join(r.name for r in results) or "no tools"
 
 
+def tag(citations: list[Citation], kind: QueryKind) -> list[Citation]:
+    """Record which query found these citations (ADR-A24)."""
+    return [c.model_copy(update={"matched_by": _kinds({*c.matched_by, kind})}) for c in citations]
+
+
+def _kinds(kinds: set[QueryKind]) -> list[QueryKind]:
+    return [k for k in QUERY_ORDER if k in kinds]
+
+
+def _rank(c: Citation) -> tuple[bool, float]:
+    # What the question matched first, then score. Scores of different queries are not comparable (a
+    # long context query scores higher than a short question), so they only order citations of one tier.
+    return (not c.answers_question(), -c.score)
+
+
+def merge_provenance(citations: list[Citation]) -> list[Citation]:
+    """One citation per passage, carrying every query that found it, ranked by `_rank`. A passage found by
+    the question keeps the question's score, so the shown score says how well it answers the question."""
+    merged: dict[tuple[str, str], Citation] = {}
+    for c in citations:
+        key = (c.source, c.heading)
+        # A short rule is cited whole (ADR-A21): the same document under two headings is one passage.
+        if c.snippet:
+            key = next((k for k, m in merged.items() if (m.source, m.snippet) == (c.source, c.snippet)), key)
+        old = merged.get(key)
+        if old is None:
+            merged[key] = c
+            continue
+        best = min(old, c, key=_rank)
+        merged[key] = best.model_copy(update={"matched_by": _kinds({*old.matched_by, *c.matched_by})})
+    return sorted(merged.values(), key=_rank)
+
+
 def merge_citations(
     *groups: list[Citation], limit: int = MAX_CITATIONS, per_source: int | None = None
 ) -> list[Citation]:
-    """Best citations first, at most `per_source` from one document: one long file with many headings
-    cannot take every slot from the other documents that matched."""
-    return cap_per_source(dedupe_citations([c for group in groups for c in group]), per_source)[:limit]
+    """What the question matched first, then the best scores; at most `per_source` from one document, so
+    one long file with many headings cannot take every slot from the other documents that matched."""
+    return cap_per_source(merge_provenance([c for group in groups for c in group]), per_source)[:limit]
 
 
 def _file_name(source: str) -> str:
@@ -146,9 +190,26 @@ def _file_name(source: str) -> str:
 
 
 def select_citations(citations: list[Citation], cited_sources: list[str]) -> list[Citation]:
+    """The rules the model cited; when it named none, the ones that answer the question."""
     wanted = {_file_name(s) for s in cited_sources}
     chosen = [c for c in citations if _file_name(c.source) in wanted]
-    return (chosen or citations)[:5]
+    answering = [c for c in citations if c.answers_question()]
+    return (chosen or answering or citations)[:5]
+
+
+def context_only_sources(citations: list[Citation]) -> list[str]:
+    """Rule documents that only the request's context (not the question) led to."""
+    answering = {c.source for c in citations if c.answers_question()}
+    return sorted({c.source for c in citations if c.source not in answering})
+
+
+def context_only_basis(cited_sources: list[str], citations: list[Citation]) -> list[str]:
+    """Rules the model named as its basis that only the context led to, when it named no rule the question
+    matched: the shared context, not the question, would ground the decision."""
+    wanted = {_file_name(s) for s in cited_sources}
+    if wanted & {_file_name(c.source) for c in citations if c.answers_question()}:
+        return []
+    return [s for s in context_only_sources(citations) if _file_name(s) in wanted]
 
 
 def truncation_note(state: GraphState) -> str:
@@ -248,13 +309,14 @@ class VerdictNodes:
 
     async def retrieve_context(self, state: GraphState) -> dict[str, Any]:
         upfront = not self.model.supports_tools  # no investigate step will follow: gather everything now
-        queries = [
-            f"{state['title']}. {state['question']}",
-            " ".join(state["options"]),
-            state["context"][: self.settings.retrieval_query_chars],
-            *([path_query(f) for f in diff_files(state["context"])[:MAX_PATH_QUERIES]] if upfront else []),
+        paths = [path_query(f) for f in diff_files(state["context"])[:MAX_PATH_QUERIES]] if upfront else []
+        queries: list[tuple[QueryKind, str]] = [
+            ("question", f"{state['title']}. {state['question']}"),
+            ("options", " ".join(state["options"])),
+            ("context", state["context"][: self.settings.retrieval_query_chars]),
         ]
-        queries = [q for q in queries if q.strip()]
+        queries += [("path", q) for q in paths]
+        queries = [(kind, q) for kind, q in queries if q.strip()]
         scopes = state.get("scopes", [])
         context_scopes = state["ctx"].context_scopes
         # Embedding (ONNX) + Qdrant are blocking: keep them off the event loop.
@@ -262,28 +324,34 @@ class VerdictNodes:
         excluded = await asyncio.to_thread(self.store.matching_sources, state["ctx"].exclude_sources)
         # Two searches with their own limits: a large context layer cannot push the rules out of the top-k.
         rules = [
-            await asyncio.to_thread(
-                self.store.search,
-                q,
-                k=self.settings.retrieval_k,
-                scopes=scopes,
-                exclude=excluded,
-                layer="rule",
-                per_source=self._per_source,
+            tag(
+                await asyncio.to_thread(
+                    self.store.search,
+                    q,
+                    k=self.settings.retrieval_k,
+                    scopes=scopes,
+                    exclude=excluded,
+                    layer="rule",
+                    per_source=self._per_source,
+                ),
+                kind,
             )
-            for q in queries
+            for kind, q in queries
         ]
         background = [
-            await asyncio.to_thread(
-                self.store.search,
-                q,
-                k=3,
-                scopes=context_scopes,
-                exclude=excluded,
-                layer="context",
-                per_source=self._per_source,
+            tag(
+                await asyncio.to_thread(
+                    self.store.search,
+                    q,
+                    k=3,
+                    scopes=context_scopes,
+                    exclude=excluded,
+                    layer="context",
+                    per_source=self._per_source,
+                ),
+                kind,
             )
-            for q in (queries if context_scopes else [])
+            for kind, q in (queries if context_scopes else [])
         ]
         citations = merge_citations(
             *rules, limit=MAX_CITATIONS_UPFRONT if upfront else MAX_CITATIONS, per_source=self._per_source
@@ -295,13 +363,16 @@ class VerdictNodes:
             citations = tools.pop("citations")
         top = f"top: {citations[0].source} ({citations[0].score:.2f})" if citations else "no grounding"
         where = f"scopes: {', '.join(scopes)}" if scopes else "whole knowledge base"
+        answering = sum(c.answers_question() for c in citations)
+        context_only = context_only_sources(citations)
         return {
             "citations": citations,
             "unknown_scopes": unknown,
             "excluded_sources": excluded,
             "background": context_used,
             **tools,
-            "_detail": f"{len(citations)} citation(s); {top}; {where}"
+            "_detail": f"{len(citations)} citation(s), {answering} for the question; {top}; {where}"
+            + (f"; only via the context: {_shorten_list(context_only)}" if context_only else "")
             + (f"; unknown scope(s): {', '.join(unknown)}" if unknown else "")
             + (f"; {len(context_used)} context passage(s)" if context_scopes else "")
             + (f"; excluded {len(excluded)} document(s)" if excluded else "")
@@ -320,12 +391,13 @@ class VerdictNodes:
 
     def _tool_citations(self, results: list[ToolResult]) -> list[Citation]:
         """Tool evidence that may ground a verdict: rule layer only, above the retrieval threshold."""
-        return [
+        found = [
             c
             for r in results
             for c in r.citations
             if c.score >= self.store.min_score and c.authority == "rule"
         ]
+        return tag(found, "tool")
 
     async def _upfront_tools(self, state: GraphState) -> dict[str, Any]:
         """The deterministic tool plan plus a local diff_stats, for a model that cannot call tools."""
@@ -409,7 +481,8 @@ class VerdictNodes:
             reasons.append(f"changes agent instructions or tooling: {_shorten_list(tooling)}")
         if state.get("unknown_scopes"):
             reasons.append(f"unknown knowledge scope(s): {', '.join(state['unknown_scopes'])}")
-        if not state.get("citations"):
+        citations = state.get("citations", [])
+        if not citations:
             reasons.append(
                 "insufficient grounding: no rule document above the score threshold"
                 + (
@@ -417,6 +490,11 @@ class VerdictNodes:
                     if state.get("background")
                     else ""
                 )
+            )
+        elif not any(c.answers_question() for c in citations):
+            reasons.append(
+                "insufficient grounding: rules matched only through the context "
+                f"({_shorten_list(context_only_sources(citations))}), none for the question"
             )
         if draft is not None:
             if draft.decision == Decision.ESCALATED:
@@ -429,11 +507,14 @@ class VerdictNodes:
                     f"decided by the offline heuristic model{why}, which may only escalate "
                     f"(HEURISTIC_MAY_RESOLVE=false); its recommendation: {draft.decision.value}",
                 )
-            elif basis := background_only_basis(
-                draft.cited_sources, state.get("citations", []), state.get("background", [])
-            ):
+            elif basis := background_only_basis(draft.cited_sources, citations, state.get("background", [])):
                 reasons.append(
                     f"no basis in rules: the model cited only additional context ({', '.join(basis)})"
+                )
+            elif basis := context_only_basis(draft.cited_sources, citations):
+                reasons.append(
+                    "no basis for the question: the model cited only rules matched through the context "
+                    f"({', '.join(basis)})"
                 )
             if draft.risk_level == RiskLevel.HIGH:
                 reasons.append("risk level HIGH")
