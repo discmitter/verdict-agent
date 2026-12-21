@@ -119,7 +119,7 @@ jobs:
       - name: Run eval gate (fastembed)
         run: >-
           uv run pytest -q -rA tests/evals/test_quality_gate.py tests/evals/test_multilingual_retrieval.py
-          tests/evals/test_multilingual_verdicts.py
+          tests/evals/test_multilingual_verdicts.py tests/evals/test_hybrid_retrieval.py
 
       - name: Upload eval report
         if: always()

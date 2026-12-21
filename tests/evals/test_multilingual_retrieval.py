@@ -63,9 +63,9 @@ PL_ON_EN = [
     ),
     ("Bramka płatności zwraca błąd 502. Jaka jest procedura?", {"RUNBOOK-payment-gateway-502.md"}),
 ]
-# A bare pair of library names carries too little meaning for this model in any language (0.34-0.36 against
-# the 0.40 threshold): the question gets no grounding and the verdict escalates. strict: a model that fixes it
-# turns this red, so the limitation is re-measured instead of silently outdated.
+# A bare pair of library names carries too little meaning for the dense model in any language (0.34-0.36
+# against the 0.40 threshold). The lexical side of hybrid retrieval (ADR-A25) matches the library names
+# themselves and lifts ADR-001 over the threshold (0.47-0.49); with RETRIEVAL_MODE=dense they escalate.
 SHORT_QUESTIONS = [
     pytest.param("requests czy httpx?", id="pl"),
     pytest.param("Should we use requests instead of httpx?", id="en"),
@@ -123,7 +123,6 @@ def test_polish_off_topic_question_is_not_grounded_in_english_rules(
     assert hits == [], [(h.source, round(h.score, 2)) for h in hits]
 
 
-@pytest.mark.xfail(strict=True, reason="bare library names score below the threshold in any language")
 @pytest.mark.parametrize("question", SHORT_QUESTIONS)
 def test_bare_library_names_are_grounded(seed_store: KnowledgeStore, question: str) -> None:
     assert "ADR-001-tech-stack.md" in {h.source for h in seed_store.search(question, k=3)}

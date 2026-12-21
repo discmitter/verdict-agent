@@ -303,6 +303,8 @@ def build_engine(
         context_scopes=settings.knowledge_context_scopes,
         snippet_chars=settings.snippet_chars,
         section_chars=settings.section_chars,
+        retrieval_mode=settings.retrieval_mode,
+        lexical_weight=settings.hybrid_lexical_weight,
     )
     in_memory = settings.in_memory
     verdicts = VerdictStore(settings.verdicts_db)

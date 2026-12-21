@@ -106,7 +106,9 @@ def test_chunks_stored_before_layers_count_as_rules() -> None:
     store = _store()
     vector = store._embedder.embed_documents(["legacy retry rule"])[0]
     payload = {"source": "legacy.md", "heading": "Legacy", "text": "legacy retry rule", "index": 0}
-    store._client.upsert(store.collection, points=[qm.PointStruct(id=1, vector=vector, payload=payload)])
+    store._client.upsert(
+        store.collection, points=[qm.PointStruct(id=1, vector={"dense": vector}, payload=payload)]
+    )
     assert [h.source for h in store.search("legacy retry rule", min_score=0.0, layer="rule")] == ["legacy.md"]
     assert store.search("legacy retry rule", min_score=0.0, layer="context") == []
 
