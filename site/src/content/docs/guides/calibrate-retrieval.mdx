@@ -63,18 +63,23 @@ stop it or pass `--in-memory`.
 ## Read the output
 
 ```text
-- How do we drop a column from the customers table without downtime?  [rank 2, score 0.33]
-    1.  0.41  payments/RUNBOOK-payment-gateway-502.md  (RUNBOOK: Payment gateway returns 502 > Fix steps)
-    2.* 0.33  ADR-004-database-migrations.md  (ADR-004: Database schema migrations > Decision > R)
-    3.  0.32  RUNBOOK-db-connection-pool.md  (RUNBOOK: Database connection pool exhausted > Fix )
+- Pule połączeń do bazy są wyczerpane, żądania kończą się timeoutem.  [rank 2, score 0.48]
+    1.  0.50  CODING-STANDARDS.md  (Coding standards > Network calls and reliability)
+    2.* 0.48  RUNBOOK-db-connection-pool.md  (RUNBOOK: Database connection pool exhausted > Symp)
+    3.  0.44  RUNBOOK-memory-leak.md  (RUNBOOK: Memory leak and OOMKilled pods > Escalati)
 ...
-on-topic  (expected doc) n=13  min 0.33  median 0.49  max 0.68
+on-topic  (expected doc) n=13  min 0.40  median 0.52  max 0.83
 off-topic (best hit)     n=5  min 0.04  median 0.09  max 0.17
-suggested EMBEDDING_MIN_SCORE=0.25 (midpoint, margin +0.16); current 0.40
-hit@1 77%  hit@3 100%
+suggested EMBEDDING_MIN_SCORE=0.29 (midpoint, margin +0.23); current 0.35
+hit@1 85%  hit@3 100%
 at the suggestion: coverage 100%  off-topic leaks 0%
-at the current 0.40: coverage 92%  off-topic leaks 0%
+at the current 0.35: coverage 100%  off-topic leaks 0%
 ```
+
+This is the seed knowledge base with its probes (`examples/probes.json`), hybrid retrieval and the default
+model. The suggestion (0.29) is lower than the shipped 0.35 because the shipped value also covers harder
+off-topic questions on other bases, which reached 0.305. On your base, trust your own probes: if the
+off-topic maximum stays far below, a lower threshold grounds more short questions and escalates less.
 
 - **Per probe:** the rank and score of the first expected document (`*` marks it), or `MISS`.
 - **on-topic:** the best score of the expected document per probe. **off-topic:** the best score of

@@ -63,9 +63,9 @@ PL_ON_EN = [
     ),
     ("Bramka płatności zwraca błąd 502. Jaka jest procedura?", {"RUNBOOK-payment-gateway-502.md"}),
 ]
-# A bare pair of library names carries too little meaning for the dense model in any language (0.34-0.36
-# against the 0.40 threshold). The lexical side of hybrid retrieval (ADR-A25) matches the library names
-# themselves and lifts ADR-001 over the threshold (0.47-0.49); with RETRIEVAL_MODE=dense they escalate.
+# A bare pair of library names carries too little meaning for the dense model in any language (0.34-0.36,
+# at the 0.35 threshold). The lexical side of hybrid retrieval (ADR-A25) matches the library names themselves
+# and lifts ADR-001 well over the threshold (0.47-0.49); with RETRIEVAL_MODE=dense they sit on the edge.
 SHORT_QUESTIONS = [
     pytest.param("requests czy httpx?", id="pl"),
     pytest.param("Should we use requests instead of httpx?", id="en"),
