@@ -45,7 +45,9 @@ CLI (verdict ...)          ─┘        redact_pii → retrieve_context → inv
 | `knowledge/` | Seed knowledge base for the demo (ADRs, runbooks, standards) |
 | `tests/unit/` | Deterministic, offline tests (no network, no API keys) |
 | `tests/evals/` | Golden dataset + safety suite — the quality gate |
-| `docs/` | ARCHITECTURE (ADRs, trade-offs), RUNBOOK (handover), DEPLOY |
+| `docs/` | ARCHITECTURE (ADRs, trade-offs), RUNBOOK (handover) |
+| `site/` | User documentation (Astro Starlight, GitHub Pages); reference pages are generated |
+| `scripts/` | `gen_docs.py`: regenerates the site's reference from the code (`--check` in CI) |
 
 ## Non-negotiable rules
 
@@ -92,3 +94,5 @@ uv run verdict evaluate examples/pr_decision.json
 - [ ] Untrusted data redacted before leaving the trust boundary; no secrets logged.
 - [ ] Timeouts, bounded retries and an escalation path for every failure you introduced.
 - [ ] `ruff check` clean. Contract unchanged, or all callers updated.
+- [ ] Settings, schema, CLI, MCP or API changed: `uv run python scripts/gen_docs.py` regenerated the site's
+      reference, and the user-facing pages in `site/` say what changed.

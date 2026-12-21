@@ -1,5 +1,8 @@
 # verdict-agent: operations runbook (handover)
 
+The short version, and the configuration reference, are in the
+[documentation](https://discmitter.github.io/verdict-agent/operations/runbook/).
+
 ## Ownership
 
 | Area | Owner | Notes |
@@ -26,7 +29,7 @@ coverage. An escalation rate near 0% is a safety smell: check the live eval repo
 
 ## Dashboards
 
-- **Tracing backend** (`TRACING_BACKEND`, [OBSERVABILITY.md](OBSERVABILITY.md)): Langfuse (cloud or
+- **Tracing backend** (`TRACING_BACKEND`, [observability guide](https://discmitter.github.io/verdict-agent/guides/observability/)): Langfuse (cloud or
   self-hosted), Phoenix, MLflow or any OTLP collector, with `compose.yaml` profiles for the self-hosted ones.
   One trace per verdict with each graph node and model call, tokens, cost, model and latency. Saved views:
   cost per day, p95 latency, escalations by reason, provider and fallback usage.

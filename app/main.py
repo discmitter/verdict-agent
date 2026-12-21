@@ -88,7 +88,8 @@ def create_app(*, with_ui: bool = True, warm_engine: bool = True) -> FastAPI:
         version=__version__,
         description=(
             "Model-agnostic engineering verdict service: resolves low-risk PR decisions and incident triage "
-            "from a Markdown knowledge base, escalating risky calls to a human. Auth: `X-API-Key` header."
+            "from a Markdown knowledge base, escalating risky calls to a human. Auth: `X-API-Key` header. "
+            "Documentation: https://discmitter.github.io/verdict-agent/"
         ),
         docs_url="/docs",
         redoc_url=None,

@@ -14,11 +14,13 @@ import pytest
 from app.schemas import WorkItemContext
 from app.ui.blocks import PRESETS, build_ui, load_preset, require_write_key
 from app.ui.render import (
+    DOCS_URL,
     friendly_model,
     gate_summary,
     kb_rows,
     kb_summary,
     render_badge,
+    render_hero,
     render_kb_stats,
     render_verdict,
     scope_choices,
@@ -161,3 +163,9 @@ def test_write_handlers_only_output_their_message() -> None:
     for name in ("upload", "resolve"):
         block_fn = next(f for f in demo.fns.values() if getattr(f.fn, "__name__", "") == name)
         assert len(block_fn.outputs) == 1, name
+
+
+def test_hero_links_to_the_documentation_site() -> None:
+    hero = render_hero("offline demo model")
+    assert f'href="{DOCS_URL}"' in hero
+    assert DOCS_URL.startswith("https://") and DOCS_URL.endswith("/")

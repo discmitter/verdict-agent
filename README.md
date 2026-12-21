@@ -8,7 +8,7 @@ It answers from **your** Markdown knowledge base (ADRs, runbooks, coding standar
 low-risk, well-grounded decisions on its own, and **escalates everything risky to a human**, with the options laid
 out, a recommendation and citations.
 
-**Live demo:** [verdict-agent.livelyground-64eb0210.polandcentral.azurecontainerapps.io](https://verdict-agent.livelyground-64eb0210.polandcentral.azurecontainerapps.io) (UI) · [`/docs`](https://verdict-agent.livelyground-64eb0210.polandcentral.azurecontainerapps.io/docs) (OpenAPI)  
+**Documentation:** [discmitter.github.io/verdict-agent](https://discmitter.github.io/verdict-agent/) · **Live demo:** [verdict-agent.livelyground-64eb0210.polandcentral.azurecontainerapps.io](https://verdict-agent.livelyground-64eb0210.polandcentral.azurecontainerapps.io) (UI) · [`/docs`](https://verdict-agent.livelyground-64eb0210.polandcentral.azurecontainerapps.io/docs) (OpenAPI)  
 _Runs on Azure Container Apps' free grant with scale to zero: the first request after idle takes ~30 s. The public demo uses the offline heuristic model unless an LLM key is configured._
 
 ## Why
@@ -49,10 +49,10 @@ flowchart LR
 | --- | --- |
 | Security | PII/secret redaction before any LLM, vector store or log · untrusted input fenced as data · injection ⇒ escalate · constant-time API-key auth · upload validation |
 | Reliability | timeouts on every call · bounded retries + fallback chain · `Idempotency-Key` (replays never re-run the agent, also after a restart; stored in SQLite) · bounded tool loop · rate limiting |
-| Quality gate | 16-case golden dataset in CI: safety escalation recall 100 %, zero false approvals, accuracy and grounding ≥ 85 % ([tests/evals](tests/evals)) |
-| Observability | per-node trace, latency and **cost per verdict** in every response · **Stats** tab in the UI (decisions, escalation rate, p50/p95 latency, cost, models, agreement with humans, recent verdicts) · structured JSON logs · tracing to Langfuse, Phoenix, MLflow or any OTLP collector, self-hosted via `docker compose --profile` ([OBSERVABILITY.md](docs/OBSERVABILITY.md)) |
+| Quality gate | 18-case golden dataset (+12 asked in Polish) in CI: safety escalation recall 100 %, zero false approvals, accuracy and grounding ≥ 85 % ([tests/evals](tests/evals)) |
+| Observability | per-node trace, latency and **cost per verdict** in every response · **Stats** tab in the UI (decisions, escalation rate, p50/p95 latency, cost, models, agreement with humans, recent verdicts) · structured JSON logs · tracing to Langfuse, Phoenix, MLflow or any OTLP collector, self-hosted via `docker compose --profile` ([observability guide](https://discmitter.github.io/verdict-agent/guides/observability/)) |
 | Economics | daily USD budget guard that degrades to the $0 offline model · cheap fallback model · free hosting |
-| Handover | [ARCHITECTURE](docs/ARCHITECTURE.md) (decisions + trade-offs) · [RUNBOOK](docs/RUNBOOK.md) (SLOs, alerts, rollback) · [INTEGRATION](docs/INTEGRATION.md) · [DEPLOY](docs/DEPLOY.md) · [OBSERVABILITY](docs/OBSERVABILITY.md) |
+| Handover | [Documentation](https://discmitter.github.io/verdict-agent/) (guides, configuration and API reference) · [ARCHITECTURE](docs/ARCHITECTURE.md) (decisions + trade-offs) · [RUNBOOK](docs/RUNBOOK.md) (SLOs, alerts, rollback) |
 
 **Stack:** Python 3.12 · FastAPI · LangGraph · LangChain (Anthropic, Google) · Qdrant (embedded or Cloud) · fastembed · Gradio · structlog · Langfuse · OpenTelemetry · pytest · GitHub Actions (OIDC) · Docker · GHCR · Azure Container Apps.
 
@@ -80,8 +80,8 @@ The knowledge base and questions can be in any of ~50 languages: the default emb
 ## Plug it into a coding loop
 
 **MCP** (Claude Code, Codex, Gemini CLI, Cursor, Antigravity and other MCP clients): the agent gets
-`request_verdict`, `search_knowledge` and `list_scopes` as native tools. Setup for each client:
-[INTEGRATION.md](docs/INTEGRATION.md#install-in-your-agent).
+`request_verdict`, `search_knowledge`, `list_scopes` and `record_feedback` as native tools. Setup for each client:
+[Coding agents](https://discmitter.github.io/verdict-agent/guides/coding-agents/).
 
 ```bash
 # a verdict-agent server; the key comes from your environment, never from a file in the repo
@@ -114,7 +114,7 @@ curl -X POST "$VERDICT_URL/api/v1/verdicts" \
 ```
 
 Recommended rollout: **shadow mode first** (post the verdict as a PR comment only), measure agreement with human
-decisions, then let it auto-resolve LOW/MEDIUM risk. Details in [docs/INTEGRATION.md](docs/INTEGRATION.md).
+decisions, then let it auto-resolve LOW/MEDIUM risk. Details in the [CI guide](https://discmitter.github.io/verdict-agent/guides/ci/).
 
 ## Built with AI coding agents — and edited
 

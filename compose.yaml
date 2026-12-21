@@ -6,7 +6,7 @@
 #   docker compose --profile langfuse up -d    # + Langfuse        http://127.0.0.1:3000  (heavy: 6 containers)
 #
 # Or put COMPOSE_PROFILES=phoenix in .env and always run `docker compose up -d`. Each profile also needs
-# TRACING_BACKEND and its endpoint in .env: the presets are in docs/OBSERVABILITY.md.
+# TRACING_BACKEND and its endpoint in .env: https://discmitter.github.io/verdict-agent/guides/observability/
 #
 # Every port binds to 127.0.0.1. Passwords marked CHANGEME are local-only defaults: override them in .env
 # before the stack is reachable from anywhere else. Image tags are pinned; Dependabot proposes updates weekly.
@@ -124,7 +124,7 @@ services:
       <<: *langfuse-env
       NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-local-nextauth-change-me} # CHANGEME
       LANGFUSE_S3_MEDIA_UPLOAD_INTERNAL_ENDPOINT: http://minio:9000
-      # Empty by default (no init, sign up in the UI); the preset in docs/OBSERVABILITY.md sets them all.
+      # Empty by default (no init, sign up in the UI); the self-hosted Langfuse preset in the observability guide sets them all.
       LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-}
       LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_ID:-}
       LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-}
