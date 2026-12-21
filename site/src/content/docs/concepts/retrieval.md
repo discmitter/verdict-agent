@@ -9,13 +9,38 @@ For each question verdict-agent searches the rule layer with several queries: th
 options, and the start of the `context` (the first `RETRIEVAL_QUERY_CHARS`, 1,500 by default). A model
 without tool calling (a CLI provider) also gets one query per file the diff touches, because no
 investigate step will follow. Each query returns up to
-`RETRIEVAL_K` passages above the embedding model's score threshold. Passages are ranked by similarity
-(cosine of the embeddings); one passage per section (file and heading) survives, the best-scoring one.
+`RETRIEVAL_K` passages above the embedding model's score threshold. One passage per section (file and
+heading) survives.
 
 During **investigate** the model can search again with its own queries (`search_knowledge_base`), and
 those results join the same pool.
 
 No passage above the threshold means no grounding, and the verdict escalates.
+
+## What the question matched grounds the verdict
+
+Every citation records which queries found it, in `matched_by`: `question` (title and question),
+`options`, `tool` (a search the model or the tool plan ran), `context` (the start of the context) and
+`path` (a file the diff touches). The last two come from the request's context, not the question.
+
+That distinction matters when several questions share one context, as when an agent asks about one pull
+request several times. The context query then finds the same rules with the same score every time, also
+for a question those rules have nothing to do with. And a long context query scores systematically higher
+than a short question, so the two scores are not comparable. Therefore:
+
+- **Ranking:** rules the question matched come first; scores only order citations within each group. A
+  rule found by both keeps the question's score, so the shown score says how well it answers the question.
+- **Grounding:** an `APPROVED` or `REJECTED` needs at least one rule the question matched. A rule found
+  only through the context is shown to the model as related (marked "matched the context, not the
+  question"), but alone it escalates: `insufficient grounding: rules matched only through the context (…),
+  none for the question`.
+- **The model's basis:** if the model cites only such rules although the question matched others, the
+  verdict escalates too (`no basis for the question: …`).
+- **Returned citations:** the ones the model cited; when it cited none, the ones the question matched.
+
+```json
+{"source": "rules/feature-flags.md", "heading": "Legacy feature flags", "score": 0.75, "matched_by": ["context"]}
+```
 
 ## At most two citations per document
 

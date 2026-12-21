@@ -849,6 +849,20 @@
             ],
             "title": "Authority",
             "default": "rule"
+          },
+          "matched_by": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "question",
+                "options",
+                "context",
+                "path",
+                "tool"
+              ]
+            },
+            "type": "array",
+            "title": "Matched By"
           }
         },
         "type": "object",

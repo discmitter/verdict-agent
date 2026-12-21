@@ -56,7 +56,9 @@ The gate collects every reason that applies; `escalation_reason` lists them all,
 | `risk level HIGH` | Auth, PII, payments, breaking API changes, destructive migrations, new infrastructure |
 | `confidence 0.62 below 0.75` | Below `MIN_CONFIDENCE` |
 | `insufficient grounding: no rule document above the score threshold` | Nothing in the rules covers the question; with `; only additional context matched` when only background did |
+| `insufficient grounding: rules matched only through the context (...), none for the question` | Rules were found, but only by searching with the context (diff, PR description), not with the question. See [What the question matched grounds the verdict](/verdict-agent/concepts/retrieval/#what-the-question-matched-grounds-the-verdict) |
 | `no basis in rules: the model cited only additional context` | The model leaned on background (PR descriptions, reviews) instead of rules |
+| `no basis for the question: the model cited only rules matched through the context` | The question matched rules, but the model based its decision only on others that the context led to |
 | `prompt-injection markers detected: ...` | Text in the input tries to instruct the model |
 | `changes agent instructions or tooling: ...` | The diff touches `AGENTS.md`, `CLAUDE.md`, prompts, skills, MCP configs and the like: a human reviews those |
 | `unknown knowledge scope(s): ...` | A requested scope has no documents (a typo never answers from another team's rules) |
@@ -81,7 +83,7 @@ budget is spent, the verdict is ESCALATED with the cause in `escalation_reason`.
 | --- | --- |
 | `pr_comment_markdown` | Post it on the PR as is |
 | `adr_markdown` | A draft ADR for the decision; commit it to grow the knowledge base |
-| `citations`, `context_used` | The rules that grounded the verdict; background shown to the model |
+| `citations`, `context_used` | The rules that grounded the verdict, each with `matched_by` (which queries found it); background shown to the model |
 | `trace`, `tool_calls` | How it decided |
 | `usage`, `latency_ms` | Tokens, cost in USD, provider, model, billing |
 | `redactions`, `injection_detected` | Security signals |
