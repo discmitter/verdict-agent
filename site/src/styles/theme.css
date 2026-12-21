@@ -1,0 +1,76 @@
+/* The verdict-agent palette (app/ui/theme.py): ink as the brand, cyan accent, three verdict colours. */
+:root {
+  --sl-font: 'IBM Plex Sans', system-ui, sans-serif;
+  --sl-font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --va-ok: #15803d;
+  --va-no: #b91c1c;
+  --va-esc: #b45309;
+}
+
+/* Dark (Starlight's default theme) */
+:root {
+  --sl-color-accent-low: #083344;
+  --sl-color-accent: #0e7490;
+  --sl-color-accent-high: #a5f3fc;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e5e7eb;
+  --sl-color-gray-2: #c9ced6;
+  --sl-color-gray-3: #9ca3af;
+  --sl-color-gray-4: #6b7280;
+  --sl-color-gray-5: #30363d;
+  --sl-color-gray-6: #161b22;
+  --sl-color-black: #0d1117;
+  --va-ok: #4ade80;
+  --va-no: #f87171;
+  --va-esc: #fbbf24;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #cffafe;
+  --sl-color-accent: #0e7490;
+  --sl-color-accent-high: #164e63;
+  --sl-color-white: #111827;
+  --sl-color-gray-1: #1f2937;
+  --sl-color-gray-2: #374151;
+  --sl-color-gray-3: #475569;
+  --sl-color-gray-4: #6b7280;
+  --sl-color-gray-5: #d1d5db;
+  --sl-color-gray-6: #ece9e1;
+  --sl-color-gray-7: #f6f5f1;
+  --sl-color-black: #ffffff;
+  --va-ok: #15803d;
+  --va-no: #b91c1c;
+  --va-esc: #b45309;
+}
+
+.site-title img {
+  height: 1.6rem;
+  width: auto;
+}
+
+/* Verdict stamps, as in the app: <span class="va-stamp ok">APPROVED</span> */
+.va-stamp {
+  display: inline-block;
+  padding: 0.05rem 0.5rem;
+  border: 2px solid currentColor;
+  border-radius: 3px;
+  font: 600 0.8rem/1.4 var(--sl-font-mono);
+  letter-spacing: 0.08em;
+}
+.va-stamp.ok { color: var(--va-ok); }
+.va-stamp.no { color: var(--va-no); }
+.va-stamp.esc { color: var(--va-esc); }
+
+/* Wide tables scroll inside themselves instead of making the page wider than a phone. */
+.sl-markdown-content table {
+  display: block;
+  overflow-x: auto;
+}
+.sl-markdown-content td:first-child code {
+  white-space: nowrap;
+}
+
+/* Generated reference entries: a variable or tool name heading followed by its facts. */
+.sl-markdown-content h3 code {
+  font-size: 0.95em;
+}

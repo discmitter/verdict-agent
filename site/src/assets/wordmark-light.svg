@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="176" height="28" viewBox="0 0 176 28" role="img" aria-label="verdict·agent">
+  <g fill="none" stroke="#111827" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" transform="translate(1 4)">
+    <path d="M5 2H2v16h3M15 2h3v16h-3"/><path d="M6 10.5l3 3 5-7"/><path d="M12 6.5h2v2"/>
+  </g>
+  <text x="28" y="20" font-family="'IBM Plex Mono', ui-monospace, Menlo, Consolas, monospace" font-size="17" font-weight="600" fill="#111827">verdict<tspan fill="#0e7490">·</tspan>agent</text>
+</svg>

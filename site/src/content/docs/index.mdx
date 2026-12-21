@@ -1,0 +1,52 @@
+---
+title: verdict-agent
+description: Engineering verdicts for AI coding agents. Resolves low-risk decisions from your ADRs and runbooks, escalates risky ones to a human.
+template: splash
+hero:
+  title: Engineering verdicts for AI coding agents
+  image:
+    file: ../../assets/hero.svg
+    alt: A question goes in; APPROVED, REJECTED or ESCALATED comes out, with citations.
+  tagline: Your agents stop asking "author, please choose". verdict-agent answers from your ADRs, runbooks and standards, resolves the low-risk calls with citations, and escalates everything risky to a human.
+  actions:
+    - text: Quickstart
+      link: /verdict-agent/getting-started/quickstart/
+      icon: right-arrow
+    - text: How it works
+      link: /verdict-agent/getting-started/introduction/
+      variant: minimal
+    - text: GitHub
+      link: https://github.com/discmitter/verdict-agent
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+<CardGrid>
+  <Card title="Grounded, or it escalates" icon="approve-check">
+    Every verdict cites the knowledge-base sections it relied on. No grounding, high risk, low confidence,
+    malformed output or a prompt injection: <span class="va-stamp esc">ESCALATED</span>, never a guess.
+  </Card>
+  <Card title="One engine, four front doors" icon="puzzle">
+    REST API, `verdict` CLI with exit codes, an MCP server for Claude Code, Codex, Gemini CLI and Cursor,
+    and a web UI for the humans who resolve escalations.
+  </Card>
+  <Card title="Any model, or none" icon="random">
+    Anthropic, Gemini, a coding-agent CLI on your subscription, or the offline heuristic. Retries, a
+    fallback chain and a daily budget cap are built in.
+  </Card>
+  <Card title="Private by design" icon="shield">
+    PII and secrets are redacted before anything reaches a model, the index or a log. Tracing is off until
+    you choose a backend, and self-hosted backends come with `docker compose`.
+  </Card>
+</CardGrid>
+
+## Pick your path
+
+<CardGrid>
+  <LinkCard title="Try it in five minutes" href="/verdict-agent/getting-started/quickstart/" description="Run it locally, ask a first question in the UI, with curl, the CLI or MCP." />
+  <LinkCard title="Plug it into your coding agent" href="/verdict-agent/guides/coding-agents/" description="MCP setup for Claude Code, Codex, Gemini CLI, Cursor and Antigravity, plus the Agent Skill." />
+  <LinkCard title="Gate decisions in CI" href="/verdict-agent/guides/ci/" description="Exit codes as the contract, ready-made Bash, PowerShell and Python snippets, shadow-mode rollout." />
+  <LinkCard title="Run a private instance" href="/verdict-agent/guides/private-instance/" description="Your own knowledge base on your own infrastructure, with no traces leaving the host." />
+</CardGrid>

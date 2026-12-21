@@ -1,0 +1,165 @@
+---
+title: Observability
+description: Send traces to Phoenix, MLflow, Langfuse (cloud or self-hosted) or any OTLP collector, or keep them on the host.
+---
+
+import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+
+Every verdict already carries its per-step trace, tokens, cost and latency, and it is stored: see
+`GET /api/v1/verdicts`, `GET /api/v1/verdicts/{id}` and `GET /api/v1/verdicts/stats` in `/docs`. In the UI,
+**How it decided** shows the current verdict's trace and tool calls. A tracing backend adds dashboards,
+search across verdicts and a view of every model call.
+
+You pick one backend with `TRACING_BACKEND`, and `compose.yaml` can start a self-hosted one next to
+verdict-agent. Every UI binds to `127.0.0.1`.
+
+| Preset | Leaves the host | Extra containers | Start | UI |
+| --- | --- | --- | --- | --- |
+| None | nothing | 0 | `docker compose up -d` | `/docs` |
+| Phoenix | nothing | 1 | `docker compose --profile phoenix up -d` | http://127.0.0.1:6006 |
+| MLflow | nothing | 1 | `docker compose --profile mlflow up -d` | http://127.0.0.1:5000 |
+| Self-hosted Langfuse | nothing | 6 (several GB of RAM) | `docker compose --profile langfuse up -d` | http://127.0.0.1:3000 |
+| Langfuse Cloud | redacted traces | 0 | `docker compose up -d` | cloud.langfuse.com |
+| Any OTLP collector | to your collector | 0 | `docker compose up -d` | yours |
+
+`COMPOSE_PROFILES=phoenix` (or `mlflow`, `langfuse`) in `.env` makes a plain `docker compose up -d` start
+the backend too.
+
+## Presets
+
+Put the lines in `.env`, then run the command from the table.
+
+<Tabs syncKey="tracing">
+<TabItem label="None">
+```dotenv
+TRACING_BACKEND=none
+```
+Nothing is exported. Verdicts, traces and costs stay in the verdicts database.
+</TabItem>
+<TabItem label="Phoenix">
+```dotenv
+COMPOSE_PROFILES=phoenix
+TRACING_BACKEND=otlp
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://phoenix:6006/v1/traces
+```
+Traces appear in the `verdict-agent` project. One container with SQLite in a volume. Licence: Elastic
+License 2.0, which allows self-hosting but not offering Phoenix as a managed service.
+
+Phoenix 21 and later turns authentication on when it listens beyond loopback, as it does in Docker;
+`compose.yaml` turns it off because the port binds to `127.0.0.1`. On a shared host, turn it on with a
+`compose.override.yaml`:
+
+```yaml
+services:
+  phoenix:
+    environment:
+      PHOENIX_ENABLE_AUTH: "true"
+      PHOENIX_SECRET: ${PHOENIX_SECRET}          # openssl rand -hex 32
+      PHOENIX_DEFAULT_ADMIN_INITIAL_PASSWORD: ${PHOENIX_ADMIN_PASSWORD}
+```
+
+Sign in as `admin@localhost`, create a system key under **Settings → API Keys**, and add
+`OTEL_EXPORTER_OTLP_TRACES_HEADERS=authorization=Bearer <system-key>` to `.env` (header name lower-case).
+</TabItem>
+<TabItem label="MLflow">
+```dotenv
+COMPOSE_PROFILES=mlflow
+TRACING_BACKEND=otlp
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://mlflow:5000/v1/traces
+OTEL_EXPORTER_OTLP_TRACES_HEADERS=x-mlflow-experiment-id=0
+```
+Traces appear under the *Default* experiment (id `0`). OTLP ingest needs MLflow 3.6 or later; the image is
+pinned to 3.18.1. Licence: Apache 2.0.
+</TabItem>
+<TabItem label="Langfuse Cloud">
+```dotenv
+TRACING_BACKEND=langfuse
+LANGFUSE_PUBLIC_KEY=pk-lf-...
+LANGFUSE_SECRET_KEY=sk-lf-...
+LANGFUSE_HOST=https://cloud.langfuse.com
+```
+This uses Langfuse's LangChain callback on the model calls, so a trace shows the model calls only. For the
+full trace with every graph step, use the OTLP preset in the next tab against the cloud endpoint.
+</TabItem>
+<TabItem label="Langfuse via OTLP">
+```dotenv
+TRACING_BACKEND=otlp
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://cloud.langfuse.com/api/public/otel/v1/traces
+OTEL_EXPORTER_OTLP_TRACES_HEADERS=authorization=Bearer sk-lf-...,langfuse-project-id=<project id>,x-langfuse-ingestion-version=4
+```
+For the self-hosted profile the endpoint is `http://langfuse-web:3000/api/public/otel/v1/traces` and the
+project id `verdict-agent`. `x-langfuse-ingestion-version=4` makes traces appear at once.
+</TabItem>
+<TabItem label="Self-hosted Langfuse">
+```dotenv
+COMPOSE_PROFILES=langfuse
+TRACING_BACKEND=langfuse
+LANGFUSE_HOST=http://langfuse-web:3000
+LANGFUSE_PUBLIC_KEY=pk-lf-local          # must start with pk-lf-
+LANGFUSE_SECRET_KEY=sk-lf-local-secret   # must start with sk-lf-
+LANGFUSE_INIT_ORG_ID=verdict
+LANGFUSE_INIT_PROJECT_ID=verdict-agent
+LANGFUSE_INIT_USER_EMAIL=you@example.com
+LANGFUSE_INIT_USER_PASSWORD=change-me
+```
+Web, worker, Postgres, ClickHouse, Redis and MinIO, following Langfuse's own compose file. Headless
+initialisation creates the organisation, project, keys and user on the first start. Before the host is
+reachable by anyone else, replace the local-only defaults (`LANGFUSE_SALT`, `LANGFUSE_ENCRYPTION_KEY`,
+`LANGFUSE_NEXTAUTH_SECRET` and the database passwords; `.env.example` lists them). This is the heaviest
+option; on a laptop, Phoenix or MLflow are lighter.
+</TabItem>
+<TabItem label="Any OTLP">
+```dotenv
+TRACING_BACKEND=otlp
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://collector.example.com/v1/traces
+OTEL_EXPORTER_OTLP_TRACES_HEADERS=authorization=Bearer <token>
+```
+Jaeger, Grafana Tempo, an OpenTelemetry Collector. These are the standard OpenTelemetry variables, read by
+the OTel SDK. Header values are never logged or shown in `/healthz`.
+</TabItem>
+</Tabs>
+
+Without Docker (`uv run uvicorn ...`), use `127.0.0.1` instead of the service name, for example
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:6006/v1/traces`.
+
+## What a trace contains
+
+With `TRACING_BACKEND=otlp`, each verdict is one trace:
+
+- **`verdict`** (root): verdict id, mode, decision, risk, confidence, latency, cost, provider, model,
+  tokens, the cited files and the escalation reason. Content: the redacted question and the reasoning.
+- **`node.<name>`**, one per graph step, with its status and detail.
+- **`llm.investigate`** and **`llm.decide`**, one per model call: the rendered prompts and the model's
+  output, tokens, cost and any fallback, under OpenInference attribute names (so Phoenix shows them as LLM
+  calls) and OTel GenAI ones.
+
+Only redacted text reaches a span, and nothing hooks the whole graph, whose input is the raw request.
+`TRACE_CONTENT=none` drops every text attribute and keeps metrics and structure.
+
+Spans are exported in batches from a background thread with a 10 s timeout. A collector that is down loses
+spans, never a verdict, and never slows one down.
+
+## Switches and checks
+
+- **`TELEMETRY_ALLOWED=false`** wins over everything: no exporter is created, whatever the backend or keys.
+- **An explicit backend is the only channel.** Keys for other backends are ignored and listed as `blocked`.
+- **Library usage statistics are off in every mode** (Gradio analytics, Hugging Face Hub telemetry).
+- **LangSmith env tracing (`LANGSMITH_TRACING=true`) is always off**: LangChain would trace the whole graph,
+  including the unredacted request.
+
+```bash
+curl -s http://127.0.0.1:7860/healthz | jq .telemetry
+# {"allowed": true, "backend": "otlp", "active": ["otlp"], "blocked": [], "endpoint": "phoenix:6006", "content": "redacted"}
+```
+
+## Image updates
+
+The backend images in `compose.yaml` are pinned to exact tags (MinIO, published only as `latest`, by digest).
+Dependabot's `docker-compose` ecosystem proposes updates weekly in one grouped PR. Review them like any
+other change: a backend's major version can change its authentication or ports (Phoenix 21 did).
+
+<Aside title="Troubleshooting">
+No traces: check `telemetry.active` and allow ~5 s for a batch. Phoenix 401: authentication is on. MLflow
+400/403: missing `x-mlflow-experiment-id`, or a `Host` not in `--allowed-hosts`. Self-hosted Langfuse 401:
+the keys in `.env` must match the project's (headless init sets them on the first start only).
+</Aside>

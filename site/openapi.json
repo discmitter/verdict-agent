@@ -1,0 +1,1879 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "verdict-agent",
+    "description": "Model-agnostic engineering verdict service: resolves low-risk PR decisions and incident triage from a Markdown knowledge base, escalating risky calls to a human. Auth: `X-API-Key` header. Documentation: https://discmitter.github.io/verdict-agent/",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/healthz": {
+      "get": {
+        "tags": [
+          "ops"
+        ],
+        "summary": "Healthz",
+        "operationId": "healthz_healthz_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/verdicts": {
+      "post": {
+        "tags": [
+          "verdicts"
+        ],
+        "summary": "Create Verdict",
+        "description": "Rule on a decision or incident. Send `Idempotency-Key` to make retries safe (replays never re-run,\nalso across a restart while the data directory persists).",
+        "operationId": "create_verdict_api_v1_verdicts_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkItemContext"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerdictResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "verdicts"
+        ],
+        "summary": "List Verdicts",
+        "operationId": "list_verdicts_api_v1_verdicts_get",
+        "parameters": [
+          {
+            "name": "escalated_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Escalated Only"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VerdictResult"
+                  },
+                  "title": "Response List Verdicts Api V1 Verdicts Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/verdicts/stats": {
+      "get": {
+        "tags": [
+          "verdicts"
+        ],
+        "summary": "Feedback Stats",
+        "description": "Agreement with human feedback: overall, per decision and per risk level (declared before `{id}`).",
+        "operationId": "feedback_stats_api_v1_verdicts_stats_get",
+        "parameters": [
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackStats"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/verdicts/{verdict_id}": {
+      "get": {
+        "tags": [
+          "verdicts"
+        ],
+        "summary": "Get Verdict",
+        "operationId": "get_verdict_api_v1_verdicts__verdict_id__get",
+        "parameters": [
+          {
+            "name": "verdict_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Verdict Id"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerdictResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/verdicts/{verdict_id}/resolve": {
+      "post": {
+        "tags": [
+          "verdicts"
+        ],
+        "summary": "Resolve Verdict",
+        "description": "Record a human ruling on an ESCALATED verdict; the engine writes it back to the KB as an ADR.",
+        "operationId": "resolve_verdict_api_v1_verdicts__verdict_id__resolve_post",
+        "parameters": [
+          {
+            "name": "verdict_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Verdict Id"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EscalationResolution"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerdictResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/verdicts/{verdict_id}/feedback": {
+      "post": {
+        "tags": [
+          "verdicts"
+        ],
+        "summary": "Record Feedback",
+        "description": "Record whether the human agreed with a verdict of any decision. Latest wins; the KB is untouched.",
+        "operationId": "record_feedback_api_v1_verdicts__verdict_id__feedback_post",
+        "parameters": [
+          {
+            "name": "verdict_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Verdict Id"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerdictFeedback"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerdictResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge": {
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "Upload Knowledge",
+        "description": "Index Markdown documents (≤20 files, ≤1 MB each) company-wide or into one scope. PII-redacted.",
+        "operationId": "upload_knowledge_api_v1_knowledge_post",
+        "parameters": [
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_knowledge_api_v1_knowledge_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "List Knowledge",
+        "operationId": "list_knowledge_api_v1_knowledge_get",
+        "parameters": [
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/reindex": {
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "Reindex Knowledge",
+        "description": "Incrementally re-index the server's KNOWLEDGE_DIR: only new or changed documents are embedded.\n\nReturns `added`/`updated`/`unchanged` counts, the `pruned` sources and `duration_ms`. Uploaded documents\nand human rulings are never pruned. 409 when KNOWLEDGE_DIR does not exist on the server.",
+        "operationId": "reindex_knowledge_api_v1_knowledge_reindex_post",
+        "parameters": [
+          {
+            "name": "prune",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Remove KNOWLEDGE_DIR documents whose file is gone.",
+              "default": false,
+              "title": "Prune"
+            },
+            "description": "Remove KNOWLEDGE_DIR documents whose file is gone."
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/scopes": {
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "List Knowledge Scopes",
+        "description": "Knowledge scopes (folders) with document counts per layer; the same data as MCP `list_scopes`.",
+        "operationId": "list_knowledge_scopes_api_v1_knowledge_scopes_get",
+        "parameters": [
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ScopeInfo"
+                  },
+                  "title": "Response List Knowledge Scopes Api V1 Knowledge Scopes Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/search": {
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "Search Knowledge",
+        "description": "Retrieval inspector: what the agent would see for this query (`scope` may repeat).",
+        "operationId": "search_knowledge_api_v1_knowledge_search_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000,
+              "title": "Q"
+            }
+          },
+          {
+            "name": "k",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 20,
+              "minimum": 1,
+              "default": 5,
+              "title": "K"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 10
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scope"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Citation"
+                  },
+                  "title": "Response Search Knowledge Api V1 Knowledge Search Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AgreementStats": {
+        "properties": {
+          "verdicts": {
+            "type": "integer",
+            "title": "Verdicts",
+            "default": 0
+          },
+          "agree": {
+            "type": "integer",
+            "title": "Agree",
+            "default": 0
+          },
+          "override": {
+            "type": "integer",
+            "title": "Override",
+            "default": 0
+          },
+          "without_feedback": {
+            "type": "integer",
+            "title": "Without Feedback",
+            "readOnly": true
+          },
+          "agreement_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agreement Rate",
+            "description": "agree / (agree + override); null while no verdict in the group has feedback.",
+            "readOnly": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "without_feedback",
+          "agreement_rate"
+        ],
+        "title": "AgreementStats",
+        "description": "Feedback counts for a group of verdicts."
+      },
+      "Body_upload_knowledge_api_v1_knowledge_post": {
+        "properties": {
+          "files": {
+            "items": {
+              "type": "string",
+              "format": "binary",
+              "contentMediaType": "application/octet-stream"
+            },
+            "type": "array",
+            "title": "Files",
+            "description": "Markdown files"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope",
+            "description": "Knowledge scope (folder) for these files, e.g. 'payments'."
+          }
+        },
+        "type": "object",
+        "required": [
+          "files"
+        ],
+        "title": "Body_upload_knowledge_api_v1_knowledge_post"
+      },
+      "Citation": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "heading": {
+            "type": "string",
+            "title": "Heading",
+            "default": ""
+          },
+          "snippet": {
+            "type": "string",
+            "title": "Snippet",
+            "default": ""
+          },
+          "score": {
+            "type": "number",
+            "title": "Score",
+            "default": 0.0
+          },
+          "authority": {
+            "type": "string",
+            "enum": [
+              "rule",
+              "context"
+            ],
+            "title": "Authority",
+            "default": "rule"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source"
+        ],
+        "title": "Citation"
+      },
+      "Decision": {
+        "type": "string",
+        "enum": [
+          "APPROVED",
+          "REJECTED",
+          "ESCALATED"
+        ],
+        "title": "Decision"
+      },
+      "DocumentList": {
+        "properties": {
+          "documents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Documents"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "stats": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentStats"
+            },
+            "type": "array",
+            "title": "Stats",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "documents",
+          "count"
+        ],
+        "title": "DocumentList"
+      },
+      "DocumentStats": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope",
+            "default": ""
+          },
+          "authority": {
+            "type": "string",
+            "enum": [
+              "rule",
+              "context"
+            ],
+            "title": "Authority",
+            "default": "rule"
+          },
+          "sections": {
+            "type": "integer",
+            "title": "Sections"
+          },
+          "chunks": {
+            "type": "integer",
+            "title": "Chunks"
+          },
+          "words": {
+            "type": "integer",
+            "title": "Words"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "title",
+          "kind",
+          "sections",
+          "chunks",
+          "words"
+        ],
+        "title": "DocumentStats",
+        "description": "What one knowledge-base document contributes to retrieval (Knowledge tab, GET /api/v1/knowledge)."
+      },
+      "EscalationResolution": {
+        "properties": {
+          "chosen_option": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Chosen Option"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Note",
+            "default": ""
+          },
+          "resolved_by": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Resolved By",
+            "default": "human"
+          },
+          "resolved_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Resolved At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "chosen_option"
+        ],
+        "title": "EscalationResolution",
+        "description": "A human ruling on an escalated verdict. Written back to the knowledge base as an ADR."
+      },
+      "FeedbackStats": {
+        "properties": {
+          "overall": {
+            "$ref": "#/components/schemas/AgreementStats"
+          },
+          "by_decision": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AgreementStats"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/Decision"
+            },
+            "type": "object",
+            "title": "By Decision"
+          },
+          "by_risk_level": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AgreementStats"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/RiskLevel"
+            },
+            "type": "object",
+            "title": "By Risk Level"
+          }
+        },
+        "type": "object",
+        "title": "FeedbackStats",
+        "description": "How often humans agreed with verdicts: overall, per decision and per risk level."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "IngestReport": {
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/IngestedDocument"
+            },
+            "type": "array",
+            "title": "Documents"
+          },
+          "skipped": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Skipped"
+          },
+          "pruned": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Pruned"
+          },
+          "duration_ms": {
+            "type": "number",
+            "title": "Duration Ms",
+            "default": 0.0
+          },
+          "added": {
+            "type": "integer",
+            "title": "Added",
+            "readOnly": true
+          },
+          "updated": {
+            "type": "integer",
+            "title": "Updated",
+            "readOnly": true
+          },
+          "unchanged": {
+            "type": "integer",
+            "title": "Unchanged",
+            "readOnly": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "added",
+          "updated",
+          "unchanged"
+        ],
+        "title": "IngestReport"
+      },
+      "IngestedDocument": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "chunks": {
+            "type": "integer",
+            "title": "Chunks"
+          },
+          "authority": {
+            "type": "string",
+            "enum": [
+              "rule",
+              "context"
+            ],
+            "title": "Authority",
+            "default": "rule"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "added",
+              "updated",
+              "unchanged"
+            ],
+            "title": "Status",
+            "default": "added"
+          },
+          "redactions": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Redactions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "chunks"
+        ],
+        "title": "IngestedDocument"
+      },
+      "Mode": {
+        "type": "string",
+        "enum": [
+          "pr_decision",
+          "incident_triage"
+        ],
+        "title": "Mode"
+      },
+      "RecordedFeedback": {
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "agree",
+              "override"
+            ],
+            "title": "Outcome",
+            "description": "agree: the human decided as the verdict (for ESCALATED: its recommendation) said. override: the human decided differently."
+          },
+          "chosen_option_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMaximum": 6.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chosen Option Index",
+            "description": "What the human chose: a 0-based index into the verdict request's `options`."
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Note",
+            "default": ""
+          },
+          "given_by": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Given By",
+            "default": "human"
+          },
+          "chosen_option": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chosen Option"
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Recorded At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "outcome"
+        ],
+        "title": "RecordedFeedback",
+        "description": "Feedback as stored: PII-redacted, with the chosen option's text and the time it was recorded."
+      },
+      "RiskLevel": {
+        "type": "string",
+        "enum": [
+          "LOW",
+          "MEDIUM",
+          "HIGH"
+        ],
+        "title": "RiskLevel"
+      },
+      "ScopeInfo": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "title": "Scope",
+            "description": "Folder path; \"\" is the company-wide root"
+          },
+          "documents": {
+            "type": "integer",
+            "title": "Documents",
+            "description": "Documents in this scope and below it"
+          },
+          "rules": {
+            "type": "integer",
+            "title": "Rules",
+            "description": "Of those, rule documents: a basis for verdicts",
+            "default": 0
+          },
+          "context": {
+            "type": "integer",
+            "title": "Context",
+            "description": "Of those, context documents: background, never a basis",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "scope",
+          "documents"
+        ],
+        "title": "ScopeInfo",
+        "description": "One knowledge scope and its document counts (MCP `list_scopes`, GET /api/v1/knowledge/scopes)."
+      },
+      "SourceRef": {
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent",
+            "examples": [
+              "claude-code"
+            ]
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "title": "SourceRef",
+        "description": "Where the request came from (coding agent, repo, PR, task). Free-form, never trusted."
+      },
+      "ToolCallRecord": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "args": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Args"
+          },
+          "result_summary": {
+            "type": "string",
+            "title": "Result Summary",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "ToolCallRecord"
+      },
+      "TraceStep": {
+        "properties": {
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "ok"
+          },
+          "duration_ms": {
+            "type": "number",
+            "title": "Duration Ms",
+            "default": 0.0
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "node"
+        ],
+        "title": "TraceStep"
+      },
+      "Usage": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "title": "Provider",
+            "default": "heuristic"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "default": "heuristic"
+          },
+          "input_tokens": {
+            "type": "integer",
+            "title": "Input Tokens",
+            "default": 0
+          },
+          "output_tokens": {
+            "type": "integer",
+            "title": "Output Tokens",
+            "default": 0
+          },
+          "cost_usd": {
+            "type": "number",
+            "title": "Cost Usd",
+            "description": "Metered per-token API spend in USD. Calls billed to a subscription (`billing: subscription`) add nothing here: their price is the plan, not $0.",
+            "default": 0.0
+          },
+          "fallback_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback Reason"
+          },
+          "billing": {
+            "type": "string",
+            "enum": [
+              "api",
+              "subscription",
+              "none"
+            ],
+            "title": "Billing",
+            "description": "api: per-token API spend (counts against DAILY_BUDGET_USD); subscription: a coding-agent CLI on the user's plan, limited by the plan's usage windows; none: the offline model.",
+            "default": "none"
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine",
+            "description": "The CLI engine that answered (claude, gemini, …) when provider is cli."
+          }
+        },
+        "type": "object",
+        "title": "Usage"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "VerdictFeedback": {
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "agree",
+              "override"
+            ],
+            "title": "Outcome",
+            "description": "agree: the human decided as the verdict (for ESCALATED: its recommendation) said. override: the human decided differently."
+          },
+          "chosen_option_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMaximum": 6.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chosen Option Index",
+            "description": "What the human chose: a 0-based index into the verdict request's `options`."
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Note",
+            "default": ""
+          },
+          "given_by": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Given By",
+            "default": "human"
+          }
+        },
+        "type": "object",
+        "required": [
+          "outcome"
+        ],
+        "title": "VerdictFeedback",
+        "description": "Did the human decide the way the verdict said? Stored with the verdict; never touches the KB."
+      },
+      "VerdictResult": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Mode"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "chosen_option": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chosen Option"
+          },
+          "chosen_option_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chosen Option Index",
+            "description": "0-based index into the request's `options` of the chosen (or, when ESCALATED, recommended) option; null when no options were given or none fits."
+          },
+          "confidence": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence"
+          },
+          "risk_level": {
+            "$ref": "#/components/schemas/RiskLevel"
+          },
+          "reasoning": {
+            "type": "string",
+            "title": "Reasoning"
+          },
+          "recommended_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Recommended Actions"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/Citation"
+            },
+            "type": "array",
+            "title": "Citations"
+          },
+          "context_used": {
+            "items": {
+              "$ref": "#/components/schemas/Citation"
+            },
+            "type": "array",
+            "title": "Context Used",
+            "description": "Background from `context_scopes` shown to the model: not rules, never a basis."
+          },
+          "tool_calls": {
+            "items": {
+              "$ref": "#/components/schemas/ToolCallRecord"
+            },
+            "type": "array",
+            "title": "Tool Calls"
+          },
+          "pr_comment_markdown": {
+            "type": "string",
+            "title": "Pr Comment Markdown",
+            "default": ""
+          },
+          "adr_markdown": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adr Markdown"
+          },
+          "adr_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adr Source",
+            "description": "Knowledge-base source id the human ruling's ADR was indexed under."
+          },
+          "adr_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adr Path",
+            "description": "File the human ruling's ADR was written to (under DATA_DIR)."
+          },
+          "escalation_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Escalation Reason"
+          },
+          "injection_detected": {
+            "type": "boolean",
+            "title": "Injection Detected",
+            "default": false
+          },
+          "redactions": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Redactions"
+          },
+          "trace": {
+            "items": {
+              "$ref": "#/components/schemas/TraceStep"
+            },
+            "type": "array",
+            "title": "Trace"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Usage"
+          },
+          "latency_ms": {
+            "type": "number",
+            "title": "Latency Ms",
+            "default": 0.0
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EscalationResolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language",
+            "description": "The language the answer was asked in: the request's `language`, else the server's DEFAULT_RESPONSE_LANGUAGE; null when neither is set."
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Options",
+            "description": "The request's options (PII-redacted), in request order."
+          },
+          "feedback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordedFeedback"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest human feedback on this verdict (agree / override)."
+          },
+          "context_truncated_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Truncated At",
+            "description": "Set when the (redacted) context was longer than PROMPT_CONTEXT_CHARS: the model saw only this many leading characters. None: the whole context reached the model."
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "title",
+          "decision",
+          "confidence",
+          "risk_level",
+          "reasoning"
+        ],
+        "title": "VerdictResult"
+      },
+      "WorkItemContext": {
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/Mode",
+            "default": "pr_decision"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "context": {
+            "type": "string",
+            "maxLength": 60000,
+            "title": "Context",
+            "description": "Diff, logs, stack trace…",
+            "default": ""
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "title": "Options"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceRef"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Scopes",
+            "description": "Knowledge scopes (folders) to answer from, e.g. ['payments']. Empty: the whole base.",
+            "examples": [
+              [
+                "payments"
+              ],
+              [
+                "payments/checkout",
+                "platform"
+              ]
+            ]
+          },
+          "context_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Context Scopes",
+            "description": "Scopes to take background from: documents of the `context` layer (PR descriptions, reviews, tasks). Shown to the model as additional information, never cited. Empty: no background.",
+            "examples": [
+              [
+                "payments/prs",
+                "payments/reviews"
+              ]
+            ]
+          },
+          "allow_fallback": {
+            "type": "boolean",
+            "title": "Allow Fallback",
+            "description": "False: if the configured model fails or the daily budget is spent, escalate instead of answering with a fallback model.",
+            "default": true
+          },
+          "exclude_sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Exclude Sources",
+            "description": "Documents never to cite: paths or globs relative to the knowledge base, e.g. the PR or issue export the question came from. Its text belongs in `context`, not in the grounding.",
+            "examples": [
+              [
+                "prs/pr-121-*",
+                "backlog/issue-026.md"
+              ]
+            ]
+          },
+          "allowed_engines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Allowed Engines",
+            "description": "CLI engines this verdict may use (LLM_PROVIDER=cli), e.g. the ones whose subscription window the caller still has room in. Empty: any configured engine. None of them available, or the engine reports an exhausted plan: ESCALATED, never a silent fallback. Ignored by API providers.",
+            "examples": [
+              [
+                "claude"
+              ],
+              [
+                "gemini",
+                "copilot"
+              ]
+            ]
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 35
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language",
+            "description": "BCP 47 tag of the language to write reasoning, recommended actions, the PR comment and the ADR draft in, e.g. 'pl'. Decision and risk values, JSON keys and cited file names stay as they are. Empty: the model's default (English). The offline heuristic always answers in English.",
+            "examples": [
+              "pl",
+              "de",
+              "pt-BR"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "question"
+        ],
+        "title": "WorkItemContext",
+        "description": "Input: one decision or incident to rule on."
+      }
+    }
+  }
+}

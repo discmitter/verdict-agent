@@ -1,0 +1,75 @@
+---
+title: Writing a knowledge base
+description: Structure ADRs, standards and runbooks so verdicts can find and cite them, and keep the base in sync with your repos.
+---
+
+verdict-agent can only be as good as what the team wrote down. A few habits make documents much easier
+to find and cite.
+
+## What to put in
+
+| Document | Layer | Why it helps |
+| --- | --- | --- |
+| ADRs and decision registers | rule | The core: decisions with their rationale |
+| Coding standards, approved-dependency lists | rule | Answers most "can I add / use ..." questions |
+| Runbooks | rule | Incident triage: symptoms, root causes, fixes |
+| PR descriptions, reviews, task exports | context | Background only: what is being discussed, never a basis |
+
+Keep the layers apart: a PR description that "decides" something is not a rule until someone writes the
+rule down. See [Rules and context](/verdict-agent/concepts/knowledge-base/#rules-and-context).
+
+## Write documents that cite well
+
+- **One decision per heading.** Retrieval works on sections: a heading per rule (`## Retries`,
+  `## Approved runtime libraries`) gives every rule its own citation.
+- **Say the rule in the section itself,** not "see above". A citation is a passage, and a passage that
+  only refers elsewhere grounds nothing.
+- **Keep rule files short where you can.** A rule document of up to 2,000 characters reaches the model
+  whole, rationale and "how to apply" included (`SECTION_CHARS`).
+- **Name the risky cases.** "Renaming a field in `/api/v1` is a breaking change and needs a human" lets the
+  model escalate with a citation instead of guessing.
+- **List what is allowed, too.** An approved-libraries list turns many questions into a fast APPROVED.
+- **Any language works.** The embedding model is multilingual; a Polish question finds an English rule.
+
+Example of a section that grounds verdicts well:
+
+```markdown
+## Retries
+
+Outbound HTTP calls retry with `tenacity`: exponential backoff with jitter, at most 3 attempts, only on
+transport errors and 502/503/504. Never hand-roll a `while True` retry loop.
+
+Why: hand-rolled loops in the billing client retried 4xx errors and had no jitter (INC-2041).
+```
+
+## Organise by scope
+
+Put each team's or project's documents in its own folder; shared standards stay at the root. A request
+with `scopes` sees its folder, its sub-folders and everything above it. See
+[Scopes](/verdict-agent/concepts/knowledge-base/#scopes).
+
+Mark background folders once: `KNOWLEDGE_CONTEXT_SCOPES=payments/prs,payments/reviews`, or
+`authority: context` in a document's front matter.
+
+## Keep it in sync
+
+The simplest setup is a pipeline that rebuilds `KNOWLEDGE_DIR` after every merge to your docs repository
+and re-indexes. Only new or changed documents are embedded:
+
+```bash
+# after the pipeline wrote the files into the server's KNOWLEDGE_DIR
+verdict reindex --prune --url "$VERDICT_URL"          # needs VERDICT_API_KEY
+# added 3, updated 1, unchanged 442, pruned 1, skipped 0 (…) in 2.1s
+```
+
+or `POST /api/v1/knowledge/reindex?prune=true`. For a base that lives elsewhere (an Obsidian vault, a wiki
+export), `verdict ingest ./vault --url "$VERDICT_URL"` uploads it; unchanged files are skipped.
+
+## Check what the agent will see
+
+- The UI's retrieval inspector (Knowledge tab) shows the passages a query retrieves, per scope.
+- `GET /api/v1/knowledge/search?q=retry+policy&scope=payments` does the same over REST.
+- `GET /api/v1/knowledge` lists documents with their scope and `authority`.
+
+If a question you expect to be answered escalates with "insufficient grounding", search for it: either the
+rule is missing, or it is worded so differently that nothing scores above the threshold.

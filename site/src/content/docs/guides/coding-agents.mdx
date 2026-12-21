@@ -1,0 +1,154 @@
+---
+title: Coding agents
+description: Connect Claude Code, Codex, Gemini CLI, Cursor, Antigravity and Copilot through MCP, the Agent Skill, hooks or the CLI.
+---
+
+import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+
+There are three ways in, and they combine well:
+
+| Way | Gives the agent | Use when |
+| --- | --- | --- |
+| **MCP server** | Native tools: `request_verdict`, `search_knowledge`, `list_scopes`, `record_feedback` | The agent supports MCP (most do) |
+| **Agent Skill** | *When* to ask, how to write the question, what to do with each answer | Always: it costs no context until a decision comes up |
+| **CLI** | `verdict evaluate` with exit codes | Agents without MCP, hooks, CI |
+
+## MCP server
+
+`verdict mcp` speaks MCP over stdio. It runs in one of two modes:
+
+- **Remote (recommended for teams):** `verdict mcp --url "$VERDICT_URL"` with `VERDICT_API_KEY` set. Every
+  developer's agent talks to the one company service, its knowledge base and its escalation inbox.
+- **Local:** `verdict mcp` without `--url` runs the engine inside the MCP server on `KNOWLEDGE_DIR`. No
+  server, no key. Set `DATA_DIR=:memory:` and `QDRANT_PATH=:memory:` so it writes nothing into the repo.
+
+Every client starts the same command and reads the key from the `VERDICT_API_KEY` environment variable, so
+no key is written into a project file. `uvx` comes with [uv](https://docs.astral.sh/uv/); the first start
+installs verdict-agent (about 20 s), later starts use the cache. Replace `http://127.0.0.1:7860` with your
+server's URL.
+
+<Tabs syncKey="agent">
+<TabItem label="Claude Code">
+The shell fills in the key once; Claude Code stores it in your user config (`~/.claude.json`), not in the
+repository.
+
+```bash
+claude mcp add verdict -e VERDICT_API_KEY="$VERDICT_API_KEY" \
+  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url http://127.0.0.1:7860
+```
+
+Local mode, on the repository's own docs:
+
+```bash
+claude mcp add verdict -e KNOWLEDGE_DIR=docs/adr -e DATA_DIR=:memory: -e QDRANT_PATH=:memory: \
+  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp
+```
+</TabItem>
+<TabItem label="Codex">
+`~/.codex/config.toml` (or `.codex/config.toml` in a trusted project). `env_vars` forwards the variable from
+your shell.
+
+```toml
+[mcp_servers.verdict]
+command = "uvx"
+args = ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
+        "--url", "http://127.0.0.1:7860"]
+env_vars = ["VERDICT_API_KEY"]
+```
+</TabItem>
+<TabItem label="Gemini CLI">
+`~/.gemini/settings.json` (user) or `.gemini/settings.json` (project). Check it with `gemini mcp list`.
+
+```json
+{
+  "mcpServers": {
+    "verdict": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
+               "--url", "http://127.0.0.1:7860"],
+      "env": {"VERDICT_API_KEY": "$VERDICT_API_KEY"}
+    }
+  }
+}
+```
+</TabItem>
+<TabItem label="Cursor">
+`~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json`. Start Cursor from a shell where
+`VERDICT_API_KEY` is set.
+
+```json
+{
+  "mcpServers": {
+    "verdict": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
+               "--url", "http://127.0.0.1:7860"],
+      "env": {"VERDICT_API_KEY": "${env:VERDICT_API_KEY}"}
+    }
+  }
+}
+```
+</TabItem>
+<TabItem label="Antigravity">
+Agent panel → MCP Servers → Manage MCP Servers → View raw config, which opens
+`~/.gemini/config/mcp_config.json`. Antigravity does not document environment references, so paste the key
+here, and only in this file in your home directory, never in a workspace config inside the repository.
+
+```json
+{
+  "mcpServers": {
+    "verdict": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
+               "--url", "http://127.0.0.1:7860"],
+      "env": {"VERDICT_API_KEY": "<paste your key here>"}
+    }
+  }
+}
+```
+</TabItem>
+</Tabs>
+
+Other MCP clients take the same `command` and `args`. The tools and their parameters are listed in the
+[MCP reference](/verdict-agent/reference/mcp/).
+
+<Aside type="caution" title="Timeouts">
+A verdict can take minutes with a CLI provider. The MCP server waits 400 s for the remote service by
+default (`VERDICT_CLIENT_TIMEOUT_S`), and agents have their own tool-call limit on top (in Claude Code,
+`MCP_TOOL_TIMEOUT` in milliseconds). Raise both when verdicts are slow.
+</Aside>
+
+## Agent Skill
+
+[`skills/verdict-agent`](https://github.com/discmitter/verdict-agent/blob/main/skills/verdict-agent/SKILL.md)
+packages the integration rules as an [Agent Skill](https://agentskills.io): when to ask, how to write a good
+question, how to pick a scope, what to do with APPROVED, REJECTED, ESCALATED and errors, and when to record
+feedback. It forbids rephrasing a question after ESCALATED and editing context to dodge injection detection.
+The agent loads it only when a decision comes up.
+
+```bash
+npx skills add discmitter/verdict-agent        # Claude Code, Codex, Cursor, Copilot and others
+cp -r skills/verdict-agent .claude/skills/     # or copy it by hand (Claude Code shown)
+```
+
+The skill calls `request_verdict` when the MCP server is configured and the CLI otherwise. A unit test
+keeps it in sync with the MCP tool names, the CLI flags and the request schema.
+
+## Hooks and instructions
+
+- **Claude Code:** add a rule to `CLAUDE.md` or `AGENTS.md`: *"When you face a design choice the ADRs might
+  cover, ask verdict-agent; ESCALATED means stop and ask the user."* For hard enforcement, add a hook (for
+  example `PreToolUse` on `git push` / `gh pr create`, or `Stop`) that runs `verdict evaluate` on the
+  pending decision and blocks on exit 1, 2 or 3.
+- **GitHub Copilot (agent mode, coding agent):** the same rule in `.github/copilot-instructions.md` or
+  `AGENTS.md`. For the coding agent, add a CI step that runs the [CI snippet](/verdict-agent/guides/ci/)
+  and applies the `needs-human` label.
+- **Antigravity, Cursor and other agentic IDEs:** the rule in the workspace rules file; the agent's terminal
+  runs the CLI. Exit codes are the whole integration surface, so it survives tool upgrades.
+
+Set `source.agent` in requests (the MCP server sets `mcp`) to tell callers apart in analytics.
+
+<Aside type="caution" title="These files are agent tooling">
+Adding the rule, the skill or a hook changes agent instructions. When that change is itself the subject of
+a verdict, it escalates by design (`changes agent instructions or tooling`).
+</Aside>

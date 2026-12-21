@@ -1,0 +1,129 @@
+name: Docs
+
+# The documentation site (site/, Astro Starlight) on GitHub Pages: https://<owner>.github.io/verdict-agent/
+#   - every PR that touches the docs or the code they are generated from: the reference pages must be up to
+#     date with the code (scripts/gen_docs.py --check), and the site must build with no broken internal link;
+#   - every push to main: the same, then deploy to Pages. Until Pages is enabled for the repository (Settings
+#     -> Pages -> Source: GitHub Actions), the deploy job is skipped with a notice.
+on:
+  pull_request:
+    paths:
+      - site/**
+      - docs/**
+      - scripts/**
+      - README.md
+      - app/main.py
+      - app/core/config.py
+      - app/api/**
+      - app/cli/**
+      - app/mcp/**
+      - app/schemas/**
+      - .github/workflows/docs.yml
+  push:
+    branches: [main]
+    paths: # the same list as pull_request
+      - site/**
+      - docs/**
+      - scripts/**
+      - README.md
+      - app/main.py
+      - app/core/config.py
+      - app/api/**
+      - app/cli/**
+      - app/mcp/**
+      - app/schemas/**
+      - .github/workflows/docs.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_PYTHON: "3.12"
+
+jobs:
+  build:
+    name: Build docs site
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: read # the Pages check below
+    outputs:
+      pages: ${{ steps.pages.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # "Last updated" dates come from the git history
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Reference pages match the code (configuration, CLI, MCP, schema, ADR index, OpenAPI)
+        run: uv run python scripts/gen_docs.py --check
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install site dependencies
+        working-directory: site
+        run: npm ci --no-audit --no-fund
+
+      - name: Build the site (fails on a broken internal link)
+        working-directory: site
+        run: npm run build
+
+      - name: Is GitHub Pages enabled?
+        id: pages
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type > build_type.txt 2>/dev/null \
+              && [ "$(cat build_type.txt)" = workflow ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Docs deploy skipped::GitHub Pages is not enabled with 'GitHub Actions' as its source. Enable it once: gh api -X POST repos/$GITHUB_REPOSITORY/pages -f build_type=workflow"
+            echo "### Docs deploy skipped: GitHub Pages is not enabled (source: GitHub Actions)." >> "$GITHUB_STEP_SUMMARY"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.pages.outputs.enabled == 'true'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    if: needs.build.outputs.pages == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write # OIDC token for the Pages deployment
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

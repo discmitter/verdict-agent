@@ -27,3 +27,7 @@ eval-report*.json
 
 # Local screenshots
 /*.png
+
+# Documentation site (Node)
+site/node_modules/
+site/.astro/

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="340" viewBox="0 0 420 340" role="img" aria-label="A question goes in; APPROVED, REJECTED or ESCALATED comes out">
+  <defs>
+    <style>
+      .card{fill:#ffffff;stroke:#d1d5db;stroke-width:1.5}
+      .line{fill:#e5e7eb}
+      .mono{font-family:'IBM Plex Mono',ui-monospace,Menlo,Consolas,monospace;font-weight:600;letter-spacing:.08em}
+      .label{font-family:'IBM Plex Sans',system-ui,sans-serif;font-size:13px;fill:#475569}
+    </style>
+  </defs>
+  <rect class="card" x="20" y="24" width="250" height="150" rx="10"/>
+  <text class="label" x="40" y="54">question.json</text>
+  <rect class="line" x="40" y="70" width="200" height="9" rx="4"/>
+  <rect class="line" x="40" y="88" width="170" height="9" rx="4"/>
+  <rect class="line" x="40" y="106" width="185" height="9" rx="4"/>
+  <rect class="line" x="40" y="132" width="120" height="9" rx="4" fill="#cffafe"/>
+  <rect class="line" x="40" y="150" width="140" height="9" rx="4" fill="#cffafe"/>
+  <path d="M270 120 C 330 120, 330 210, 300 236" fill="none" stroke="#0e7490" stroke-width="2.5" stroke-dasharray="6 6"/>
+  <path d="M296 226 l4 10 l10 -4" fill="none" stroke="#0e7490" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect class="card" x="110" y="196" width="290" height="124" rx="10"/>
+  <text class="label" x="130" y="224">verdict</text>
+  <g class="mono" font-size="13">
+    <rect x="130" y="238" width="112" height="26" rx="3" fill="none" stroke="#15803d" stroke-width="2"/>
+    <text x="141" y="256" fill="#15803d">APPROVED</text>
+    <rect x="254" y="238" width="112" height="26" rx="3" fill="none" stroke="#b91c1c" stroke-width="2" opacity=".35"/>
+    <text x="268" y="256" fill="#b91c1c" opacity=".35">REJECTED</text>
+    <rect x="130" y="276" width="124" height="26" rx="3" fill="none" stroke="#b45309" stroke-width="2" opacity=".35"/>
+    <text x="139" y="294" fill="#b45309" opacity=".35">ESCALATED</text>
+  </g>
+  <text class="label" x="268" y="294">+ citations</text>
+</svg>
