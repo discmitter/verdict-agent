@@ -9,8 +9,8 @@ For each question verdict-agent searches the rule layer with several queries: th
 options, and the start of the `context` (the first `RETRIEVAL_QUERY_CHARS`, 1,500 by default). A model
 without tool calling (a CLI provider) also gets one query per file the diff touches, because no
 investigate step will follow. Each query returns up to
-`RETRIEVAL_K` passages above the embedding model's score threshold. One passage per section (file and
-heading) survives.
+`RETRIEVAL_K` passages above the embedding model's score threshold. Passages are ranked by their score;
+one passage per section (file and heading) survives, the best-scoring one.
 
 During **investigate** the model can search again with its own queries (`search_knowledge_base`), and
 those results join the same pool.
@@ -41,6 +41,28 @@ than a short question, so the two scores are not comparable. Therefore:
 ```json
 {"source": "rules/feature-flags.md", "heading": "Legacy feature flags", "score": 0.75, "matched_by": ["context"]}
 ```
+
+## Hybrid search: meaning and exact words
+
+A small multilingual embedding model understands meaning, but a short question ("Can a bot merge without
+the author?") or a code name (`RetryBudget`, `max_pool_size`) gives it little to work with. So retrieval is
+**hybrid** by default (`RETRIEVAL_MODE=hybrid`):
+
+- Every passage is stored with two vectors: the dense embedding and a sparse BM25 vector over its words.
+- Code identifiers count twice over: the whole name (`retrybudget`) and its parts (`retry`, `budget`), split
+  at camelCase, PascalCase and snake_case. "max pool size" finds `MaxPoolSize`, and the exact name finds it
+  better.
+- Words are compared without diacritics and by their first six letters, so "zmergować" matches
+  "zmergowania" and "drawdowns" matches "drawdown". This works the same in every language (no stemmer
+  is needed, and none exists for Polish).
+- Candidates come from both vectors. Each is scored as **cosine + `HYBRID_LEXICAL_WEIGHT` × the share of
+  the question's terms it contains** (weight 0.15). The score stays on the cosine's scale, so the
+  embedding model's threshold keeps its meaning: an off-topic question shares no terms with your rules and
+  scores exactly as before.
+
+Measured on the multilingual model: questions about a rule by its code name, and short Polish questions,
+reached the threshold in 12 of 12 cases instead of 9 of 12, and no off-topic question was grounded.
+`RETRIEVAL_MODE=dense` turns the lexical side off (cosine only).
 
 ## At most two citations per document
 
@@ -85,3 +107,8 @@ The default, `paraphrase-multilingual-MiniLM-L12-v2-int8`, covers about 50 langu
 container. Thresholds are model-specific and measured: a model outside the calibrated list refuses to
 start without `EMBEDDING_MIN_SCORE`. Changing `EMBEDDING_MODEL` builds a new collection and re-indexes;
 the old one stays, so switching back is instant.
+
+The hybrid layout is a new collection too (`knowledge_<model>_<dim>_v2`). On the first start after the
+upgrade, an existing index is copied into it: the dense vectors are reused and the sparse ones computed from
+the stored text, so uploaded documents and human rulings carry over without re-embedding. The old collection
+is left in place for a rollback; delete it once you are settled.

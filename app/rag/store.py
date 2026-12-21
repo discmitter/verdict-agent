@@ -21,6 +21,7 @@ from app.core.config import Settings
 from app.core.logging import get_logger
 from app.core.redaction import PIIRedactor
 from app.core.scopes import is_excluded, scope_of, scope_tree
+from app.rag import lexical
 from app.rag.chunker import Chunk, chunk_markdown, front_matter
 from app.rag.embeddings import Embedder
 from app.schemas import Authority, Citation, DocumentStats, IngestedDocument, IngestReport, IngestStatus
@@ -39,6 +40,13 @@ INGEST_FORMAT = "1"
 ORIGIN_UPLOAD = "upload"  # API, UI and `verdict ingest`
 ORIGIN_KNOWLEDGE = "knowledge"  # KNOWLEDGE_DIR (seed on startup, `verdict reindex`)
 ORIGIN_RULING = "ruling"  # human rulings written by `resolve` (DATA_DIR/decisions)
+# Collection layout. v2 (ADR-A25): a named dense vector plus a sparse BM25 vector for hybrid retrieval.
+# An index in the old layout (one unnamed dense vector) is copied into the new collection on start,
+# vectors reused and sparse vectors computed from the stored text, so uploads and rulings survive.
+COLLECTION_LAYOUT = "v2"
+DENSE = "dense"
+SPARSE = "sparse"
+_MIGRATE_BATCH = 256
 _STATE_KEYS = ["source", "content_hash", "origin"]
 
 
@@ -184,6 +192,8 @@ class KnowledgeStore:
         context_scopes: Sequence[str] = (),
         snippet_chars: int = SNIPPET_CHARS,
         section_chars: int = 0,
+        retrieval_mode: str = "hybrid",
+        lexical_weight: float = 0.15,
     ) -> None:
         self._client = client
         self._embedder = embedder
@@ -193,7 +203,10 @@ class KnowledgeStore:
         self._section_chars = section_chars  # a rule document or section this short is cited whole; 0 = off
         self._lock = threading.RLock()
         self._reindex_lock = threading.Lock()  # one directory re-index at a time
-        self.collection = f"knowledge_{embedder.name}_{embedder.dim}"
+        self._hybrid = retrieval_mode == "hybrid"  # RETRIEVAL_MODE; `dense`: cosine only
+        self._lexical_weight = lexical_weight  # HYBRID_LEXICAL_WEIGHT
+        self._legacy_collection = f"knowledge_{embedder.name}_{embedder.dim}"
+        self.collection = f"{self._legacy_collection}_{COLLECTION_LAYOUT}"
         self._ensure_collection()
 
     @property
@@ -202,11 +215,50 @@ class KnowledgeStore:
 
     def _ensure_collection(self) -> None:
         with self._lock:
-            if not self._client.collection_exists(self.collection):
-                self._client.create_collection(
-                    self.collection,
-                    vectors_config=qm.VectorParams(size=self._embedder.dim, distance=qm.Distance.COSINE),
+            if self._client.collection_exists(self.collection):
+                return
+            self._client.create_collection(
+                self.collection,
+                vectors_config={DENSE: qm.VectorParams(size=self._embedder.dim, distance=qm.Distance.COSINE)},
+                sparse_vectors_config={SPARSE: qm.SparseVectorParams(modifier=qm.Modifier.IDF)},
+            )
+            if self._client.collection_exists(self._legacy_collection):
+                self._migrate_legacy()
+
+    def _migrate_legacy(self) -> None:
+        """Copy an old-layout index: dense vectors reused, sparse vectors computed from the stored text.
+
+        The old collection stays untouched (a rollback still finds it); delete it by hand once settled.
+        """
+        copied, offset = 0, None
+        while True:
+            points, offset = self._client.scroll(
+                self._legacy_collection,
+                limit=_MIGRATE_BATCH,
+                offset=offset,
+                with_payload=True,
+                with_vectors=True,
+            )
+            batch = [
+                qm.PointStruct(
+                    id=p.id,
+                    vector={DENSE: p.vector, SPARSE: self._sparse(_payload_text(p.payload or {}))},
+                    payload=p.payload,
                 )
+                for p in points
+                if isinstance(p.vector, list)
+            ]
+            if batch:
+                self._client.upsert(self.collection, points=batch)
+                copied += len(batch)
+            if offset is None:
+                break
+        log.info("collection_migrated", source=self._legacy_collection, target=self.collection, chunks=copied)
+
+    @staticmethod
+    def _sparse(text: str) -> qm.SparseVector:
+        indices, values = lexical.sparse_document(text)
+        return qm.SparseVector(indices=indices, values=values)
 
     @staticmethod
     def _source_filter(source: str) -> qm.Filter:  # every chunk of one document
@@ -292,7 +344,7 @@ class KnowledgeStore:
         points = [
             qm.PointStruct(
                 id=str(uuid.uuid5(_ID_NAMESPACE, f"{source}#{c.index}")),
-                vector=vec,
+                vector={DENSE: vec, SPARSE: self._sparse(c.embedding_text)},
                 payload={
                     "source": source,
                     "scope": scope,
@@ -414,27 +466,91 @@ class KnowledgeStore:
         """
         if not query.strip():
             return []
-        vector = self._embedder.embed_query(self._redactor.redact(query).text)
+        redacted = self._redactor.redact(query).text
+        vector = self._embedder.embed_query(redacted)
+        terms = lexical.query_terms(redacted) if self._hybrid else {}
         threshold = self.min_score if min_score is None else min_score
         found: list[Citation] = []
         skip = list(exclude)
         for _ in range(SEARCH_ROUNDS):
-            with self._lock:
-                points = self._client.query_points(
-                    self.collection,
-                    query=vector,
-                    limit=k * 3,  # over-fetch: long sections are split into several chunks under one heading
-                    score_threshold=threshold,
-                    query_filter=self._filter(source, scopes, skip, layer),
-                    with_payload=True,
-                ).points
-            found = dedupe_citations(found + [self._citation(p.payload or {}, p.score) for p in points])
+            flt = self._filter(source, scopes, skip, layer)
+            scored = (
+                self._hybrid_candidates(vector, terms, flt, k * 3)
+                if terms
+                else self._dense_candidates(vector, flt, k * 3, threshold)
+            )
+            # Nothing at all in common (score 0) is never a hit, even with a threshold of 0, as in dense mode.
+            above = [(payload, score) for payload, score in scored if score >= threshold and score > 0]
+            found = dedupe_citations(found + [self._citation(payload, score) for payload, score in above])
             kept = cap_per_source(found, per_source)
-            if per_source is None or len(kept) >= k or len(points) < k * 3:  # enough, or nothing more
+            if per_source is None or len(kept) >= k or len(above) < k * 3:  # enough, or nothing more
                 break
             counts = Counter(c.source for c in kept)
             skip += sorted(s for s, n in counts.items() if n >= per_source and s not in skip)
         return self._whole_short_rules(cap_per_source(found, per_source)[:k])
+
+    def _dense_candidates(
+        self, vector: list[float], flt: qm.Filter | None, limit: int, threshold: float
+    ) -> list[tuple[dict[str, Any], float]]:
+        """Cosine only (RETRIEVAL_MODE=dense, or a query with no searchable terms)."""
+        with self._lock:
+            points = self._client.query_points(
+                self.collection,
+                query=vector,
+                using=DENSE,
+                limit=limit,  # over-fetch: long sections are split into several chunks under one heading
+                score_threshold=threshold,
+                query_filter=flt,
+                with_payload=True,
+            ).points
+        return [(p.payload or {}, p.score) for p in points]
+
+    def _hybrid_candidates(
+        self, vector: list[float], terms: dict[str, float], flt: qm.Filter | None, limit: int
+    ) -> list[tuple[dict[str, Any], float]]:
+        """Candidates from both vectors, each scored as cosine + weight x lexical coverage (ADR-A25).
+
+        The dense top-k is fetched without the threshold, because the lexical evidence may lift a chunk over
+        it. Sparse hits the dense search did not return get their cosine from a second dense query limited to
+        their ids, so every candidate is scored on the same scale and the threshold applies after scoring.
+        """
+        indices, values = lexical.sparse_query(terms)
+        with self._lock:
+            dense = self._client.query_points(
+                self.collection, query=vector, using=DENSE, limit=limit, query_filter=flt, with_payload=True
+            ).points
+            sparse = self._client.query_points(
+                self.collection,
+                query=qm.SparseVector(indices=indices, values=values),
+                using=SPARSE,
+                limit=limit,
+                query_filter=flt,
+                with_payload=False,
+            ).points
+            seen = {p.id for p in dense}
+            missing = [p.id for p in sparse if p.id not in seen]
+            extra = (
+                self._client.query_points(
+                    self.collection,
+                    query=vector,
+                    using=DENSE,
+                    limit=len(missing),
+                    query_filter=_with_ids(flt, missing),
+                    with_payload=True,
+                ).points
+                if missing
+                else []
+            )
+        scored = [
+            (
+                p.payload or {},
+                lexical.boosted(
+                    p.score, lexical.coverage(terms, _payload_text(p.payload or {})), self._lexical_weight
+                ),
+            )
+            for p in [*dense, *extra]
+        ]
+        return sorted(scored, key=lambda pair: -pair[1])
 
     def _citation(self, payload: dict[str, Any], score: float) -> Citation:
         return Citation(
@@ -546,6 +662,18 @@ class KnowledgeStore:
     def count(self) -> int:
         with self._lock:
             return self._client.count(self.collection).count
+
+
+def _payload_text(payload: dict[str, Any]) -> str:
+    """What the lexical side matches: the same file name, heading path and text the dense vector embeds."""
+    return f"{payload.get('source', '')}\n{payload.get('heading', '')}\n{payload.get('text', '')}"
+
+
+def _with_ids(flt: qm.Filter | None, ids: Sequence[Any]) -> qm.Filter:
+    by_id = qm.HasIdCondition(has_id=list(ids))
+    if flt is None:
+        return qm.Filter(must=[by_id])
+    return qm.Filter(must=[*(flt.must or []), by_id], should=flt.should, must_not=flt.must_not)
 
 
 def _read_markdown_tree(root: Path) -> dict[str, str]:

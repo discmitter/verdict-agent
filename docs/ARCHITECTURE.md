@@ -842,6 +842,61 @@ flowchart LR
   search during investigation, which is a step closer to the question than the fixed context query. No
   golden case (English or Polish, hashing or production embedder) changed its decision.
 
+### ADR-A25: Hybrid retrieval - dense meaning plus exact words and identifiers
+
+- **Context:** with the multilingual model (ADR-A11), a short question about a long rule, or a question
+  that names a code identifier (`RetryBudget`, `max_pool_size`), scores close to off-topic questions. On a
+  user's register, the right rule scored 0.31-0.55 and off-topic questions up to 0.25, so a threshold either
+  dropped real questions (empty grounding, an escalation) or had to sit low. In the seed knowledge base a
+  bare "requests czy httpx?" scored 0.34-0.36 against the 0.40 threshold (a strict xfail recorded it). The
+  model compresses a 128-token passage into one vector, and an identifier is one rare token in it.
+- **Decision:**
+  - Every chunk gets a second, sparse vector: BM25-saturated term frequencies, with Qdrant's `idf` modifier
+    applying inverse document frequency at query time. The collection layout becomes a named `dense` vector
+    plus a named `sparse` vector (`knowledge_<model>_<dim>_v2`).
+  - Terms are language-neutral (`app/rag/lexical.py`): folded to lower case without diacritics, cut to
+    their first six letters (a crude stemmer that works for Polish, which has no Snowball stemmer), small
+    English and Polish stopword lists. A code identifier yields its whole folded name, weighted 3, and its
+    parts split at camelCase, PascalCase, snake_case and digit boundaries, weighted 1.
+  - Search takes the dense top candidates without a threshold, adds the sparse top candidates, and scores
+    each as `cosine + HYBRID_LEXICAL_WEIGHT x coverage`, where coverage is the share of the query's term
+    weight found in the chunk (file name, heading path and text: the same text the dense vector embeds).
+    Sparse-only candidates get their cosine from a dense query restricted to their ids, so every score is on
+    the cosine's scale. The threshold applies after scoring, and `Citation.score` is this hybrid score.
+  - `RETRIEVAL_MODE=hybrid` (default) or `dense`; `HYBRID_LEXICAL_WEIGHT=0.15` (0-0.5).
+  - An index in the old layout is copied into the new collection on start: dense vectors reused, sparse
+    vectors computed from the stored text, payloads kept. Uploads and human rulings, which exist only in
+    the index, survive the upgrade without re-embedding. The old collection stays for a rollback.
+- **Measurements** (multilingual INT8 model, threshold 0.40):
+
+  | Probe set | Dense: top-1 / above threshold | Hybrid (0.15): top-1 / above threshold |
+  | --- | --- | --- |
+  | 6 questions naming a code identifier | 6/6 / 4/6 | 6/6 / 6/6 |
+  | 6 short Polish questions | 6/6 / 5/6 | 6/6 / 6/6 |
+  | 8 Polish/English questions on Polish rules (calibration set) | 7/8 / 8/8 | 8/8 / 8/8 |
+  | 8 Polish questions on the English seed rules | 8/8 / 8/8 | 8/8 / 8/8 |
+  | 2 bare library-name questions | 0/2 above threshold | 2/2 (0.47-0.49) |
+  | 11 off-topic questions | 0 grounded (max 0.305) | 0 grounded (max 0.305) |
+
+  Off-topic questions share no terms with the rules, so their scores do not move. The weight was measured
+  at 0.10 (one identifier question stayed below the threshold), 0.15 and 0.25 (same hits, but a second,
+  less relevant passage came within 0.002 of the threshold): 0.15 is the default. Search cost in the
+  embedded store: 3.7 ms per query dense, 9.3 ms hybrid (two to three Qdrant queries instead of one, plus
+  term matching), so a verdict's retrieval grows by tens of milliseconds. No model download, no new
+  dependency, no measurable memory.
+- **Alternatives:**
+  - fastembed's `Qdrant/bm25`: English Snowball stemmer and stopwords (no Polish), a model download at
+    start, and no identifier splitting.
+  - Reciprocal rank fusion (Qdrant `FusionQuery`): good at ordering, but its score is a rank, not a
+    similarity, so `EMBEDDING_MIN_SCORE` and the "no grounding means escalate" rule would lose their meaning.
+  - A lower threshold: more off-topic grounding.
+  - A larger embedding model (e.g. multilingual-e5-large): about ten times the memory of the demo container.
+- **Trade-offs:** the lexical side adds a bounded bonus, so it can lift a weak but lexically matching passage
+  over the threshold; a question that shares common words with an unrelated rule gains a little (the
+  stopword lists only cover English and Polish). The six-letter prefix conflates some words. The bonus is
+  the same for every language, so a language with long compounds (German) gets less from it. A user's
+  register should be measured with its own probes before relying on one weight.
+
 ## Quality gate
 
 `tests/evals/golden.json` has 18 cases: 4 low-risk PR decisions, 1 reject, 4 high-risk, 3 injections,

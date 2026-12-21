@@ -81,6 +81,14 @@ class Settings(BaseSettings):
     # A rule document, or else the matched section, at most this long reaches the model whole instead of
     # one chunk, so a short rule keeps its rationale and "how to apply". 0 = always one chunk.
     section_chars: int = Field(default=2_000, ge=0, le=20_000)
+    # Hybrid retrieval (ADR-A25): candidates come from the dense vector and from a sparse BM25 vector over the
+    # words and code identifiers; a chunk's score is its cosine plus HYBRID_LEXICAL_WEIGHT x the share of the
+    # query's terms it contains, on the cosine's scale, so EMBEDDING_MIN_SCORE keeps its meaning. `dense`:
+    # cosine only, as before.
+    retrieval_mode: Literal["hybrid", "dense"] = "hybrid"
+    # Score bonus for a passage that contains all of the question's terms (words, code identifiers); a passage
+    # with half of them gets half. 0 makes hybrid rank like dense. Measured: 0.15 (ADR-A25).
+    hybrid_lexical_weight: float = Field(default=0.15, ge=0.0, le=0.5)
     qdrant_url: str | None = None
     qdrant_api_key: SecretStr | None = None
     qdrant_path: str = "data/qdrant"

@@ -227,8 +227,8 @@ def test_each_embedding_model_gets_its_own_collection() -> None:
     client = QdrantClient(location=":memory:")
     english = KnowledgeStore(client, FastEmbedEmbedder("BAAI/bge-small-en-v1.5"))
     multilingual = KnowledgeStore(client, FastEmbedEmbedder("paraphrase-multilingual-MiniLM-L12-v2-int8"))
-    assert english.collection == "knowledge_fastembed-baai-bge-small-en-v1-5_384"
-    assert multilingual.collection == "knowledge_fastembed-paraphrase-multilingual-minilm-l12-v2-int8_384"
+    assert english.collection == "knowledge_fastembed-baai-bge-small-en-v1-5_384_v2"
+    assert multilingual.collection == "knowledge_fastembed-paraphrase-multilingual-minilm-l12-v2-int8_384_v2"
     assert client.collection_exists(english.collection)  # switching models leaves the old index untouched
     assert model_slug("BAAI/bge-small-en-v1.5") == "baai-bge-small-en-v1-5"
 
