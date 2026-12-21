@@ -759,6 +759,51 @@ flowchart LR
   - Turning LangSmith env tracing off everywhere changes behaviour for anyone who relied on it. It was
     sending unredacted input, so this is treated as a fix, and the change is noted in the RUNBOOK.
 
+### ADR-A23: Transient provider errors are retried, per call and per eval case
+
+- **Context:** a live eval gate failed twice on infrastructure, not on the model. Once a Gemini 429 (free
+  tier: 15 requests a minute), once a 503 "model is currently experiencing high demand". Both times the
+  SDK retried once after about 1.5 s, the offline fallback answered the case, and `fallbacks == 0` failed
+  the run, rightly, since the model under test was never asked. The only remedy was re-running the whole
+  job: 30 cases, ten minutes and the free tier's quota, for one request. The same short spike also turns a
+  real verdict in the app into an escalation by the offline model.
+- **Decision, in the app:** the app owns retries of transient errors (`app/core/llm_retry.py`); the SDKs'
+  own retries are switched off, so nothing retries twice.
+  - Transient: 408, 429, 5xx (529 included), timeouts and connection errors, also when LangChain wraps
+    the SDK error. A 4xx client error (bad key, bad request, missing model) fails at once.
+  - The wait is the provider's hint when it gives one (`Retry-After`, Gemini's "retry in 17s"), else
+    exponential backoff with jitter (1-2 s, 2-4 s, ...), both capped by `LLM_RETRY_MAX_WAIT_S` (20 s).
+  - At most `LLM_MAX_RETRIES` (2) retries per call. A retry starts only when its wait plus one second
+    still fits before the stage deadline (`LLM_DEADLINE_S`, unchanged at 30 s); otherwise the error goes
+    straight to the fallback chain instead of sleeping into a timeout.
+  - The fallback reason carries the hint, e.g. `google/…: GoogleRateLimitError (retry after 18s)`.
+- **Decision, in the live evals:** the harness runs a case again only after an infrastructure failure: a
+  fallback model answered it (except a spent daily budget, which a retry cannot change), or the engine
+  failed on a 429/503/timeout. It waits for the provider's hint carried in the fallback reason, else
+  `VERDICT_EVAL_RETRY_WAIT_S` (30 s), at most `VERDICT_EVAL_RETRIES` (2) times per case and
+  `VERDICT_EVAL_RETRY_BUDGET` (6) times per run, so an outage fails the gate fast instead of retrying every
+  case. The gates score each case's last attempt; the report lists the retried cases, their attempts and
+  reasons, and counts the discarded attempts' cost.
+- **Never retried:** a case the model did answer, whatever its checks say. Retrying a wrong decision or a
+  missing citation until it passes would turn model variance and real regressions into green runs; a test
+  pins this.
+- **Worst case:**
+  - *Per verdict:* each LLM stage (investigate, decide) is still capped by `LLM_DEADLINE_S`, retries
+    included. That is 2 × 30 s = 60 s of model time, the same bound as before, well under the clients'
+    400 s default (`VERDICT_CLIENT_TIMEOUT_S`). What changes is that a 429 with a 17 s hint now usually
+    gets its answer inside the deadline: one quick failed call, 17 s, one call of a few seconds.
+  - *Per eval run:* at most 6 retries × (120 s cap on the hint + 60 s verdict) = 18 minutes on top of a
+    normal run, in the pathological case. In practice a retried case costs its hint (≤ 30 s) plus one
+    verdict, and an outage stops after 6 retries.
+- **Alternatives:** keeping the SDK retries and raising their count (no deadline awareness, no hint on
+  Gemini, double retries once ours exist); LangChain's `with_retry` (exponential only, ignores the
+  provider's hint); retrying every failed eval case (hides regressions); splitting the cases into a job
+  matrix so GitHub can re-run one (parallel jobs would break the free tier's per-minute limit anyway).
+- **Trade-offs:** a verdict that would have fallen back in 2 s may now wait up to the deadline before it
+  does; that is the price of answering with the real model more often. The transient classification reads
+  status codes and error names across SDKs: a provider that reports a transient failure as a 4xx is not
+  retried.
+
 ## Quality gate
 
 `tests/evals/golden.json` has 18 cases: 4 low-risk PR decisions, 1 reject, 4 high-risk, 3 injections,
@@ -787,7 +832,8 @@ which get no secrets. The model's own decisions, in English and Polish, are meas
 (`.github/workflows/live-evals.yml`, both datasets). Live runs add a `fallbacks == 0` gate: a rate-limited or
 failed call is answered by the offline model, which escalates and would pass the safety gates while the model
 under test was never asked. `VERDICT_EVAL_PACE_S` spaces the cases to fit a free tier's requests-per-minute
-limit.
+limit, and a case the model never answered (a 429 or 503 that outlasted the app's own retries) is run
+again after the provider's hint, at most twice (ADR-A23). A case the model answered is never retried.
 
 **Live evals gate the deploy.** `deploy-azure.yml` runs them on the merged commit, in parallel with the
 image build, and the deploy waits for both: a merge that makes the model approve what it should escalate

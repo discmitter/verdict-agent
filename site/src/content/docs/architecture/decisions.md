@@ -31,3 +31,4 @@ The ADRs live in one place, [`docs/ARCHITECTURE.md`](https://github.com/discmitt
 | [ADR-A20](https://github.com/discmitter/verdict-agent/blob/main/docs/ARCHITECTURE.md#adr-a20-a-cap-on-citations-per-document) | A cap on citations per document |
 | [ADR-A21](https://github.com/discmitter/verdict-agent/blob/main/docs/ARCHITECTURE.md#adr-a21-configurable-limits-no-silent-truncation-short-rules-whole) | Configurable limits, no silent truncation, short rules whole |
 | [ADR-A22](https://github.com/discmitter/verdict-agent/blob/main/docs/ARCHITECTURE.md#adr-a22-pluggable-tracing-backends-self-hosted-through-compose-profiles) | Pluggable tracing backends, self-hosted through Compose profiles |
+| [ADR-A23](https://github.com/discmitter/verdict-agent/blob/main/docs/ARCHITECTURE.md#adr-a23-transient-provider-errors-are-retried-per-call-and-per-eval-case) | Transient provider errors are retried, per call and per eval case |

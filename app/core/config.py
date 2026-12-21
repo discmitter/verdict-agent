@@ -42,7 +42,12 @@ class Settings(BaseSettings):
     google_model: str = "gemini-flash-lite-latest"  # alias: survives model retirements
     llm_timeout_s: float = 20
     llm_deadline_s: float = 30  # wall-clock cap per LLM stage, across retries and fallbacks
-    llm_max_retries: int = 2
+    # Retries of a transient provider error (429, 503, 529, timeout) before the fallback chain; the app owns
+    # them, the SDKs' own retries are off (ADR-A23). A retry starts only if it can finish before the deadline.
+    llm_max_retries: int = Field(default=2, ge=0, le=5)
+    # Longest wait before one retry, in seconds: caps the provider's own hint ("retry in 17s", Retry-After)
+    # and the exponential backoff (1-2 s, 2-4 s, ...).
+    llm_retry_max_wait_s: float = Field(default=20, ge=0, le=60)
     max_tool_iterations: int = 3
     # BCP 47 tag (e.g. `pl`) for requests that do not set `language`; the request's field wins. See ADR-A19.
     default_response_language: str | None = None
