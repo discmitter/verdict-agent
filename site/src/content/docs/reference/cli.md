@@ -79,6 +79,26 @@ verdict feedback VERDICT_ID OUTCOME [OPTIONS]
 | `--api-key` |  | X-API-Key for --url. Env: `VERDICT_API_KEY`. |
 | `--timeout` | `400` | Seconds to wait for the server's response (--url only). Connecting still fails after 10 s. Env: `VERDICT_CLIENT_TIMEOUT_S`. |
 
+## `verdict calibrate`
+
+Measure retrieval on your knowledge base with probe questions and suggest EMBEDDING_MIN_SCORE.
+
+```bash
+verdict calibrate [OPTIONS]
+```
+
+| Argument / option | Default | Description |
+| --- | --- | --- |
+| `--probes` |  | JSON list of {question, expect: [paths/globs] \| "off_topic"}. |
+| `--scope` |  | Scope for probes that name none. Repeatable. |
+| `--k` | `5` | Hits per probe (hit@3 needs at least 3). |
+| `--embedding-model` |  | Compare another fastembed model (indexes KNOWLEDGE_DIR in memory). |
+| `--embedding-backend` |  | fastembed or hashing (indexes KNOWLEDGE_DIR in memory). |
+| `--in-memory` |  | Index KNOWLEDGE_DIR into memory instead of opening the configured store. |
+| `--knowledge-dir` |  | Folder to index with --in-memory (default: KNOWLEDGE_DIR). |
+| `--min-hit-at-1` |  | Exit 1 when hit@1 is below this (CI gate). |
+| `--json` |  | Print the full report as JSON. |
+
 ## `verdict mcp`
 
 Run the MCP server over stdio for Claude Code, Copilot, Cursor, Codex and other agents.
