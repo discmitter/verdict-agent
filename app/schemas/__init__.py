@@ -21,6 +21,10 @@ _ENGINE_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 # rule: ADRs, standards, decision registers, human rulings; the only basis for a decision and for citations.
 # context: PR descriptions, reviews, backlog tasks, bot comments; background shown to the model, never cited.
 Authority = Literal["rule", "context"]
+# Which retrieval query found a citation (ADR-A24). `context` and `path` come from the request's context
+# (diff, PR description, logs); the others from the question itself or a search the model chose to run.
+QueryKind = Literal["question", "options", "context", "path", "tool"]
+QUESTION_QUERIES: frozenset[str] = frozenset({"question", "options", "tool"})
 # added: a new source; updated: content, layer or ingest format changed, re-embedded;
 # unchanged: the stored content hash matches, nothing was embedded.
 IngestStatus = Literal["added", "updated", "unchanged"]
@@ -141,6 +145,14 @@ class Citation(BaseModel):
     snippet: str = ""
     score: float = 0.0
     authority: Authority = "rule"
+    # The retrieval queries that found it. Shared context (one PR description, several questions) matches
+    # the same rules every time, so a rule found only through it cannot ground a verdict (ADR-A24).
+    matched_by: list[QueryKind] = Field(default_factory=list)
+
+    def answers_question(self) -> bool:
+        """Found by the question, its options or a tool search. No provenance (a citation built outside
+        retrieval, or a verdict stored before ADR-A24) counts as before."""
+        return not self.matched_by or not QUESTION_QUERIES.isdisjoint(self.matched_by)
 
 
 class ToolCallRecord(BaseModel):

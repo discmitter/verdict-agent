@@ -86,6 +86,7 @@ A knowledge-base section that grounded the verdict (or, in `context_used`, backg
 | `snippet` | string |  | The text the model saw: one chunk, or a whole short rule (`SECTION_CHARS`). |
 | `score` | number | `0.0` | Similarity score of the passage. |
 | `authority` | `rule` \| `context` | `"rule"` | `rule` grounds a verdict; `context` is background only. |
+| `matched_by` | list of `question` \| `options` \| `context` \| `path` \| `tool` |  |  |
 
 ## Usage
 
