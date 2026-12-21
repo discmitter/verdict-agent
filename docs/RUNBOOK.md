@@ -240,6 +240,14 @@ verify anyway).
   (the CLI waits up to 30 minutes), so prefer letting the startup seed do it. Documents deleted before the
   upgrade carry no origin and are never pruned; to clear them, delete the collection (or `QDRANT_PATH`) and
   restart, then re-ingest external knowledge bases.
+- The first start after upgrading to hybrid retrieval (ADR-A25) copies the index into a new collection,
+  `knowledge_<model>_<dim>_v2`, and logs `collection_migrated` with the chunk count: dense vectors are reused
+  and sparse vectors computed from the stored text, so uploads and rulings carry over and nothing is
+  re-embedded by the copy. The startup seed then re-embeds the `KNOWLEDGE_DIR` documents once (the collection
+  is part of their content hash). The old collection stays for a rollback; once settled, delete it
+  (`DELETE /collections/knowledge_<model>_<dim>` on Qdrant Cloud; embedded, it is a folder under
+  `QDRANT_PATH/collection/`). To compare, `RETRIEVAL_MODE=dense` switches the lexical side off without any
+  re-index.
 - External KB (Obsidian vault, wiki export):
   `uv run verdict ingest ./vault --url https://<app-fqdn>` (re-ingesting the same file replaces its chunks;
   unchanged files are reported `unchanged` and not embedded).

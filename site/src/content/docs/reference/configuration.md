@@ -187,6 +187,18 @@ A rule document, or else the matched section, at most this long reaches the mode
 
 **Type:** integer · **Default:** `2000` · **Bounds:** ≥ 0, ≤ 20000
 
+### `RETRIEVAL_MODE`
+
+Hybrid retrieval (ADR-A25): candidates come from the dense vector and from a sparse BM25 vector over the words and code identifiers; a chunk's score is its cosine plus HYBRID_LEXICAL_WEIGHT x the share of the query's terms it contains, on the cosine's scale, so EMBEDDING_MIN_SCORE keeps its meaning. `dense`: cosine only, as before.
+
+**Type:** `hybrid` \| `dense` · **Default:** `hybrid`
+
+### `HYBRID_LEXICAL_WEIGHT`
+
+Score bonus for a passage that contains all of the question's terms (words, code identifiers); a passage with half of them gets half. 0 makes hybrid rank like dense. Measured: 0.15 (ADR-A25).
+
+**Type:** number · **Default:** `0.15` · **Bounds:** ≥ 0.0, ≤ 0.5
+
 ### `QDRANT_URL`
 
 A Qdrant server or Qdrant Cloud cluster. Unset: embedded Qdrant at `QDRANT_PATH`.
