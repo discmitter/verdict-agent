@@ -10,12 +10,15 @@ Implementations:
 from __future__ import annotations
 
 import asyncio
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from pydantic import BaseModel, Field
 
 from app.core.config import Settings
+from app.core.llm_retry import failure_label, with_retries
 from app.core.logging import get_logger
 from app.core.pricing import cost_usd
 from app.core.telemetry import langfuse_callbacks
@@ -133,7 +136,7 @@ def add_usage(a: Usage, b: Usage) -> Usage:
 
 
 def _failure(exc: BaseException) -> str:
-    return "deadline exceeded" if isinstance(exc, TimeoutError) else type(exc).__name__
+    return failure_label(exc)
 
 
 class UnavailableModel:
@@ -185,6 +188,9 @@ class LangChainDecisionModel:
         offline_fallback: DecisionModel | None = None,
         callbacks: list[Any] | None = None,
         deadline_s: float = 30.0,
+        retries: int = 0,
+        retry_max_wait_s: float = 20.0,
+        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     ) -> None:
         self.provider = provider
         self.model = model
@@ -192,6 +198,9 @@ class LangChainDecisionModel:
         self._fallbacks = fallbacks or []
         self._offline = offline_fallback
         self._deadline_s = deadline_s
+        self._retries = retries
+        self._retry_max_wait_s = retry_max_wait_s
+        self._sleep = sleep
         self._config: dict[str, Any] = {"callbacks": callbacks or [], "run_name": "verdict"}
 
     def _with_fallbacks(self, build: Any, allow_fallback: bool = True) -> Any:
@@ -199,6 +208,16 @@ class LangChainDecisionModel:
         if self._fallbacks and allow_fallback:
             runnable = runnable.with_fallbacks([build(m) for m in self._fallbacks])
         return runnable
+
+    async def _invoke(self, runnable: Any, messages: list[Any], deadline_at: float) -> Any:
+        """One model call, retried on transient errors (ADR-A23) inside the stage deadline."""
+        return await with_retries(
+            lambda: runnable.ainvoke(messages, config=self._config),
+            retries=self._retries,
+            max_wait_s=self._retry_max_wait_s,
+            deadline_at=deadline_at,
+            sleep=self._sleep,
+        )
 
     def _check_offline_fallback(self, req: DecisionRequest, exc: Exception) -> DecisionModel:
         """The offline model to hand a failure to, or raise when there is none or the request forbids it."""
@@ -221,12 +240,13 @@ class LangChainDecisionModel:
         results: list[ToolResult] = []
         usage = Usage(provider=self.provider, model=self.model, billing="api")
         rounds = 0
+        deadline_at = time.monotonic() + self._deadline_s
 
         async def loop() -> None:
             nonlocal usage, rounds
             for _ in range(max(0, max_iterations)):
                 rounds += 1
-                ai = await runnable.ainvoke(messages, config=self._config)
+                ai = await self._invoke(runnable, messages, deadline_at)
                 usage = add_usage(usage, _usage_from_message(ai, self.provider, self.model))
                 tool_calls = list(getattr(ai, "tool_calls", None) or [])
                 if not tool_calls:
@@ -256,9 +276,10 @@ class LangChainDecisionModel:
         runnable = self._with_fallbacks(
             lambda m: m.with_structured_output(VerdictDraft, include_raw=True), req.allow_fallback
         )
-        messages = [SystemMessage(req.system_prompt), HumanMessage(req.decide_prompt)]
+        messages: list[Any] = [SystemMessage(req.system_prompt), HumanMessage(req.decide_prompt)]
+        deadline_at = time.monotonic() + self._deadline_s
         try:
-            out = await asyncio.wait_for(runnable.ainvoke(messages, config=self._config), self._deadline_s)
+            out = await asyncio.wait_for(self._invoke(runnable, messages, deadline_at), self._deadline_s)
         except Exception as exc:
             offline = self._check_offline_fallback(req, exc)
             log.warning("llm_decide_fallback", error=_failure(exc))
@@ -275,7 +296,10 @@ class LangChainDecisionModel:
 
 
 def _chat_model(provider: str, settings: Settings, model: str | None = None) -> Any | None:
-    """Build a LangChain chat model with explicit timeout and bounded retries, or None if not configured."""
+    """Build a LangChain chat model with an explicit timeout, or None if not configured.
+
+    The SDKs' own retries are off: `with_retries` owns them (ADR-A23), so a 429 is not retried twice.
+    """
     if provider == "anthropic" and settings.anthropic_api_key:
         from langchain_anthropic import ChatAnthropic
 
@@ -283,7 +307,7 @@ def _chat_model(provider: str, settings: Settings, model: str | None = None) -> 
             model=model or settings.anthropic_model,
             api_key=settings.anthropic_api_key,
             timeout=settings.llm_timeout_s,
-            max_retries=settings.llm_max_retries,
+            max_retries=0,
             max_tokens=2048,
             temperature=0,
         )
@@ -294,7 +318,7 @@ def _chat_model(provider: str, settings: Settings, model: str | None = None) -> 
             model=model or settings.google_model,
             google_api_key=settings.google_api_key,
             timeout=settings.llm_timeout_s,
-            max_retries=settings.llm_max_retries,
+            max_retries=1,  # google-genai counts attempts, not retries: 1 = a single call
             temperature=0,
         )
     return None
@@ -329,5 +353,7 @@ def build_decision_model(settings: Settings) -> tuple[DecisionModel, list[str]]:
         offline_fallback=heuristic if settings.fallback_provider == "heuristic" else None,
         callbacks=langfuse_callbacks(settings),
         deadline_s=settings.llm_deadline_s,
+        retries=settings.llm_max_retries,
+        retry_max_wait_s=settings.llm_retry_max_wait_s,
     )
     return model, []
