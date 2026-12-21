@@ -9,6 +9,7 @@ raw request, before `redact_input`, so LangSmith env tracing is switched off in 
 
 from __future__ import annotations
 
+import atexit
 import os
 import sys
 import threading
@@ -249,7 +250,7 @@ def configure_tracing(settings: Settings) -> None:
                 "openinference.project.name": SERVICE_NAME,  # Phoenix project
             }
         )
-        provider = TracerProvider(resource=resource)
+        provider = TracerProvider(resource=resource, shutdown_on_exit=False)  # one atexit hook, below
         # Export runs on the processor's thread with its own timeout; a full queue drops spans instead of
         # blocking, so a slow or dead collector never fails or slows a verdict.
         provider.add_span_processor(
@@ -258,6 +259,17 @@ def configure_tracing(settings: Settings) -> None:
         _tracing.provider = provider
         _tracing.tracer = provider.get_tracer(SERVICE_NAME)
         _tracing.content = settings.trace_content == "redacted"
+
+
+def _shutdown_tracing() -> None:
+    """At exit (a CLI run, a container stop): export what is queued, bounded by the export timeout."""
+    with _tracing.lock:
+        if _tracing.provider is not None:
+            _tracing.provider.shutdown()
+            _tracing.provider = None
+
+
+atexit.register(_shutdown_tracing)
 
 
 def flush_tracing(timeout_ms: int = 5_000) -> None:

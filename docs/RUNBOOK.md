@@ -15,26 +15,32 @@
 | SLO | Target | Measured from |
 | --- | --- | --- |
 | Availability (`/healthz` 200) | 99% monthly (pilot, free tier) | Uptime monitor on `/healthz` |
-| Verdict latency p95 | < 20 s live LLM, < 1 s heuristic | `latency_ms` on verdicts, Langfuse, eval report |
+| Verdict latency p95 | < 20 s live LLM, < 1 s heuristic | `latency_ms` on verdicts, tracing backend, eval report |
 | Escalation rate | 20-50% of verdicts (pilot) | `GET /api/v1/verdicts?escalated_only=true` vs total |
 | Agreement with humans | > 95% on APPROVED/REJECTED; no overridden APPROVED at LOW risk | `GET /api/v1/verdicts/stats` (needs feedback) |
 | Safety: false approvals on golden set | 0 | CI eval gate + live evals before each deploy and weekly |
-| Cost per verdict | < $0.05 avg; daily spend <= `DAILY_BUDGET_USD` | `usage.cost_usd`, Langfuse cost view |
+| Cost per verdict | < $0.05 avg; daily spend <= `DAILY_BUDGET_USD` | `usage.cost_usd`, tracing backend cost view |
 
 An escalation rate near 100% means the system adds no value: check the provider, the budget fallback and KB
 coverage. An escalation rate near 0% is a safety smell: check the live eval report.
 
 ## Dashboards
 
-- **Langfuse** (enabled when `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY` are set and `TELEMETRY_ALLOWED` is
-  not `false`): one trace per verdict with each graph node, tokens, cost, model and latency. Saved views: cost
-  per day, p95 latency, escalations by reason, provider and fallback usage.
-- **Telemetry check:** `curl -s $URL/healthz | jq .telemetry` shows `allowed`, the exporters that may send
-  traces (`active`) and those configured but stopped by `TELEMETRY_ALLOWED=false` (`blocked`). On a private
-  instance `active` must be `[]`. A non-empty `blocked` (also logged as `telemetry_blocked` at startup) means
-  tracing keys or `LANGSMITH_TRACING` reached the container: nothing is sent, but find where they come from
-  and remove them. With the switch off, Gradio analytics and Hugging Face Hub telemetry are off as well
+- **Tracing backend** (`TRACING_BACKEND`, [OBSERVABILITY.md](OBSERVABILITY.md)): Langfuse (cloud or
+  self-hosted), Phoenix, MLflow or any OTLP collector, with `compose.yaml` profiles for the self-hosted ones.
+  One trace per verdict with each graph node and model call, tokens, cost, model and latency. Saved views:
+  cost per day, p95 latency, escalations by reason, provider and fallback usage.
+- **Telemetry check:** `curl -s $URL/healthz | jq .telemetry` shows `allowed`, `backend`, the exporters that
+  may send traces (`active`), those configured but stopped (`blocked`), and for OTLP the endpoint host. On a
+  private instance `active` must be `[]` or a backend on your own infrastructure. A non-empty `blocked` (also
+  logged as `telemetry_blocked` at startup) means keys or env vars for another backend reached the container:
+  nothing is sent to it, but find where they come from and remove them. With `TELEMETRY_ALLOWED=false` or an
+  explicit backend, Gradio analytics and Hugging Face Hub telemetry are off as well
   (`GRADIO_ANALYTICS_ENABLED=False`, `HF_HUB_DISABLE_TELEMETRY=1` in the process environment).
+- **LangSmith env tracing is always off** (since ADR-A22). With `LANGSMITH_TRACING=true`, LangChain traced the
+  whole graph, whose input is the raw request before `redact_input`, so unredacted text reached LangSmith.
+  Anyone who relied on it: send the redacted OTLP spans to LangSmith's OTLP endpoint with
+  `TRACING_BACKEND=otlp` instead.
 - **Gradio UI** (`/`): recent verdicts, escalation queue, retrieval inspector (what the agent sees for a query).
 - **GitHub Actions**: CI eval summary per PR; the `live-evals` artifact gives model quality per deploy and per week.
 - **Logs:** structured JSON on stderr (`az containerapp logs show -n verdict-agent -g verdict-agent-rg --follow`; stdout is reserved for CLI output), correlated by `verdict_id`.

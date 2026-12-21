@@ -1,0 +1,219 @@
+# verdict-agent on one machine, with an optional self-hosted tracing backend (ADR-A22).
+#
+#   docker compose up -d                       # verdict-agent only (traces: none, or a hosted service)
+#   docker compose --profile phoenix up -d     # + Arize Phoenix   http://127.0.0.1:6006
+#   docker compose --profile mlflow up -d      # + MLflow          http://127.0.0.1:5000
+#   docker compose --profile langfuse up -d    # + Langfuse        http://127.0.0.1:3000  (heavy: 6 containers)
+#
+# Or put COMPOSE_PROFILES=phoenix in .env and always run `docker compose up -d`. Each profile also needs
+# TRACING_BACKEND and its endpoint in .env: the presets are in docs/OBSERVABILITY.md.
+#
+# Every port binds to 127.0.0.1. Passwords marked CHANGEME are local-only defaults: override them in .env
+# before the stack is reachable from anywhere else. Image tags are pinned; bump them deliberately.
+name: verdict-agent
+
+services:
+  verdict:
+    build: .
+    image: verdict-agent:local
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # No reverse proxy in front locally: X-Forwarded-For is client-controlled (the image defaults to 1).
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-0}
+    ports:
+      - 127.0.0.1:7860:7860
+    volumes:
+      - verdict_data:/home/user/app/data
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- phoenix (1 container, SQLite)
+  # Elastic License 2.0: free to self-host, not to offer as a managed service.
+  phoenix:
+    profiles: [phoenix]
+    image: docker.io/arizephoenix/phoenix:version-22.1.0
+    environment:
+      PHOENIX_WORKING_DIR: /mnt/data
+      # Phoenix >= 21 turns authentication on when it listens beyond loopback, which it does in Docker.
+      # Off for a laptop (the UI port binds to 127.0.0.1); set true and send an API key in
+      # OTEL_EXPORTER_OTLP_TRACES_HEADERS on a shared host.
+      PHOENIX_ENABLE_AUTH: ${PHOENIX_ENABLE_AUTH:-false}
+      # No calls home from the trace store either (fonts, telemetry, price updates).
+      PHOENIX_ALLOW_EXTERNAL_RESOURCES: ${PHOENIX_ALLOW_EXTERNAL_RESOURCES:-false}
+    ports:
+      - 127.0.0.1:6006:6006 # UI and OTLP/HTTP (/v1/traces)
+    volumes:
+      - phoenix_data:/mnt/data
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- mlflow (1 container, SQLite)
+  # Apache 2.0. OTLP ingest needs MLflow >= 3.6 and the x-mlflow-experiment-id header (0 = Default).
+  mlflow:
+    profiles: [mlflow]
+    image: ghcr.io/mlflow/mlflow:v3.18.1
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --backend-store-uri=sqlite:////mlflow/mlflow.db
+      - --artifacts-destination=/mlflow/artifacts
+      # MLflow >= 3.5 rejects Host headers it does not know (DNS-rebinding protection): allow the compose
+      # service name next to the local defaults.
+      - --allowed-hosts=mlflow,mlflow:5000,localhost,localhost:5000,127.0.0.1,127.0.0.1:5000
+    ports:
+      - 127.0.0.1:5000:5000
+    volumes:
+      - mlflow_data:/mlflow
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- langfuse (self-hosted v4 stack)
+  # Follows Langfuse's own docker-compose.yml (without the optional AI gateway). MIT core. Needs several GB
+  # of RAM; on a laptop prefer phoenix or mlflow. Headless init (LANGFUSE_INIT_* in .env) creates the org,
+  # project and API keys, so LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY serve both Langfuse and verdict-agent.
+  langfuse-worker:
+    profiles: [langfuse]
+    image: docker.io/langfuse/langfuse-worker:4.93.0
+    depends_on: &langfuse-depends-on
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    environment: &langfuse-env
+      NEXTAUTH_URL: http://localhost:3000
+      DATABASE_URL: postgresql://postgres:${LANGFUSE_POSTGRES_PASSWORD:-postgres}@postgres:5432/postgres # CHANGEME
+      SALT: ${LANGFUSE_SALT:-local-salt-change-me} # CHANGEME
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000000} # CHANGEME: openssl rand -hex 32
+      TELEMETRY_ENABLED: "false" # Langfuse's own usage statistics: off, like ours
+      CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse} # CHANGEME
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_PASSWORD:-miniosecret} # CHANGEME
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+      LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+      LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: minio
+      LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_PASSWORD:-miniosecret} # CHANGEME
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://localhost:9090
+      LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_AUTH: ${LANGFUSE_REDIS_PASSWORD:-myredissecret} # CHANGEME
+    ports:
+      - 127.0.0.1:3030:3030
+    restart: unless-stopped
+
+  langfuse-web:
+    profiles: [langfuse]
+    image: docker.io/langfuse/langfuse:4.93.0
+    depends_on: *langfuse-depends-on
+    environment:
+      <<: *langfuse-env
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-local-nextauth-change-me} # CHANGEME
+      LANGFUSE_S3_MEDIA_UPLOAD_INTERNAL_ENDPOINT: http://minio:9000
+      # Empty by default (no init, sign up in the UI); the preset in docs/OBSERVABILITY.md sets them all.
+      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-}
+      LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_ID:-}
+      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-}
+      LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_ID:-}
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-} # pk-lf-...
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-} # sk-lf-...
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-}
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:-}
+    ports:
+      - 127.0.0.1:3000:3000
+    restart: unless-stopped
+
+  clickhouse:
+    profiles: [langfuse]
+    image: docker.io/clickhouse/clickhouse-server:26.3.62.3
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse} # CHANGEME
+    volumes:
+      - langfuse_clickhouse_data:/var/lib/clickhouse
+      - langfuse_clickhouse_logs:/var/log/clickhouse-server
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 1s
+    restart: unless-stopped
+
+  minio:
+    profiles: [langfuse]
+    # Chainguard publishes only `latest`: pinned by digest.
+    image: cgr.dev/chainguard/minio@sha256:c20251e189233dc49ed79646784d8ffa01ce5571f9a77754d2a53af0447ab904
+    entrypoint: sh
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: ${LANGFUSE_MINIO_PASSWORD:-miniosecret} # CHANGEME
+    ports:
+      - 127.0.0.1:9090:9000 # media uploads from the browser
+    volumes:
+      - langfuse_minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 1s
+      timeout: 5s
+      retries: 5
+      start_period: 1s
+    restart: unless-stopped
+
+  redis:
+    profiles: [langfuse]
+    image: docker.io/redis:7.4.7
+    command: --requirepass ${LANGFUSE_REDIS_PASSWORD:-myredissecret} --maxmemory-policy noeviction
+    volumes:
+      - langfuse_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 10s
+      retries: 10
+    restart: unless-stopped
+
+  postgres:
+    profiles: [langfuse]
+    image: docker.io/postgres:17.7
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${LANGFUSE_POSTGRES_PASSWORD:-postgres} # CHANGEME
+      POSTGRES_DB: postgres
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      - langfuse_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  verdict_data:
+  phoenix_data:
+  mlflow_data:
+  langfuse_postgres_data:
+  langfuse_clickhouse_data:
+  langfuse_clickhouse_logs:
+  langfuse_minio_data:
+  langfuse_redis_data:

@@ -238,7 +238,9 @@ flowchart LR
   runs a verdict with `LANGSMITH_TRACING=true` and a key set and checks that no LangSmith tracer is created,
   against a control run where one is. The default stays `true`, so
   existing deployments keep their tracing; private instances set `false`. Trade-off: `/healthz` is public and
-  now says which exporters are configured (names only, never keys).
+  now says which exporters are configured (names only, never keys). Since ADR-A22, LangSmith env tracing is
+  off in every mode (it traced the unredacted graph input), and `TRACING_BACKEND` picks the one channel that
+  may trace.
 - **Unicode names, one spelling each:** scope segments and uploaded file names allow Unicode letters and
   digits (and a leading `_`), so teams do not have to slugify `decyzje-ąę/` or `_shared/`. Every name is
   NFC-normalised before validation and storage, and scopes are lower-cased after that, so NFD and NFC input
@@ -670,18 +672,23 @@ flowchart LR
     that hooks the whole graph, which is what LangSmith env tracing and the OpenInference LangChain
     instrumentor do, records the root span's input, so unredacted text leaves the host. That breaks the
     rule that only redacted text reaches telemetry (AGENTS.md, rule 2). The Langfuse callback is attached
-    to the model calls only, so it sees redacted prompts.
+    to the model calls only, so it sees redacted prompts. A test records it: a LangChain callback on the
+    graph run receives an e-mail address from the question verbatim.
   - There is no `compose.yaml`; local runs use `uv run` or `docker run`.
 - **Decision:**
   - `TRACING_BACKEND`: `auto` (default, today's behaviour: Langfuse when both keys are set), `none`,
     `langfuse` (cloud or self-hosted, chosen by `LANGFUSE_HOST`) or `otlp`.
   - `otlp`: the app emits OpenTelemetry spans itself and sends them with the OTLP/HTTP exporter to
-    `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (standard OTel env vars, headers included). Spans per verdict:
+    `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (standard OTel env vars, headers included), through a private
+    `TracerProvider` (not the OTel global) and a `BatchSpanProcessor` with a 10 s export timeout. Spans per
+    verdict:
     - a root `verdict` span with verdict id, mode, decision, risk, confidence, provider, model, tokens,
       cost and latency;
-    - one child span per graph node, built from the verdict's own trace;
-    - one LLM span per model call. These use OpenInference attribute names, so Phoenix shows them as LLM
-      calls, and carry the redacted prompt and output.
+    - one child span per graph node, opened by the `traced()` wrapper every node already has;
+    - one LLM span per model call, under its node. These use OpenInference attribute names, so Phoenix
+      shows them as LLM calls, plus the OTel GenAI ones (`gen_ai.*`), and carry the rendered (redacted)
+      prompts and the output. The few attribute names are constants in `app/core/telemetry.py`, not a
+      dependency.
 
     One exporter covers Phoenix, MLflow, Jaeger, Tempo, any OTel collector and Langfuse's OTLP endpoint.
   - `TRACE_CONTENT`: `redacted` (default) or `none`. `none` keeps metrics and structure and drops prompt
@@ -694,7 +701,8 @@ flowchart LR
     other backends are ignored and reported as `blocked`. Library usage statistics (Gradio, Hugging Face
     Hub) are off too. `auto` keeps them as they are today.
   - **The hard switch still wins.** `TELEMETRY_ALLOWED=false` creates no exporter whatever the backend, as
-    before. `/healthz` reports the backend and the endpoint's host, never credentials.
+    before. `/healthz` reports the backend and, for OTLP, the endpoint's host and port and the content
+    mode, never headers or URL credentials.
   - **`compose.yaml` with profiles.** The `verdict` service always starts: built from the Dockerfile, with
     `.env` and a data volume, and Qdrant embedded as before. These profiles add a backend next to it:
 
@@ -703,11 +711,20 @@ flowchart LR
     | (none) | nothing | - | traces stay in the verdicts database and the UI, or go to a hosted service |
     | `phoenix` | Arize Phoenix, one container, SQLite volume | Elastic License 2.0 | light |
     | `mlflow` | MLflow tracking server, one container, SQLite volume | Apache 2.0 | light |
-    | `langfuse` | self-hosted Langfuse v3: web, worker, Postgres, ClickHouse, Redis, MinIO | MIT core | heavy, several GB of RAM |
+    | `langfuse` | self-hosted Langfuse v4: web, worker, Postgres, ClickHouse, Redis, MinIO | MIT core | heavy, several GB of RAM |
 
-    The user chooses with `COMPOSE_PROFILES` and `TRACING_BACKEND` in `.env`, and the docs give presets.
-    Langfuse Cloud and external OTLP targets need no profile. Image tags are pinned, ports bind to
-    `127.0.0.1`, and local credentials come from `.env`.
+    The user chooses with `COMPOSE_PROFILES` and `TRACING_BACKEND` in `.env`, and
+    [OBSERVABILITY.md](OBSERVABILITY.md) gives presets. Langfuse Cloud and external OTLP targets need no
+    profile. Image tags are pinned (MinIO, published only as `latest`, by digest), ports bind to `127.0.0.1`,
+    and local credentials come from `.env`. Facts the profiles depend on:
+    - Phoenix 21+ turns authentication on when it listens beyond loopback, as it does in Docker. The
+      profile sets `PHOENIX_ENABLE_AUTH=false` (the port binds to `127.0.0.1`) and
+      `PHOENIX_ALLOW_EXTERNAL_RESOURCES=false`.
+    - MLflow ingests OTLP/HTTP from 3.6 and needs the `x-mlflow-experiment-id` header. From 3.5 it rejects
+      unknown `Host` headers, so the profile adds the service name to `--allowed-hosts`.
+    - Langfuse's stack follows its own compose file, without the optional AI gateway. Headless
+      initialisation creates the project with the same keys verdict-agent uses, and Langfuse's own
+      telemetry is off.
   - **The zero-container option already exists.** Every verdict is stored with its usage, latency and
     per-node trace in SQLite, shown in the Gradio UI and summarised by `/api/v1/verdicts/stats`. No
     separate dashboard is added.
@@ -721,8 +738,8 @@ flowchart LR
 - **Trade-offs:**
   - Own spans show what the app knows (nodes, model calls, citations), not each LangChain internal. That
     is enough for latency, cost and RAG debugging, and is the price of guaranteed redaction.
-  - New dependencies: `opentelemetry-sdk` and `opentelemetry-exporter-otlp-proto-http`, small and pure
-    Python.
+  - New direct dependencies: `opentelemetry-sdk` and `opentelemetry-exporter-otlp-proto-http`. They were
+    already installed as dependencies of `langfuse`, so the image does not grow.
   - None of the backends ship in the image. Phoenix's ELv2 allows self-hosting but not offering it as a
     managed service. That is the operator's choice, and the docs say so.
   - The self-hosted Langfuse profile is heavy. The docs recommend Phoenix or MLflow for a laptop.

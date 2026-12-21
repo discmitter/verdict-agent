@@ -50,11 +50,11 @@ flowchart LR
 | Security | PII/secret redaction before any LLM, vector store or log · untrusted input fenced as data · injection ⇒ escalate · constant-time API-key auth · upload validation |
 | Reliability | timeouts on every call · bounded retries + fallback chain · `Idempotency-Key` (replays never re-run the agent, also after a restart; stored in SQLite) · bounded tool loop · rate limiting |
 | Quality gate | 16-case golden dataset in CI: safety escalation recall 100 %, zero false approvals, accuracy and grounding ≥ 85 % ([tests/evals](tests/evals)) |
-| Observability | per-node trace, latency and **cost per verdict** in every response · structured JSON logs · optional Langfuse tracing |
+| Observability | per-node trace, latency and **cost per verdict** in every response · structured JSON logs · tracing to Langfuse, Phoenix, MLflow or any OTLP collector, self-hosted via `docker compose --profile` ([OBSERVABILITY.md](docs/OBSERVABILITY.md)) |
 | Economics | daily USD budget guard that degrades to the $0 offline model · cheap fallback model · free hosting |
-| Handover | [ARCHITECTURE](docs/ARCHITECTURE.md) (decisions + trade-offs) · [RUNBOOK](docs/RUNBOOK.md) (SLOs, alerts, rollback) · [INTEGRATION](docs/INTEGRATION.md) · [DEPLOY](docs/DEPLOY.md) |
+| Handover | [ARCHITECTURE](docs/ARCHITECTURE.md) (decisions + trade-offs) · [RUNBOOK](docs/RUNBOOK.md) (SLOs, alerts, rollback) · [INTEGRATION](docs/INTEGRATION.md) · [DEPLOY](docs/DEPLOY.md) · [OBSERVABILITY](docs/OBSERVABILITY.md) |
 
-**Stack:** Python 3.12 · FastAPI · LangGraph · LangChain (Anthropic, Google) · Qdrant (embedded or Cloud) · fastembed · Gradio · structlog · Langfuse · pytest · GitHub Actions (OIDC) · Docker · GHCR · Azure Container Apps.
+**Stack:** Python 3.12 · FastAPI · LangGraph · LangChain (Anthropic, Google) · Qdrant (embedded or Cloud) · fastembed · Gradio · structlog · Langfuse · OpenTelemetry · pytest · GitHub Actions (OIDC) · Docker · GHCR · Azure Container Apps.
 
 ## Quickstart
 
