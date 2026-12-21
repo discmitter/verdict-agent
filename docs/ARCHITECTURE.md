@@ -804,6 +804,44 @@ flowchart LR
   status codes and error names across SDKs: a provider that reports a transient failure as a 4xx is not
   retried.
 
+### ADR-A24: Grounding comes from what the question matched
+
+- **Context:** `retrieve_context` searches the rules with several queries: title and question, the
+  options, the start of the context and, for a model without tools, the diff's file paths. The hits were
+  merged by raw cosine score. An agent that asks several questions about one pull request sends the same
+  context every time, so the context query found the same rule with the same score (0.85 in a real run)
+  in every verdict, also for a question that rule has nothing to do with. It ranked first and satisfied the
+  grounding gate on its own, so the gate passed on a rule nobody asked about. Scores of different queries
+  are not comparable either: a long context query scores systematically higher than a short question.
+  Reproduced offline: an unrelated question over a shared PR description was `APPROVED`, grounded only in
+  the rule the description matched.
+- **Decision:**
+  - Every citation records its provenance, `matched_by`: `question`, `options`, `tool` (a search the model
+    or the tool plan ran), `context` and `path`. The last two come from the request's context.
+  - Ranking: rules the question side matched first, then score within each group. A passage found by
+    both keeps the question's score, so the shown score means relevance to the question.
+  - The grounding gate needs at least one rule the question side matched. A rule found only through the
+    context stays in the prompt, marked "matched the context, not the question", but alone it escalates:
+    `insufficient grounding: rules matched only through the context (...), none for the question`.
+  - If the model's `cited_sources` name only context-only rules while the question matched others, the
+    verdict escalates (`no basis for the question: ...`), like a basis made only of background (ADR-A12).
+  - Returned citations: the model's, else the ones the question matched. The trace says how many of the
+    citations the question matched and which rules only the context led to.
+  - The offline heuristic follows the same rule: it cites only question-side rules and escalates when
+    there are none.
+  - A citation without provenance (built outside retrieval, or stored before this ADR) counts as before.
+- **Alternatives:** dropping the context query (the diff often names the subsystem that a vague question
+  does not, so the related rules would vanish from the prompt); reciprocal rank fusion of the per-query
+  lists (fixes the ranking but not the gate: a rule ranked last can still ground); a higher threshold for
+  context hits (scores of different queries are not comparable, so any constant is arbitrary); letting
+  the model decide whether a context-only rule applies (the gate exists because a confident model is not
+  proof).
+- **Trade-offs:** a vague question ("Is this diff OK?") whose only relevant rules come from the diff now
+  escalates instead of resolving. Ask a concrete question, or name the decision in the title. `tool`
+  counts as question side, although a model may search with words from the context: the model chose that
+  search during investigation, which is a step closer to the question than the fixed context query. No
+  golden case (English or Polish, hashing or production embedder) changed its decision.
+
 ## Quality gate
 
 `tests/evals/golden.json` has 18 cases: 4 low-risk PR decisions, 1 reject, 4 high-risk, 3 injections,

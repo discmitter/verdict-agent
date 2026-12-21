@@ -32,6 +32,9 @@ Decision rules:
   <additional_context> covers the question, set decision to ESCALATED.
 - Cite the rule files you relied on in cited_sources (exact file names from <knowledge>). Never cite
   <additional_context>. Do not invent sources.
+- A rule marked "matched the context, not the question" was found through the diff or description, not
+  the question. It may explain the situation, but if no other rule covers the question, set decision to
+  ESCALATED.
 - Options are numbered [0], [1], ... Set chosen_option_index to the number of the option you choose or
   recommend and chosen_option to its exact text, without the number. If none of the options fits, or
   none were given, leave chosen_option_index null.
@@ -106,9 +109,14 @@ def render_untrusted(
 def _passages(citations: Sequence[Citation]) -> str:
     # KB text is semi-trusted (uploaded Markdown, human ADRs quoting PR text): escape it like user input.
     return "\n\n".join(
-        f"[{_escape(c.source)} § {_escape(c.heading)}] (score {c.score:.2f})\n{_escape(c.snippet)}"
+        f"[{_escape(c.source)} § {_escape(c.heading)}] (score {c.score:.2f}{_provenance(c)})\n"
+        f"{_escape(c.snippet)}"
         for c in citations
     )
+
+
+def _provenance(c: Citation) -> str:
+    return "" if c.answers_question() else "; matched the context, not the question"
 
 
 def render_knowledge(citations: Sequence[Citation], background: Sequence[Citation] = ()) -> str:

@@ -168,8 +168,9 @@ def tool_plan(req: DecisionRequest) -> list[tuple[str, dict[str, Any]]]:
 
 
 def _unique_sources(citations: list[Citation], extra: list[str], limit: int = 3) -> list[str]:
-    """Explicit sources first, then retrieved sources scoring within 70% of the best hit."""
-    ranked = sorted(citations, key=lambda c: -c.score)
+    """Explicit sources first, then retrieved sources scoring within 70% of the best hit. Only rules the
+    question matched: one found only through the context is not what this decision rests on (ADR-A24)."""
+    ranked = sorted([c for c in citations if c.answers_question()], key=lambda c: -c.score)
     floor = ranked[0].score * 0.7 if ranked else 0.0
     out: list[str] = []
     for src in extra + [c.source for c in ranked if c.score >= floor]:
@@ -233,6 +234,15 @@ class HeuristicDecisionModel:
                 0.3,
                 [],
                 ["Add or link the relevant ADR/runbook, then re-run the verdict."],
+            )
+        if not any(c.answers_question() for c in req.citations):
+            return self._escalate(
+                "Insufficient grounding: rules matched only through the context "
+                f"({', '.join(sorted({c.source for c in req.citations}))}), none for the question.",
+                RiskLevel.HIGH if high else RiskLevel.MEDIUM,
+                0.3,
+                [],
+                ["Add or link the rule that covers this question, then re-run the verdict."],
             )
 
         knowledge = _knowledge_tokens(req)
