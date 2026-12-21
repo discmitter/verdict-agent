@@ -37,9 +37,11 @@ from app.schemas import (
     LimitHit,
     RecordedFeedback,
     RiskLevel,
+    SourceRef,
     TraceStep,
     Usage,
     VerdictFeedback,
+    VerdictFilter,
     VerdictResult,
     VerdictSummary,
     WorkItemContext,
@@ -195,12 +197,18 @@ class GraphVerdictEngine:
             scopes=ctx.scopes,
             language=ctx.language,
             options=options,
+            source=self._redacted_source(ctx.source),
             context_used=state.get("background", []),
             context_truncated_at=state.get("context_truncated_at"),
             excluded_sources=state.get("excluded_sources", [])[:MAX_EXCLUDED_LISTED],
             warnings=state.get("warnings", []),
             **outcome,
         )
+
+    def _redacted_source(self, source: SourceRef) -> SourceRef:
+        """The caller's free-form `source`, redacted like every other input before it is stored."""
+        fields = source.model_dump()
+        return SourceRef(**{k: self.redactor.redact(v).text if v else v for k, v in fields.items()})
 
     @staticmethod
     def _fallback_outcome(state: GraphState) -> dict[str, Any]:
@@ -240,8 +248,13 @@ class GraphVerdictEngine:
     def get_verdict(self, verdict_id: str) -> VerdictResult | None:
         return self.verdicts.get(verdict_id)
 
-    def list_verdicts(self, *, escalated_only: bool = False, limit: int = 50) -> list[VerdictResult]:
-        return self.verdicts.list(escalated_only=escalated_only, limit=limit)
+    def list_verdicts(
+        self, *, escalated_only: bool = False, limit: int = 50, filters: VerdictFilter | None = None
+    ) -> list[VerdictResult]:
+        return self.verdicts.list(escalated_only=escalated_only, limit=limit, filters=filters)
+
+    def verdict_agents(self) -> list[str]:
+        return self.verdicts.agents()
 
     def resolve_escalation(self, verdict_id: str, resolution: EscalationResolution) -> VerdictResult:
         """Raises KeyError for an unknown id and ValueError if the verdict was not escalated."""
@@ -283,11 +296,11 @@ class GraphVerdictEngine:
         log.info("feedback_recorded", verdict_id=verdict.id, outcome=recorded.outcome)
         return verdict.model_copy(update={"feedback": recorded})
 
-    def feedback_stats(self) -> FeedbackStats:
-        return self.verdicts.feedback_stats()
+    def feedback_stats(self, filters: VerdictFilter | None = None) -> FeedbackStats:
+        return self.verdicts.feedback_stats(filters)
 
-    def verdict_summary(self, window: int = 1_000) -> VerdictSummary:
-        return self.verdicts.summary(window)
+    def verdict_summary(self, window: int = 1_000, filters: VerdictFilter | None = None) -> VerdictSummary:
+        return self.verdicts.summary(window, filters)
 
     def _write_back(self, verdict: VerdictResult, adr_id: str, adr: str) -> tuple[str | None, str | None]:
         """Index the ruling (a rule document, ADR-A12) and persist it. Returns (indexed source, file path)."""

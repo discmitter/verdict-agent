@@ -52,6 +52,28 @@ feedback while there is none). Over the API, `GET /api/v1/verdicts/stats` return
 }
 ```
 
+### Filter by agent, scope and time
+
+Manual tests and a runner's real questions land in the same database, so measure them apart. The stats and
+the verdict list take the same filters, and every given one must match:
+
+| Parameter | Matches |
+| --- | --- |
+| `agent` | the request's `source.agent`, e.g. `backlog-runner` |
+| `scope` | a knowledge scope the verdict searched |
+| `mode` | `pr_decision` or `incident_triage` |
+| `provider` | `usage.provider`, e.g. `cli`, `google`, `heuristic` |
+| `since`, `until` | created at or after / before (ISO 8601; a time without an offset is UTC) |
+
+```bash
+curl -s -H "X-API-Key: $KEY"   "http://127.0.0.1:7860/api/v1/verdicts/stats?agent=backlog-runner&since=2026-12-01T00:00:00Z"
+```
+
+Set `source.agent` on every request your integration sends, or its verdicts cannot be told apart.
+Verdicts stored before `source` was recorded have no agent: they match only when `agent` is not given.
+The **Stats** tab has the same filter as two dropdowns: the agents seen so far and a period (last 24 hours,
+7 days, 30 days).
+
 `agreement_rate` is `agree / (agree + override)`, and `null` while a group has no feedback. Look hardest at
 overrides of APPROVED verdicts: those are false approvals. Add each disagreement to the golden dataset so the
 [quality gate](/verdict-agent/architecture/quality-gate/) catches it next time.

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import gradio as gr
+import pytest
 
 from app.core.store import VerdictStore
 from app.schemas import (
@@ -13,18 +14,23 @@ from app.schemas import (
     Mode,
     RecordedFeedback,
     RiskLevel,
+    SourceRef,
     TraceStep,
     Usage,
+    VerdictFilter,
     VerdictResult,
     VerdictSummary,
     WorkItemContext,
 )
 from app.ui.blocks import _stats_tab
 from app.ui.render import (
+    ALL_AGENTS,
+    EMPTY_FILTERED_STATS,
     EMPTY_STATS,
     render_agreement,
     render_badge,
     render_stats_summary,
+    stats_filter,
     stats_rows,
 )
 from tests.unit.fakes import FakeEngine
@@ -155,9 +161,9 @@ async def test_stats_tab_loads_the_summary_table_and_a_verdicts_trace() -> None:
     approved = await engine.evaluate(WorkItemContext(title="approve tenacity", question="Add retries?"))
     await engine.evaluate(WorkItemContext(title="escalate a breaking rename", question="Rename it?"))
     with gr.Blocks() as demo:
-        load_stats, view = _stats_tab(lambda: engine)
-    summary, agreement, ids, rows = await load_stats()
-    assert len(view) == 4 and len(ids) == 2 and len(rows) == 2
+        load_stats, inputs, view = _stats_tab(lambda: engine)
+    _agents, summary, agreement, ids, rows = await load_stats(ALL_AGENTS, "All time")
+    assert len(inputs) == 2 and len(view) == 5 and len(ids) == 2 and len(rows) == 2
     assert "50% to a human" in summary and "No feedback yet" in agreement
     show = next(f.fn for f in demo.fns.values() if getattr(f.fn, "__name__", "") == "show")
     badge, details, _how, _tools, _trace = await show(approved.id)
@@ -168,3 +174,97 @@ async def test_stats_tab_loads_the_summary_table_and_a_verdicts_trace() -> None:
     assert trace == [["decide", "ok", 250.0, ""]] and "1 steps" in how["label"]
     missing = await show("does-not-exist")
     assert "Not found" in missing[0]
+
+
+# ---- filters (agent, scope, mode, provider, time window) ------------------------------------------------
+
+
+def _tagged(
+    agent: str | None, *, scopes: list[str] | None = None, provider: str = "cli", **kw: object
+) -> VerdictResult:
+    v = _verdict(Decision.APPROVED, 100, provider=provider, **kw)  # type: ignore[arg-type]
+    return v.model_copy(update={"source": SourceRef(agent=agent), "scopes": scopes or []})
+
+
+def _store_with(verdicts: list[VerdictResult]) -> VerdictStore:
+    store = VerdictStore()
+    for v in verdicts:
+        store.save(v)
+    return store
+
+
+RUNNER = _tagged("backlog-runner", scopes=["team/decisions"], minutes_ago=5)
+OLD_RUNNER = _tagged("backlog-runner", scopes=["team/decisions"], minutes_ago=60 * 24 * 10)
+MANUAL = _tagged("manual", provider="google", minutes_ago=1)
+LEGACY = _tagged(None, minutes_ago=2)  # stored before `source` was recorded: no agent
+ALL = [RUNNER, OLD_RUNNER, MANUAL, LEGACY]
+NOW = datetime.now(UTC)
+
+FILTER_CASES = [
+    (VerdictFilter(), {RUNNER.id, OLD_RUNNER.id, MANUAL.id, LEGACY.id}),
+    (VerdictFilter(agent="backlog-runner"), {RUNNER.id, OLD_RUNNER.id}),
+    (VerdictFilter(agent="backlog-runner", since=NOW - timedelta(days=7)), {RUNNER.id}),
+    (VerdictFilter(until=NOW - timedelta(days=7)), {OLD_RUNNER.id}),
+    (VerdictFilter(scope="team/decisions"), {RUNNER.id, OLD_RUNNER.id}),
+    (VerdictFilter(provider="google"), {MANUAL.id}),
+    (VerdictFilter(mode=Mode.INCIDENT_TRIAGE), set()),
+    (VerdictFilter(agent="nobody"), set()),
+]
+
+
+@pytest.mark.parametrize(("filters", "expected"), FILTER_CASES)
+def test_sql_filters_match_the_python_rules(filters: VerdictFilter, expected: set[str]) -> None:
+    store = _store_with(ALL)
+    assert {v.id for v in store.list(filters=filters)} == expected
+    assert {v.id for v in ALL if filters.matches(v)} == expected  # the fake engine uses this
+    assert store.summary(filters=filters).verdicts == len(expected)
+    assert store.feedback_stats(filters).overall.verdicts == len(expected)
+
+
+def test_naive_datetimes_are_utc_and_the_window_must_be_ordered() -> None:
+    naive = VerdictFilter(since=datetime(2026, 12, 1, 0, 0))
+    assert naive.since == datetime(2026, 12, 1, tzinfo=UTC)
+    with pytest.raises(ValueError, match="earlier"):
+        VerdictFilter(since=NOW, until=NOW - timedelta(hours=1))
+    assert VerdictFilter().is_empty() and not VerdictFilter(agent="x").is_empty()
+
+
+def test_offset_timestamps_compare_by_instant() -> None:
+    v = _tagged("a").model_copy(update={"created_at": datetime(2026, 12, 1, 12, 0, tzinfo=UTC)})
+    store = _store_with([v])
+    cet = timezone(timedelta(hours=2))
+    assert store.list(filters=VerdictFilter(since=datetime(2026, 12, 1, 13, 30, tzinfo=cet)))  # 11:30 UTC
+    assert not store.list(filters=VerdictFilter(since=datetime(2026, 12, 1, 14, 30, tzinfo=cet)))
+
+
+def test_agents_are_distinct_most_recent_first() -> None:
+    store = _store_with(ALL)
+    assert store.agents() == ["manual", "backlog-runner"]
+
+
+def test_stats_filter_from_the_dropdowns() -> None:
+    now = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+    assert stats_filter(ALL_AGENTS, "All time", now).is_empty()
+    f = stats_filter("backlog-runner", "Last 7 days", now)
+    assert f.agent == "backlog-runner" and f.since == now - timedelta(days=7)
+    assert stats_filter(None, "bogus", now).is_empty()  # unknown values never raise
+
+
+def test_empty_filtered_summary_says_so() -> None:
+    empty = VerdictSummary.from_rows([], window=10)
+    assert render_stats_summary(empty, filtered=True) == EMPTY_FILTERED_STATS
+
+
+async def test_stats_tab_filters_by_agent_and_lists_the_agents() -> None:
+    engine = FakeEngine()
+    await engine.evaluate(
+        WorkItemContext(title="approve a", question="q?", source=SourceRef(agent="backlog-runner"))
+    )
+    await engine.evaluate(
+        WorkItemContext(title="escalate b", question="q?", source=SourceRef(agent="manual"))
+    )
+    with gr.Blocks():
+        load_stats, _inputs, _view = _stats_tab(lambda: engine)
+    agents, summary, _agreement, ids, rows = await load_stats("backlog-runner", "Last 24 hours")
+    assert agents["choices"] == [ALL_AGENTS, "backlog-runner", "manual"]
+    assert len(ids) == 1 and rows[0][3] == "APPROVED" and "0% to a human" in summary

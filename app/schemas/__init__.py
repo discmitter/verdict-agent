@@ -10,7 +10,7 @@ from enum import StrEnum
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, computed_field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
 from app.core.language import MAX_LANGUAGE_CHARS, normalize_language
 from app.core.scopes import MAX_EXCLUDES, MAX_SCOPES, normalize_excludes, normalize_scopes, scope_tree
@@ -288,6 +288,11 @@ class VerdictResult(BaseModel):
     feedback: RecordedFeedback | None = Field(
         default=None, description="The latest human feedback on this verdict (agree / override)."
     )
+    source: SourceRef = Field(
+        default_factory=SourceRef,
+        description="The request's `source` (agent, repo, PR, task, URL), PII-redacted. Empty on verdicts "
+        "stored before it was recorded.",
+    )
     context_truncated_at: int | None = Field(
         default=None,
         description="Set when the (redacted) context was longer than PROMPT_CONTEXT_CHARS: the model saw "
@@ -533,6 +538,59 @@ def _percentile(sorted_values: Sequence[float], q: float) -> float | None:
         return None
     rank = max(1, math.ceil(len(sorted_values) * q))  # at least the first value
     return round(sorted_values[rank - 1], 1)
+
+
+def _utc(value: datetime | None) -> datetime | None:
+    """A naive datetime is taken as UTC, so `since=2026-12-01T00:00` means the same on every server."""
+    if value is None:
+        return None
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+class VerdictFilter(BaseModel):
+    """Narrows the stored verdicts that a list, the agreement stats or the summary cover.
+
+    Every field is optional and all given ones must match. `agent` is the request's `source.agent`, so a
+    runner's verdicts can be told apart from manual tests; verdicts stored before `source` was recorded have
+    no agent and never match an `agent` filter.
+    """
+
+    agent: str | None = Field(default=None, min_length=1, max_length=100, description="`source.agent`.")
+    scope: str | None = Field(
+        default=None, min_length=1, max_length=200, description="A knowledge scope the verdict searched."
+    )
+    mode: Mode | None = None
+    provider: str | None = Field(
+        default=None, min_length=1, max_length=50, description="`usage.provider`, e.g. `cli` or `google`."
+    )
+    since: datetime | None = Field(default=None, description="Created at or after (naive = UTC).")
+    until: datetime | None = Field(default=None, description="Created before (naive = UTC).")
+
+    @field_validator("since", "until")
+    @classmethod
+    def _as_utc(cls, value: datetime | None) -> datetime | None:
+        return _utc(value)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> VerdictFilter:
+        if self.since and self.until and self.since >= self.until:
+            raise ValueError("`since` must be earlier than `until`")
+        return self
+
+    def is_empty(self) -> bool:
+        return not any(getattr(self, name) is not None for name in type(self).model_fields)
+
+    def matches(self, verdict: VerdictResult) -> bool:
+        """The same rules the SQLite store applies in SQL (used by in-memory engines and tests)."""
+        created = _utc(verdict.created_at)
+        return (
+            (self.agent is None or verdict.source.agent == self.agent)
+            and (self.scope is None or self.scope in verdict.scopes)
+            and (self.mode is None or verdict.mode == self.mode)
+            and (self.provider is None or verdict.usage.provider == self.provider)
+            and (self.since is None or (created is not None and created >= self.since))
+            and (self.until is None or (created is not None and created < self.until))
+        )
 
 
 class VerdictSummary(BaseModel):

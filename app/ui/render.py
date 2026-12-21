@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 from collections import Counter
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import gradio as gr
@@ -16,6 +17,7 @@ from app.schemas import (
     Decision,
     DocumentStats,
     FeedbackStats,
+    VerdictFilter,
     VerdictResult,
     VerdictSummary,
 )
@@ -362,12 +364,32 @@ def model_mix(models: dict[str, int]) -> str:
 EMPTY_STATS = (
     '<div class="va-stats">No verdicts yet — run a sample on <strong>Try it</strong>, then refresh.</div>'
 )
+EMPTY_FILTERED_STATS = '<div class="va-stats">No verdicts match these filters.</div>'
+ALL_AGENTS = "All agents"
+PERIODS: dict[str, timedelta | None] = {
+    "All time": None,
+    "Last 24 hours": timedelta(days=1),
+    "Last 7 days": timedelta(days=7),
+    "Last 30 days": timedelta(days=30),
+}
 
 
-def render_stats_summary(summary: VerdictSummary) -> str:
+def agent_choices(agents: list[str]) -> list[str]:
+    """The Stats tab's agent dropdown: everything first, then each stored `source.agent`."""
+    return [ALL_AGENTS, *agents]
+
+
+def stats_filter(agent: str | None, period: str | None, now: datetime | None = None) -> VerdictFilter:
+    """The Stats tab's two dropdowns as a filter; unknown values mean no filter (never an error)."""
+    window = PERIODS.get(period or "")
+    since = (now or datetime.now(UTC)) - window if window else None
+    return VerdictFilter(agent=agent if agent and agent != ALL_AGENTS else None, since=since)
+
+
+def render_stats_summary(summary: VerdictSummary, *, filtered: bool = False) -> str:
     """Summary cards: volume, decisions, latency, metered cost, models and fallbacks."""
     if not summary.verdicts:
-        return EMPTY_STATS
+        return EMPTY_FILTERED_STATS if filtered else EMPTY_STATS
     d = summary.decisions
     scope = f"the most recent {summary.window:,}" if summary.verdicts >= summary.window else "all stored"
     p50 = "—" if summary.latency_p50_ms is None else format_latency(summary.latency_p50_ms)

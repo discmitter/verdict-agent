@@ -23,6 +23,9 @@ from app.core.scopes import normalize_scope
 from app.engine import VerdictEngine
 from app.schemas import DocumentStats, EscalationResolution, Mode, WorkItemContext
 from app.ui.render import (
+    ALL_AGENTS,
+    PERIODS,
+    agent_choices,
     empty_outputs,
     error_stamp,
     friendly_model,
@@ -42,6 +45,7 @@ from app.ui.render import (
     render_verdict,
     scope_choices,
     search_rows,
+    stats_filter,
     stats_rows,
     tool_rows,
     trace_rows,
@@ -182,7 +186,7 @@ def build_ui(
                     engine_factory, limiter, keys_factory, writeback_factory()
                 )
             with gr.Tab("Stats", id="stats") as stats_tab:
-                load_stats, stats_view = _stats_tab(engine_factory)
+                load_stats, stats_inputs, stats_view = _stats_tab(engine_factory)
 
         def load_kb() -> tuple[Any, ...]:
             return kb_outputs(engine_factory().document_stats())
@@ -195,7 +199,7 @@ def build_ui(
         demo.load(load_page, outputs=[hero, scope_pick, *kb_view], show_progress="hidden", **PRIVATE)
         kb_tab.select(load_kb, outputs=kb_view, **PRIVATE)
         inbox_tab.select(load_inbox, outputs=inbox_view, **PRIVATE)  # auto-load, newest open item preselected
-        stats_tab.select(load_stats, outputs=stats_view, **PRIVATE)
+        stats_tab.select(load_stats, inputs=stats_inputs, outputs=stats_view, **PRIVATE)
     return demo
 
 
@@ -532,11 +536,17 @@ STATS_NOTE = (
 )
 
 
-def _stats_tab(engine_factory: EngineFactory) -> tuple[Callable[[], Any], list[Any]]:
-    """Returns (async loader, components it refreshes); build_ui runs the loader when the tab is selected."""
+def _stats_tab(engine_factory: EngineFactory) -> tuple[Callable[..., Any], list[Any], list[Any]]:
+    """Returns (async loader, its inputs, components it refreshes); build_ui runs the loader when the tab
+    is selected."""
     with gr.Row(equal_height=True):
         gr.Markdown(STATS_NOTE)
         refresh = gr.Button("Refresh", variant="secondary", size="sm", scale=0, min_width=96)
+    with gr.Row(equal_height=True):
+        agent = gr.Dropdown(
+            agent_choices([]), value=ALL_AGENTS, label="Agent (source.agent)", allow_custom_value=True
+        )
+        period = gr.Dropdown(list(PERIODS), value="All time", label="Period")
     summary_html = gr.HTML('<div class="va-stats">Loading…</div>')
     gr.Markdown("**Agreement with humans** — from feedback recorded on verdicts")
     agreement_html = gr.HTML()
@@ -571,16 +581,19 @@ def _stats_tab(engine_factory: EngineFactory) -> tuple[Callable[[], Any], list[A
         tool_calls = gr.Dataframe(headers=["tool", "args", "result"], label="Tool calls", wrap=True)
         trace = gr.Dataframe(headers=["node", "status", "ms", "detail"], label="Trace", wrap=True)
 
-    async def load_stats() -> tuple[Any, ...]:
+    async def load_stats(agent_v: str | None, period_v: str | None) -> tuple[Any, ...]:
         engine = await asyncio.to_thread(engine_factory)
+        filters = stats_filter(agent_v, period_v)
 
-        def read() -> tuple[Any, ...]:  # three SQLite reads, off the event loop
-            verdicts = engine.list_verdicts(limit=RECENT_VERDICTS)
-            return engine.verdict_summary(SUMMARY_WINDOW), engine.feedback_stats(), verdicts
+        def read() -> tuple[Any, ...]:  # four SQLite reads, off the event loop
+            verdicts = engine.list_verdicts(limit=RECENT_VERDICTS, filters=filters)
+            summary = engine.verdict_summary(SUMMARY_WINDOW, filters)
+            return summary, engine.feedback_stats(filters), verdicts, engine.verdict_agents()
 
-        summary, agreement, verdicts = await asyncio.to_thread(read)
+        summary, agreement, verdicts, agents = await asyncio.to_thread(read)
         return (
-            render_stats_summary(summary),
+            gr.update(choices=agent_choices(agents)),
+            render_stats_summary(summary, filtered=not filters.is_empty()),
             render_agreement(agreement),
             [v.id for v in verdicts],
             stats_rows(verdicts),
@@ -614,12 +627,15 @@ def _stats_tab(engine_factory: EngineFactory) -> tuple[Callable[[], Any], list[A
             trace_rows(verdict),
         )
 
-    stats_view = [summary_html, agreement_html, ids, table]
+    stats_inputs = [agent, period]
+    stats_view = [agent, summary_html, agreement_html, ids, table]
     detail = [badge, details, how, tool_calls, trace]
-    refresh.click(load_stats, outputs=stats_view, **PRIVATE)
+    refresh.click(load_stats, inputs=stats_inputs, outputs=stats_view, **PRIVATE)
+    agent.input(load_stats, inputs=stats_inputs, outputs=stats_view, **PRIVATE)
+    period.input(load_stats, inputs=stats_inputs, outputs=stats_view, **PRIVATE)
     table.select(on_row, inputs=ids, outputs=lookup, **PRIVATE).then(
         show, inputs=lookup, outputs=detail, **PRIVATE
     )
     open_btn.click(show, inputs=lookup, outputs=detail, **PRIVATE)
     lookup.submit(show, inputs=lookup, outputs=detail, **PRIVATE)
-    return load_stats, stats_view
+    return load_stats, stats_inputs, stats_view

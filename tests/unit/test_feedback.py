@@ -20,7 +20,9 @@ from app.schemas import (
     FeedbackStats,
     RecordedFeedback,
     RiskLevel,
+    SourceRef,
     VerdictFeedback,
+    VerdictFilter,
     VerdictResult,
     WorkItemContext,
 )
@@ -224,3 +226,40 @@ async def test_resolve_keeps_feedback(settings_factory: Callable[..., Settings],
     stored = engine.get_verdict(verdict.id)
     assert resolved.resolution is not None
     assert stored is not None and stored.feedback is not None and stored.feedback.chosen_option_index == 1
+
+
+# ---------------------------------------------------------------- filters
+
+
+def test_stats_and_list_filter_by_agent_and_reject_a_reversed_window(client: TestClient) -> None:
+    for title, agent in (("approve runner", "backlog-runner"), ("reject manual", "manual")):
+        body = {"title": title, "question": "Which retry approach?", "source": {"agent": agent}}
+        assert client.post("/api/v1/verdicts", json=body, headers=AUTH).status_code == 200
+    stats = client.get("/api/v1/verdicts/stats", params={"agent": "backlog-runner"}, headers=AUTH).json()
+    assert stats["overall"]["verdicts"] == 1 and "APPROVED" in stats["by_decision"]
+    listed = client.get("/api/v1/verdicts", params={"agent": "manual"}, headers=AUTH).json()
+    assert [v["title"] for v in listed] == ["reject manual"]
+    assert listed[0]["source"]["agent"] == "manual"
+    window = {"since": "2026-12-02T00:00:00", "until": "2026-12-01T00:00:00"}
+    assert client.get("/api/v1/verdicts/stats", params=window, headers=AUTH).status_code == 422
+    assert client.get("/api/v1/verdicts", params={"mode": "nope"}, headers=AUTH).status_code == 422
+
+
+async def test_engine_stores_the_redacted_source_and_filters_on_it(
+    settings_factory: Callable[..., Settings], tmp_path: Path
+) -> None:
+    engine = build_engine(settings_factory(data_dir=str(tmp_path), qdrant_path=":memory:"))
+    secret_url = "https://ci.example.com/run?token=ghp_" + "a" * 36
+    verdict = await engine.evaluate(
+        WorkItemContext(
+            title="Add tenacity for retries",
+            question="Should we add tenacity?",
+            source=SourceRef(agent="backlog-runner", url=secret_url),
+        )
+    )
+    assert verdict.source.agent == "backlog-runner" and "ghp_" not in (verdict.source.url or "")
+    assert engine.verdict_agents() == ["backlog-runner"]
+    only_runner = VerdictFilter(agent="backlog-runner")
+    assert [v.id for v in engine.list_verdicts(filters=only_runner)] == [verdict.id]
+    assert engine.feedback_stats(VerdictFilter(agent="other")).overall.verdicts == 0
+    assert engine.verdict_summary(filters=only_runner).verdicts == 1

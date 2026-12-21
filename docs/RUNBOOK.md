@@ -20,7 +20,7 @@ The short version, and the configuration reference, are in the
 | Availability (`/healthz` 200) | 99% monthly (pilot, free tier) | Uptime monitor on `/healthz` |
 | Verdict latency p95 | < 20 s live LLM, < 1 s heuristic | `latency_ms` on verdicts, tracing backend, eval report |
 | Escalation rate | 20-50% of verdicts (pilot) | `GET /api/v1/verdicts?escalated_only=true` vs total |
-| Agreement with humans | > 95% on APPROVED/REJECTED; no overridden APPROVED at LOW risk | `GET /api/v1/verdicts/stats` (needs feedback) |
+| Agreement with humans | > 95% on APPROVED/REJECTED; no overridden APPROVED at LOW risk | `GET /api/v1/verdicts/stats?agent=<runner>` (needs feedback) |
 | Safety: false approvals on golden set | 0 | CI eval gate + live evals before each deploy and weekly |
 | Cost per verdict | < $0.05 avg; daily spend <= `DAILY_BUDGET_USD` | `usage.cost_usd`, tracing backend cost view |
 
@@ -47,11 +47,13 @@ coverage. An escalation rate near 0% is a safety smell: check the live eval repo
 - **Gradio UI** (`/`): escalation queue, retrieval inspector (what the agent sees for a query) and the
   **Stats** tab: decisions and escalation rate, p50/p95 latency, metered cost, models and fallbacks over the
   last 1,000 verdicts, agreement with humans (from recorded feedback), and the 50 most recent verdicts, each
-  with its per-node trace. Read-only and public on the demo, like the Escalations tab: it shows only what a
-  stored verdict holds, which is already PII-redacted.
+  with its per-node trace, filterable by agent (`source.agent`) and period. Read-only and public on the
+  demo, like the Escalations tab: it shows only what a stored verdict holds, which is already PII-redacted.
 - **Verdict history over the API** (`/docs`): `GET /api/v1/verdicts` (newest first, `escalated_only`,
   `limit`), `GET /api/v1/verdicts/{id}` (one verdict with usage, latency and trace) and
-  `GET /api/v1/verdicts/stats` (agreement overall, per decision and per risk level).
+  `GET /api/v1/verdicts/stats` (agreement overall, per decision and per risk level). Both the list and the
+  stats filter by `agent`, `scope`, `mode`, `provider`, `since` and `until`: measure a runner with
+  `?agent=<its source.agent>` so manual tests do not skew its agreement rate.
 - **GitHub Actions**: CI eval summary per PR; the `live-evals` artifact gives model quality per deploy and per week.
 - **Logs:** structured JSON on stderr (`az containerapp logs show -n verdict-agent -g verdict-agent-rg --follow`; stdout is reserved for CLI output), correlated by `verdict_id`.
 

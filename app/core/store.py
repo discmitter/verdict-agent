@@ -6,12 +6,20 @@ loses feedback recorded meanwhile, and agreement stats are one GROUP BY.
 
 from __future__ import annotations
 
+import builtins
 import sqlite3
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.schemas import Decision, FeedbackStats, RecordedFeedback, VerdictResult, VerdictSummary
+from app.schemas import (
+    Decision,
+    FeedbackStats,
+    RecordedFeedback,
+    VerdictFilter,
+    VerdictResult,
+    VerdictSummary,
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS verdicts (
@@ -33,12 +41,44 @@ CREATE TABLE IF NOT EXISTS verdict_feedback (
 _SELECT = "SELECT v.data, f.data FROM verdicts v LEFT JOIN verdict_feedback f ON f.verdict_id = v.id"
 # One light row per verdict for the Stats tab: the JSON is read in SQL, never hydrated into models.
 _SUMMARY = (
-    "SELECT decision, json_extract(data, '$.latency_ms'), json_extract(data, '$.usage.cost_usd'), "
-    "json_extract(data, '$.usage.provider'), json_extract(data, '$.usage.model'), "
-    "json_extract(data, '$.usage.fallback_reason') IS NOT NULL "
-    "FROM verdicts ORDER BY created_at DESC LIMIT ?"
+    "SELECT v.decision, json_extract(v.data, '$.latency_ms'), json_extract(v.data, '$.usage.cost_usd'), "
+    "json_extract(v.data, '$.usage.provider'), json_extract(v.data, '$.usage.model'), "
+    "json_extract(v.data, '$.usage.fallback_reason') IS NOT NULL FROM verdicts v"
+)
+_FEEDBACK_COUNTS = (
+    "SELECT v.decision, json_extract(v.data, '$.risk_level'), f.outcome, COUNT(*) FROM verdicts v "
+    "LEFT JOIN verdict_feedback f ON f.verdict_id = v.id"
 )
 MAX_SUMMARY_WINDOW = 5_000
+MAX_AGENTS = 100
+
+
+def _where(filters: VerdictFilter | None, *extra: tuple[str, object]) -> tuple[str, list[object]]:
+    """A WHERE clause over `verdicts v` for a filter (plus extra (clause, param) pairs). Values are bound
+    parameters, never formatted into the SQL."""
+    clauses = [c for c, _ in extra]
+    params: list[object] = [p for _, p in extra]
+    f = filters or VerdictFilter()
+    if f.agent is not None:
+        clauses.append("json_extract(v.data, '$.source.agent') = ?")
+        params.append(f.agent)
+    if f.scope is not None:
+        clauses.append("EXISTS (SELECT 1 FROM json_each(v.data, '$.scopes') WHERE json_each.value = ?)")
+        params.append(f.scope)
+    if f.mode is not None:
+        clauses.append("json_extract(v.data, '$.mode') = ?")
+        params.append(f.mode.value)
+    if f.provider is not None:
+        clauses.append("json_extract(v.data, '$.usage.provider') = ?")
+        params.append(f.provider)
+    # julianday parses the stored ISO timestamps with their offset, so the comparison is by instant.
+    if f.since is not None:
+        clauses.append("julianday(v.created_at) >= julianday(?)")
+        params.append(f.since.isoformat())
+    if f.until is not None:
+        clauses.append("julianday(v.created_at) < julianday(?)")
+        params.append(f.until.isoformat())
+    return (f" WHERE {' AND '.join(clauses)}" if clauses else ""), params
 
 
 def _hydrate(row: tuple[str, str | None]) -> VerdictResult:
@@ -74,16 +114,26 @@ class VerdictStore:
             row = self._conn.execute(f"{_SELECT} WHERE v.id = ?", (verdict_id,)).fetchone()
         return _hydrate(row) if row else None
 
-    def list(self, *, escalated_only: bool = False, limit: int = 50) -> list[VerdictResult]:
-        query = _SELECT
-        params: tuple[object, ...] = ()
-        if escalated_only:
-            query += " WHERE v.decision = ?"
-            params = (Decision.ESCALATED.value,)
-        query += " ORDER BY v.created_at DESC LIMIT ?"
+    def list(
+        self, *, escalated_only: bool = False, limit: int = 50, filters: VerdictFilter | None = None
+    ) -> list[VerdictResult]:
+        extra = [("v.decision = ?", Decision.ESCALATED.value)] if escalated_only else []
+        where, params = _where(filters, *extra)
+        query = f"{_SELECT}{where} ORDER BY v.created_at DESC LIMIT ?"
         with self._lock:
             rows = self._conn.execute(query, (*params, max(1, min(limit, 500)))).fetchall()
         return [_hydrate(r) for r in rows]
+
+    def agents(self, limit: int = MAX_AGENTS) -> builtins.list[str]:
+        """Distinct `source.agent` values, most recently seen first (the Stats tab's agent filter)."""
+        query = (
+            "SELECT json_extract(data, '$.source.agent') FROM verdicts "
+            "WHERE json_extract(data, '$.source.agent') IS NOT NULL "
+            "GROUP BY 1 ORDER BY MAX(created_at) DESC LIMIT ?"
+        )
+        with self._lock:
+            rows = self._conn.execute(query, (max(1, min(limit, MAX_AGENTS)),)).fetchall()
+        return [str(r[0]) for r in rows]
 
     def save_feedback(self, verdict_id: str, feedback: RecordedFeedback) -> None:
         """Upsert: the latest feedback on a verdict replaces the previous one."""
@@ -94,20 +144,20 @@ class VerdictStore:
                 (verdict_id, feedback.outcome, feedback.recorded_at.isoformat(), feedback.model_dump_json()),
             )
 
-    def feedback_stats(self) -> FeedbackStats:
-        query = (
-            "SELECT v.decision, json_extract(v.data, '$.risk_level'), f.outcome, COUNT(*) FROM verdicts v "
-            "LEFT JOIN verdict_feedback f ON f.verdict_id = v.id GROUP BY 1, 2, 3"
-        )
+    def feedback_stats(self, filters: VerdictFilter | None = None) -> FeedbackStats:
+        where, params = _where(filters)
         with self._lock:
-            rows = self._conn.execute(query).fetchall()
+            rows = self._conn.execute(f"{_FEEDBACK_COUNTS}{where} GROUP BY 1, 2, 3", params).fetchall()
         return FeedbackStats.from_counts(rows)
 
-    def summary(self, window: int = 1_000) -> VerdictSummary:
-        """Decisions, latency percentiles, cost and models over the `window` most recent verdicts."""
+    def summary(self, window: int = 1_000, filters: VerdictFilter | None = None) -> VerdictSummary:
+        """Decisions, latency percentiles, cost and models over the `window` most recent matching verdicts."""
         window = max(1, min(window, MAX_SUMMARY_WINDOW))
+        where, params = _where(filters)
         with self._lock:
-            rows = self._conn.execute(_SUMMARY, (window,)).fetchall()
+            rows = self._conn.execute(
+                f"{_SUMMARY}{where} ORDER BY v.created_at DESC LIMIT ?", (*params, window)
+            ).fetchall()
         return VerdictSummary.from_rows(rows, window=window)
 
     def close(self) -> None:

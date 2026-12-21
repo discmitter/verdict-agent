@@ -19,6 +19,7 @@ from app.schemas import (
     RecordedFeedback,
     RiskLevel,
     VerdictFeedback,
+    VerdictFilter,
     VerdictResult,
     VerdictSummary,
     WorkItemContext,
@@ -79,6 +80,8 @@ class FakeEngine:
             citations=[Citation(source="ADR-001-tech-stack.md", heading="Libraries", score=0.9)],
             escalation_reason="high risk" if decision == Decision.ESCALATED else None,
             options=ctx.options,
+            scopes=ctx.scopes,
+            source=ctx.source,
         )
         self.verdicts[verdict.id] = verdict
         if self.verdict_store is not None:
@@ -126,9 +129,17 @@ class FakeEngine:
             return self.verdict_store.get(verdict_id)
         return self.verdicts.get(verdict_id)
 
-    def list_verdicts(self, *, escalated_only: bool = False, limit: int = 50) -> list[VerdictResult]:
-        items = [v for v in self.verdicts.values() if not escalated_only or v.decision == Decision.ESCALATED]
+    def list_verdicts(
+        self, *, escalated_only: bool = False, limit: int = 50, filters: VerdictFilter | None = None
+    ) -> list[VerdictResult]:
+        items = [v for v in self._matching(filters) if not escalated_only or v.decision == Decision.ESCALATED]
         return items[:limit]
+
+    def _matching(self, filters: VerdictFilter | None) -> list[VerdictResult]:
+        return [v for v in self.verdicts.values() if filters is None or filters.matches(v)]
+
+    def verdict_agents(self) -> list[str]:
+        return list(dict.fromkeys(v.source.agent for v in self.verdicts.values() if v.source.agent))
 
     def resolve_escalation(self, verdict_id: str, resolution: EscalationResolution) -> VerdictResult:
         source = f"ADR-resolution-{verdict_id[:8]}.md"
@@ -147,8 +158,8 @@ class FakeEngine:
         self.verdicts[verdict_id] = verdict.model_copy(update={"feedback": recorded})
         return self.verdicts[verdict_id]
 
-    def verdict_summary(self, window: int = 1_000) -> VerdictSummary:
-        recent = list(self.verdicts.values())[-window:]
+    def verdict_summary(self, window: int = 1_000, filters: VerdictFilter | None = None) -> VerdictSummary:
+        recent = self._matching(filters)[-window:]
         return VerdictSummary.from_rows(
             (
                 (
@@ -164,8 +175,8 @@ class FakeEngine:
             window=window,
         )
 
-    def feedback_stats(self) -> FeedbackStats:
+    def feedback_stats(self, filters: VerdictFilter | None = None) -> FeedbackStats:
         return FeedbackStats.from_counts(
             (v.decision, v.risk_level, v.feedback.outcome if v.feedback else None, 1)
-            for v in self.verdicts.values()
+            for v in self._matching(filters)
         )
