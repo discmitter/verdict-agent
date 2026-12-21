@@ -8,6 +8,15 @@ updates:
       actions:
         patterns: ["*"]
 
+  # Images in compose.yaml (verdict-agent's tracing profiles). Tag + digest pins get their digest refreshed.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      compose-images:
+        patterns: ["*"]
+
   # Native uv ecosystem: updates pyproject.toml + uv.lock together.
   # (If your Dependabot instance does not support it yet, use `package-ecosystem: pip`.)
   - package-ecosystem: uv

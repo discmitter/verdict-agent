@@ -131,15 +131,9 @@ def telemetry_status(settings: Settings) -> dict[str, Any]:
     return status
 
 
-def _library_stats_off(settings: Settings) -> bool:
-    return not settings.telemetry_allowed or settings.tracing_backend != "auto"
-
-
-def disable_library_telemetry(settings: Settings) -> None:
-    """Switch off library usage statistics when telemetry is off or a backend is explicit (only that
-    channel). Call before gradio is imported."""
-    if not _library_stats_off(settings):
-        return
+def disable_library_telemetry() -> None:
+    """Switch off library usage statistics in every mode: they are not traces, so no backend wants them,
+    and on a private host they are a call home. Call before gradio is imported."""
     os.environ.update(LIBRARY_TELEMETRY_OFF)
     hub: Any = sys.modules.get("huggingface_hub.constants")
     if hub is not None:  # already imported: it read the env var at import time
@@ -160,7 +154,7 @@ def enforce_telemetry_policy(settings: Settings) -> dict[str, Any]:
     """Apply the policy before any model is built; warn when it stops configured exporters."""
     status = telemetry_status(settings)
     _disable_langsmith()  # every mode: a graph-level tracer records the raw request (ADR-A22)
-    disable_library_telemetry(settings)
+    disable_library_telemetry()
     configure_tracing(settings)
     if status["blocked"]:
         if not settings.telemetry_allowed:

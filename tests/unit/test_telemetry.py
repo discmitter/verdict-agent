@@ -18,7 +18,6 @@ from app.core.telemetry import (
     LANGSMITH_TRACING_ENV,
     LIBRARY_TELEMETRY_OFF,
     OTLP_ENV,
-    disable_library_telemetry,
     enforce_telemetry_policy,
     langfuse_callbacks,
 )
@@ -116,23 +115,22 @@ def library_telemetry_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("langsmith_reset", "library_telemetry_env")
-def test_switch_off_also_stops_library_usage_statistics(settings_factory: SettingsFactory) -> None:
+@pytest.mark.parametrize(
+    "overrides",
+    [{}, {"telemetry_allowed": False}, {"tracing_backend": "none"}, {"tracing_backend": "langfuse"}],
+    ids=["auto", "switch-off", "none", "langfuse"],
+)
+def test_library_usage_statistics_are_off_in_every_mode(
+    settings_factory: SettingsFactory, overrides: dict[str, object]
+) -> None:
     import gradio.analytics
     import huggingface_hub.constants
 
     assert gradio.analytics.analytics_enabled() is True
-    enforce_telemetry_policy(settings_factory(telemetry_allowed=False))
+    enforce_telemetry_policy(settings_factory(**overrides))
     assert gradio.analytics.analytics_enabled() is False
-    assert huggingface_hub.constants.HF_HUB_DISABLE_TELEMETRY is True  # imported before the switch ran
-
-
-@pytest.mark.usefixtures("library_telemetry_env")
-def test_switch_on_leaves_library_settings_alone(settings_factory: SettingsFactory) -> None:
-    import huggingface_hub.constants
-
-    disable_library_telemetry(settings_factory())
-    assert not any(name in os.environ for name in LIBRARY_TELEMETRY_OFF)
-    assert huggingface_hub.constants.HF_HUB_DISABLE_TELEMETRY is False
+    assert huggingface_hub.constants.HF_HUB_DISABLE_TELEMETRY is True  # imported before the policy ran
+    assert all(os.environ[name] == value for name, value in LIBRARY_TELEMETRY_OFF.items())
 
 
 @pytest.fixture

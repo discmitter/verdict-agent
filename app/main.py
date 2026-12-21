@@ -15,7 +15,6 @@ from fastapi.responses import JSONResponse
 
 from app.api import router as api_router
 from app.api.deps import get_engine_dep, get_settings_dep
-from app.core.config import get_settings
 from app.core.telemetry import disable_library_telemetry, telemetry_status
 
 logger = logging.getLogger("verdict.main")
@@ -99,7 +98,7 @@ def create_app(*, with_ui: bool = True, warm_engine: bool = True) -> FastAPI:
     _health_route(app)
     app.include_router(api_router)
     if with_ui:  # must come last: the UI is mounted at "/" and would shadow later routes
-        disable_library_telemetry(get_settings())  # before gradio (and huggingface_hub) is imported
+        disable_library_telemetry()  # before gradio (and huggingface_hub) is imported
         import gradio as gr
 
         from app.ui import UI_CSS, UI_THEME, build_ui

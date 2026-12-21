@@ -34,9 +34,9 @@ coverage. An escalation rate near 0% is a safety smell: check the live eval repo
   may send traces (`active`), those configured but stopped (`blocked`), and for OTLP the endpoint host. On a
   private instance `active` must be `[]` or a backend on your own infrastructure. A non-empty `blocked` (also
   logged as `telemetry_blocked` at startup) means keys or env vars for another backend reached the container:
-  nothing is sent to it, but find where they come from and remove them. With `TELEMETRY_ALLOWED=false` or an
-  explicit backend, Gradio analytics and Hugging Face Hub telemetry are off as well
-  (`GRADIO_ANALYTICS_ENABLED=False`, `HF_HUB_DISABLE_TELEMETRY=1` in the process environment).
+  nothing is sent to it, but find where they come from and remove them. Gradio analytics and Hugging Face
+  Hub telemetry are off in every mode (`GRADIO_ANALYTICS_ENABLED=False`, `HF_HUB_DISABLE_TELEMETRY=1` in the
+  process environment).
 - **LangSmith env tracing is always off** (since ADR-A22). With `LANGSMITH_TRACING=true`, LangChain traced the
   whole graph, whose input is the raw request before `redact_input`, so unredacted text reached LangSmith.
   Anyone who relied on it: send the redacted OTLP spans to LangSmith's OTLP endpoint with

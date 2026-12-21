@@ -9,7 +9,7 @@
 # TRACING_BACKEND and its endpoint in .env: the presets are in docs/OBSERVABILITY.md.
 #
 # Every port binds to 127.0.0.1. Passwords marked CHANGEME are local-only defaults: override them in .env
-# before the stack is reachable from anywhere else. Image tags are pinned; bump them deliberately.
+# before the stack is reachable from anywhere else. Image tags are pinned; Dependabot proposes updates weekly.
 name: verdict-agent
 
 services:
@@ -158,8 +158,8 @@ services:
 
   minio:
     profiles: [langfuse]
-    # Chainguard publishes only `latest`: pinned by digest.
-    image: cgr.dev/chainguard/minio@sha256:c20251e189233dc49ed79646784d8ffa01ce5571f9a77754d2a53af0447ab904
+    # Chainguard publishes only `latest`: pinned as tag + digest; Dependabot refreshes the digest.
+    image: cgr.dev/chainguard/minio:latest@sha256:c20251e189233dc49ed79646784d8ffa01ce5571f9a77754d2a53af0447ab904
     entrypoint: sh
     command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
     environment:

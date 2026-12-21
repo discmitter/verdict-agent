@@ -232,15 +232,15 @@ flowchart LR
   `TELEMETRY_ALLOWED=false` overrides both: `langfuse_callbacks` returns no handler before it looks at the
   keys, and `build_engine` calls `langsmith.configure(enabled=False)` before any model exists (if that call
   fails, the engine does not start: fail closed). Present keys are not ignored silently: a
-  `telemetry_blocked` warning at startup and `telemetry.blocked` in `/healthz`. The switch also turns off the
-  usage statistics libraries send on their own (no trace content, but a call home from a private host):
-  Gradio analytics, set before gradio is imported, and Hugging Face Hub telemetry on model downloads. A test
-  runs a verdict with `LANGSMITH_TRACING=true` and a key set and checks that no LangSmith tracer is created,
-  against a control run where one is. The default stays `true`, so
-  existing deployments keep their tracing; private instances set `false`. Trade-off: `/healthz` is public and
-  now says which exporters are configured (names only, never keys). Since ADR-A22, LangSmith env tracing is
-  off in every mode (it traced the unredacted graph input), and `TRACING_BACKEND` picks the one channel that
-  may trace.
+  `telemetry_blocked` warning at startup and `telemetry.blocked` in `/healthz`. The usage statistics that
+  libraries send on their own (no trace content, but a call home from a private host) are off in every
+  mode: Gradio analytics, set before gradio is imported, and Hugging Face Hub telemetry on model downloads.
+  A test runs a verdict with `LANGSMITH_TRACING=true` and a key set and checks that no LangSmith tracer is
+  created, against a control run where one is. The default is `true`: nothing traces until a backend is
+  configured, so `false` is for hosts that must never trace, whatever reaches their environment.
+  Trade-off: `/healthz` is public and says which exporters are configured (names only, never keys). Since
+  ADR-A22, LangSmith env tracing is off in every mode (it traced the unredacted graph input), and
+  `TRACING_BACKEND` picks the one channel that may trace.
 - **Unicode names, one spelling each:** scope segments and uploaded file names allow Unicode letters and
   digits (and a leading `_`), so teams do not have to slugify `decyzje-ąę/` or `_shared/`. Every name is
   NFC-normalised before validation and storage, and scopes are lower-cased after that, so NFD and NFC input
@@ -676,8 +676,13 @@ flowchart LR
     graph run receives an e-mail address from the question verbatim.
   - There is no `compose.yaml`; local runs use `uv run` or `docker run`.
 - **Decision:**
-  - `TRACING_BACKEND`: `auto` (default, today's behaviour: Langfuse when both keys are set), `none`,
-    `langfuse` (cloud or self-hosted, chosen by `LANGFUSE_HOST`) or `otlp`.
+  - `TRACING_BACKEND`: `auto` (default: Langfuse when both keys are set, otherwise nothing, so an instance
+    with no tracing configuration sends nothing and needs no setting), `none`, `langfuse` (cloud or
+    self-hosted, chosen by `LANGFUSE_HOST`) or `otlp`.
+  - The `langfuse` backend uses Langfuse's LangChain callback on the model calls, so its traces show model
+    calls only, without the node structure. `otlp` pointed at Langfuse's OTLP endpoint
+    (`/api/public/otel/v1/traces`) gives the full trace; moving the `langfuse` backend to OTLP is a
+    future step.
   - `otlp`: the app emits OpenTelemetry spans itself and sends them with the OTLP/HTTP exporter to
     `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (standard OTel env vars, headers included), through a private
     `TracerProvider` (not the OTel global) and a `BatchSpanProcessor` with a 10 s export timeout. Spans per
@@ -698,8 +703,9 @@ flowchart LR
     because both see the raw graph input. LangSmith remains reachable through its OTLP endpoint, with the
     same redacted spans.
   - **An explicit backend means only that channel.** With `none`, `langfuse` or `otlp`, tracing keys for
-    other backends are ignored and reported as `blocked`. Library usage statistics (Gradio, Hugging Face
-    Hub) are off too. `auto` keeps them as they are today.
+    other backends are ignored and reported as `blocked`.
+  - **Library usage statistics are off in every mode** (Gradio analytics, Hugging Face Hub telemetry). They
+    are not traces, so no backend wants them, and on a private host they are a call home.
   - **The hard switch still wins.** `TELEMETRY_ALLOWED=false` creates no exporter whatever the backend, as
     before. `/healthz` reports the backend and, for OTLP, the endpoint's host and port and the content
     mode, never headers or URL credentials.
@@ -708,15 +714,16 @@ flowchart LR
 
     | Profile | Starts | Licence | Footprint |
     | --- | --- | --- | --- |
-    | (none) | nothing | - | traces stay in the verdicts database and the UI, or go to a hosted service |
+    | (none) | nothing | - | traces stay in the verdicts database (`/api/v1/verdicts`), or go to a hosted service |
     | `phoenix` | Arize Phoenix, one container, SQLite volume | Elastic License 2.0 | light |
     | `mlflow` | MLflow tracking server, one container, SQLite volume | Apache 2.0 | light |
     | `langfuse` | self-hosted Langfuse v4: web, worker, Postgres, ClickHouse, Redis, MinIO | MIT core | heavy, several GB of RAM |
 
     The user chooses with `COMPOSE_PROFILES` and `TRACING_BACKEND` in `.env`, and
     [OBSERVABILITY.md](OBSERVABILITY.md) gives presets. Langfuse Cloud and external OTLP targets need no
-    profile. Image tags are pinned (MinIO, published only as `latest`, by digest), ports bind to `127.0.0.1`,
-    and local credentials come from `.env`. Facts the profiles depend on:
+    profile. Image tags are pinned (MinIO, published only as `latest`, as `latest@sha256:...`), ports bind
+    to `127.0.0.1`, and local credentials come from `.env`. Dependabot's `docker-compose` ecosystem proposes
+    the image updates weekly. Facts the profiles depend on:
     - Phoenix 21+ turns authentication on when it listens beyond loopback, as it does in Docker. The
       profile sets `PHOENIX_ENABLE_AUTH=false` (the port binds to `127.0.0.1`) and
       `PHOENIX_ALLOW_EXTERNAL_RESOURCES=false`.
@@ -725,16 +732,19 @@ flowchart LR
     - Langfuse's stack follows its own compose file, without the optional AI gateway. Headless
       initialisation creates the project with the same keys verdict-agent uses, and Langfuse's own
       telemetry is off.
-  - **The zero-container option already exists.** Every verdict is stored with its usage, latency and
-    per-node trace in SQLite, shown in the Gradio UI and summarised by `/api/v1/verdicts/stats`. No
-    separate dashboard is added.
+  - **The zero-container option already exists.** Every verdict is stored in SQLite with its usage,
+    latency and per-node trace, and is available through `GET /api/v1/verdicts`, `GET
+    /api/v1/verdicts/{id}` and `GET /api/v1/verdicts/stats` (agreement from feedback), all in `/docs`.
+    The Gradio UI shows the current verdict's per-node trace and tool calls under "How it decided", and
+    the Escalations tab. No separate dashboard is added.
 - **Alternatives:**
   - Auto-instrumentation (OpenInference, OpenLLMetry): more detail per LangChain step, but it sees the raw
     graph input, so redaction would depend on moving it before the graph.
   - Adding an MLflow or Phoenix SDK as a backend: each vendor's SDK becomes a dependency, where OTLP
     needs one.
   - A separate compose file per backend: harder to keep consistent than profiles in one file.
-  - Making `otlp` the default: changes existing deployments.
+  - Making `otlp` the default: an instance without a collector would retry and drop spans for nothing,
+    where `auto` traces only once a backend is configured.
 - **Trade-offs:**
   - Own spans show what the app knows (nodes, model calls, citations), not each LangChain internal. That
     is enough for latency, cost and RAG debugging, and is the price of guaranteed redaction.

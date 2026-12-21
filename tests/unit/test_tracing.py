@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import secrets
 import sys
 import types
@@ -19,7 +18,6 @@ from app.core.config import Settings
 from app.core.telemetry import (
     CONTENT_PREFIXES,
     LANGSMITH_TRACING_ENV,
-    LIBRARY_TELEMETRY_OFF,
     OTLP_ENV,
     configure_tracing,
     flush_tracing,
@@ -151,22 +149,8 @@ def test_an_explicit_backend_blocks_the_other_channels(
     assert langfuse_callbacks(settings) == [] and created == []
     status = telemetry_status(settings)
     assert status["active"] == ["otlp"] and status["blocked"] == ["langfuse", "langsmith"]
-    # auto (the default) keeps the behaviour before ADR-A22: Langfuse follows its keys
+    # auto (the default): Langfuse follows its keys
     assert langfuse_callbacks(settings_factory(**keys)) == ["handler"]
-
-
-def test_an_explicit_backend_also_stops_library_usage_statistics(
-    settings_factory: SettingsFactory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import gradio.analytics
-
-    for name in LIBRARY_TELEMETRY_OFF:
-        monkeypatch.delenv(name, raising=False)
-    telemetry.disable_library_telemetry(settings_factory())
-    assert gradio.analytics.analytics_enabled() is True  # auto leaves them alone
-    telemetry.disable_library_telemetry(settings_factory(tracing_backend="none"))
-    assert gradio.analytics.analytics_enabled() is False
-    assert os.environ["HF_HUB_DISABLE_TELEMETRY"] == "1"
 
 
 class _BrokenExporter(SpanExporter):
