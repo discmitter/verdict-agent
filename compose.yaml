@@ -32,7 +32,7 @@ services:
   # Elastic License 2.0: free to self-host, not to offer as a managed service.
   phoenix:
     profiles: [phoenix]
-    image: docker.io/arizephoenix/phoenix:version-22.1.0
+    image: docker.io/arizephoenix/phoenix:version-22.3.0
     environment:
       PHOENIX_WORKING_DIR: /mnt/data
       # Phoenix >= 21 turns authentication on when it listens beyond loopback, which it does in Docker.
@@ -51,7 +51,7 @@ services:
   # Apache 2.0. OTLP ingest needs MLflow >= 3.6 and the x-mlflow-experiment-id header (0 = Default).
   mlflow:
     profiles: [mlflow]
-    image: ghcr.io/mlflow/mlflow:v3.18.1
+    image: ghcr.io/mlflow/mlflow:v3.19.0
     command:
       - mlflow
       - server
@@ -74,7 +74,7 @@ services:
   # project and API keys, so LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY serve both Langfuse and verdict-agent.
   langfuse-worker:
     profiles: [langfuse]
-    image: docker.io/langfuse/langfuse-worker:4.93.0
+    image: docker.io/langfuse/langfuse-worker:4.101.0
     depends_on: &langfuse-depends-on
       postgres:
         condition: service_healthy
@@ -118,7 +118,7 @@ services:
 
   langfuse-web:
     profiles: [langfuse]
-    image: docker.io/langfuse/langfuse:4.93.0
+    image: docker.io/langfuse/langfuse:4.101.0
     depends_on: *langfuse-depends-on
     environment:
       <<: *langfuse-env
@@ -139,7 +139,7 @@ services:
 
   clickhouse:
     profiles: [langfuse]
-    image: docker.io/clickhouse/clickhouse-server:26.3.62.3
+    image: docker.io/clickhouse/clickhouse-server:26.11.23.9
     user: "101:101"
     environment:
       CLICKHOUSE_DB: default
@@ -179,7 +179,7 @@ services:
 
   redis:
     profiles: [langfuse]
-    image: docker.io/redis:7.4.7
+    image: docker.io/redis:7.4.11
     command: --requirepass ${LANGFUSE_REDIS_PASSWORD:-myredissecret} --maxmemory-policy noeviction
     volumes:
       - langfuse_redis_data:/data
@@ -192,7 +192,7 @@ services:
 
   postgres:
     profiles: [langfuse]
-    image: docker.io/postgres:17.7
+    image: docker.io/postgres:17.11
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${LANGFUSE_POSTGRES_PASSWORD:-postgres} # CHANGEME
