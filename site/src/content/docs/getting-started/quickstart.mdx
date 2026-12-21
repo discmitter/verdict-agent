@@ -1,0 +1,141 @@
+---
+title: Quickstart
+description: Run verdict-agent locally and ask a first question from the UI, curl, the CLI or an MCP client.
+---
+
+import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+
+<Steps>
+
+1. **Get the code and a key for the API.**
+
+   ```bash
+   git clone https://github.com/discmitter/verdict-agent && cd verdict-agent
+   cp .env.example .env
+   echo "VERDICT_API_KEYS=$(openssl rand -hex 32)" >> .env   # the API accepts only listed keys
+   ```
+
+   Without any other setting it runs keyless on the offline heuristic model, which runs the whole pipeline
+   but may only escalate. For real verdicts add a model to `.env`:
+
+   <Tabs syncKey="provider">
+   <TabItem label="Anthropic">
+   ```dotenv
+   LLM_PROVIDER=anthropic
+   ANTHROPIC_API_KEY=sk-ant-...
+   ```
+   </TabItem>
+   <TabItem label="Gemini (free tier)">
+   ```dotenv
+   LLM_PROVIDER=google
+   GOOGLE_API_KEY=...
+   ```
+   </TabItem>
+   <TabItem label="Your Claude/Copilot/Gemini subscription">
+   ```dotenv
+   # Runs the decision through your logged-in coding-agent CLI, billed to the plan.
+   LLM_PROVIDER=cli
+   CLI_ENGINES=claude
+   ```
+   The CLI must be installed and logged in where verdict-agent runs, so start it with `uv` (step 2), not
+   in the container. See [Model providers](/verdict-agent/concepts/providers/).
+   </TabItem>
+   <TabItem label="Offline demo">
+   ```dotenv
+   # Lets the offline heuristic approve and reject too: for demos and evals, not for real decisions.
+   HEURISTIC_MAY_RESOLVE=true
+   ```
+   </TabItem>
+   </Tabs>
+
+2. **Start it.**
+
+   <Tabs syncKey="runtime">
+   <TabItem label="Docker Compose">
+   ```bash
+   docker compose up -d          # builds the image, keeps data in a volume, binds 127.0.0.1:7860
+   ```
+   </TabItem>
+   <TabItem label="uv">
+   ```bash
+   uv sync
+   uv run uvicorn app.main:app --port 7860
+   ```
+   </TabItem>
+   <TabItem label="Docker (published image)">
+   ```bash
+   docker run --rm -p 127.0.0.1:7860:7860 --env-file .env ghcr.io/discmitter/verdict-agent:latest
+   ```
+   </TabItem>
+   </Tabs>
+
+   The first start indexes `knowledge/` (the demo knowledge base) and takes 20-60 s. Until then
+   `/healthz` says `starting` and the API answers `503` with `Retry-After`.
+
+   ```bash
+   curl -s http://127.0.0.1:7860/healthz
+   # {"status":"ok","provider":"anthropic","documents":8,...}
+   ```
+
+   <Aside type="tip" title="127.0.0.1, not localhost">
+   The server listens on IPv4. On Windows `localhost` resolves to `::1` first, so every call waits about
+   2 s before it falls back. Use `http://127.0.0.1:7860` everywhere.
+   </Aside>
+
+3. **Ask a first question.**
+
+   <Tabs syncKey="client">
+   <TabItem label="UI">
+   Open [http://127.0.0.1:7860](http://127.0.0.1:7860), pick one of the samples on the **Try it** tab and
+   press **Get verdict**. **How it decided** shows every graph step and tool call. The **Stats** tab sums up
+   the stored verdicts (decisions, escalation rate, latency, cost, agreement with humans) and opens any of
+   the 50 most recent with its trace. The OpenAPI explorer is at `/docs`.
+   </TabItem>
+   <TabItem label="curl">
+   ```bash
+   export VERDICT_URL=http://127.0.0.1:7860
+   export VERDICT_API_KEY=<the key from .env>
+   curl -sS -X POST "$VERDICT_URL/api/v1/verdicts" \
+     -H "X-API-Key: $VERDICT_API_KEY" -H "Content-Type: application/json" \
+     -H "Idempotency-Key: quickstart-1" --max-time 400 \
+     --data @examples/pr_decision.json | jq '.decision, .chosen_option, .citations[].source'
+   ```
+   </TabItem>
+   <TabItem label="CLI">
+   ```bash
+   # Against the running server:
+   uv run verdict evaluate examples/pr_decision.json --url "$VERDICT_URL"; echo "exit=$?"
+   # Or in-process, no server needed (indexes knowledge/ itself):
+   uv run verdict evaluate examples/pr_decision.json
+   ```
+   Exit codes: `0` APPROVED, `1` REJECTED, `2` ESCALATED, `3` error.
+   </TabItem>
+   <TabItem label="MCP (Claude Code)">
+   ```bash
+   claude mcp add verdict -e VERDICT_API_KEY="$VERDICT_API_KEY" \
+     -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url http://127.0.0.1:7860
+   ```
+   Then ask Claude Code something like *"Should the webhook client use tenacity for retries? Ask
+   verdict-agent."* Other clients: [Coding agents](/verdict-agent/guides/coding-agents/).
+   </TabItem>
+   </Tabs>
+
+4. **Try the other outcomes.**
+
+   ```bash
+   uv run verdict evaluate examples/pr_breaking_change.json   # a breaking API change: ESCALATED
+   uv run verdict evaluate examples/injection.json            # a prompt injection in the diff: ESCALATED
+   uv run verdict evaluate examples/incident.json             # incident triage from logs
+   ```
+
+5. **Point it at your own knowledge.** Put your ADRs and runbooks in a folder and set
+   `KNOWLEDGE_DIR=path/to/folder`, or upload them: `uv run verdict ingest ./docs/adr --url "$VERDICT_URL"`.
+   See [Writing a knowledge base](/verdict-agent/guides/writing-a-knowledge-base/).
+
+</Steps>
+
+## Where next
+
+- [Verdicts and escalation](/verdict-agent/concepts/verdicts/): what decides APPROVED, REJECTED or ESCALATED.
+- [CI](/verdict-agent/guides/ci/): gate pull requests on verdicts.
+- [Configuration](/verdict-agent/reference/configuration/): every environment variable.

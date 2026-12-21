@@ -1,0 +1,93 @@
+---
+title: Knowledge base
+description: Rules and context layers, scopes for teams and projects, authority front matter and incremental ingest.
+---
+
+The knowledge base is a folder of Markdown files: ADRs, runbooks, coding standards, decision registers,
+an Obsidian export. verdict-agent splits each file into sections by heading, embeds them with a
+multilingual model and searches them for every question. Documents and questions can be in any of about
+50 languages, and a Polish question finds an English rule.
+
+## Rules and context
+
+Every document belongs to one of two layers. **Only rules can ground a verdict.**
+
+| Layer | Holds | In a verdict |
+| --- | --- | --- |
+| `rule` (default) | ADRs, standards, decision registers, runbooks, human rulings | Cited in `citations`; a basis for APPROVED or REJECTED |
+| `context` | PR descriptions, reviews, open questions, backlog tasks, bot comments | Shown to the model in a separate, labelled block and returned in `context_used`; never a basis |
+
+Mark a document in its front matter:
+
+```yaml
+---
+authority: context
+---
+# PR 412: retry the webhook client
+```
+
+or set a default per folder with `KNOWLEDGE_CONTEXT_SCOPES=payments/prs,payments/reviews`. Unmarked
+documents elsewhere are rules.
+
+Background is used only when a request names where to take it from, with `context_scopes`. An answer
+found only in background escalates (`no rule document above the score threshold; only additional context
+matched`), and so does a verdict whose model cited only background.
+
+## Scopes
+
+One deployment can serve many teams. Each folder is a **scope**:
+
+```text
+knowledge/
+  ADR-001-tech-stack.md          company-wide: every request sees it
+  CODING-STANDARDS.md
+  payments/                      scope "payments"
+    RUNBOOK-payment-gateway-502.md
+    checkout/                    scope "payments/checkout"
+      ADR-007-cart-locking.md
+  mobile/                        scope "mobile"
+```
+
+- A request with `"scopes": ["payments/checkout"]` sees `payments/checkout/` and below, every folder above
+  it (`payments/`) and the company-wide root. It never sees `mobile/`: team rules sit on top of shared
+  standards.
+- Several scopes (up to 10) give the union of what each one sees. No `scopes` means the whole base.
+- Names are folder paths, case-insensitive. A scope with no documents escalates the verdict.
+- `GET /api/v1/knowledge/scopes` (MCP: `list_scopes`) lists the scopes with their document counts, split
+  into `rules` and `context`. A scope with `rules: 0` holds only background: name it in `context_scopes`.
+- Scopes are about relevance, not access control: any API key can query any scope.
+
+Folder and file names may use any Unicode letters (`zespół/_wspólne/Decyzje-ąę.md`):
+
+- A scope segment or an uploaded file name starts with a letter, a digit or `_`, then may also contain `.`,
+  `-`, spaces and combining marks. Segments are at most 64 characters, scopes 200, file names 154.
+- Rejected: `/` and `\` inside a name, `..`, a leading `.` or `-`, control and invisible characters, and
+  look-alike slashes. Uploads take bare `*.md` file names, no paths.
+- Names are NFC-normalised, so a decomposed `ą` from macOS and the composed one are the same scope. Scopes
+  are lower-cased; document paths keep their case. `exclude_sources` patterns are matched the same way.
+
+## The question's own source
+
+If the knowledge base also indexes your PRs, issues or task exports, the document a question comes from is
+its own closest match, and would "ground" the verdict in the question itself. Pass it in
+`exclude_sources` (paths or globs, up to 20, e.g. `prs/pr-412-*`) and put its text in `context` instead.
+
+## Getting documents in
+
+| How | When |
+| --- | --- |
+| `KNOWLEDGE_DIR` (default `knowledge/`) | Indexed on every start (`SEED_ON_STARTUP=true`) |
+| `verdict reindex --prune --url ...` or `POST /api/v1/knowledge/reindex?prune=true` | After a pipeline updated `KNOWLEDGE_DIR` in place |
+| `verdict ingest ./folder --url ... [--scope payments]` | An external base, such as an Obsidian vault |
+| `POST /api/v1/knowledge` (Markdown upload) or the UI's Knowledge tab | Single files; the UI needs an admin key |
+
+**Ingest is incremental.** Each document is stored with a content hash, so a restart or a re-index embeds
+only new or changed documents. With `prune`, documents whose file left `KNOWLEDGE_DIR` are removed too.
+Uploads and human rulings are never pruned, and an empty `KNOWLEDGE_DIR` never prunes anything. A pipeline
+can therefore rebuild the knowledge base after every merge and re-index in seconds.
+
+Writes need an API key; in the UI they need an admin key from `VERDICT_API_KEYS`. The knowledge base is
+the policy that drives decisions, so writing to it is guarded like changing policy.
+
+See [Writing a knowledge base](/verdict-agent/guides/writing-a-knowledge-base/) for what makes documents
+easy to cite.

@@ -1,5 +1,8 @@
 # verdict-agent: architecture and decisions
 
+How to use and configure verdict-agent is in the [documentation](https://discmitter.github.io/verdict-agent/).
+This file records the design: the system, every decision (ADR) with its trade-offs, and the quality gate.
+
 ## Executive summary
 
 - **What it saves:** AI coding agents and CI pipelines stop and wait for a human far less often. Routine,
@@ -720,7 +723,7 @@ flowchart LR
     | `langfuse` | self-hosted Langfuse v4: web, worker, Postgres, ClickHouse, Redis, MinIO | MIT core | heavy, several GB of RAM |
 
     The user chooses with `COMPOSE_PROFILES` and `TRACING_BACKEND` in `.env`, and
-    [OBSERVABILITY.md](OBSERVABILITY.md) gives presets. Langfuse Cloud and external OTLP targets need no
+    [the observability guide](https://discmitter.github.io/verdict-agent/guides/observability/) gives presets. Langfuse Cloud and external OTLP targets need no
     profile. Image tags are pinned (MinIO, published only as `latest`, as `latest@sha256:...`), ports bind
     to `127.0.0.1`, and local credentials come from `.env`. Dependabot's `docker-compose` ecosystem proposes
     the image updates weekly. Facts the profiles depend on:
@@ -817,7 +820,7 @@ behind an alias (`gemini-flash-lite-latest`) without any commit.
 4. **Hosted MCP endpoint** (streamable HTTP on the API, behind the same keys), so agents connect to a URL
    without installing anything. Today `verdict mcp --url` is a local stdio proxy to the API.
 5. **GitHub App** that comments verdicts on PRs, applies `needs-human` labels and reads diffs directly, starting
-   in shadow mode (see INTEGRATION.md).
+   in shadow mode (see the [CI guide](https://discmitter.github.io/verdict-agent/guides/ci/)).
 6. **Prompt caching + model cascade** (Haiku first, then Sonnet), validated by live evals.
 7. **Larger golden set** built from resolved escalations (the human rulings), with per-category dashboards and
    drift alerts.

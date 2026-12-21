@@ -1,0 +1,133 @@
+---
+title: Deploy
+description: Run verdict-agent on one machine with Docker Compose, or on Azure Container Apps' free grant with GitHub Actions and OIDC.
+---
+
+import { Steps, Aside } from '@astrojs/starlight/components';
+
+verdict-agent is one container: the API, the UI and the engine on port 7860, with an embedded vector
+index. It needs no database server. Any host that runs an OCI image works.
+
+## One machine: Docker Compose
+
+```bash
+cp .env.example .env            # set VERDICT_API_KEYS and a model (see Quickstart)
+docker compose up -d            # verdict-agent on 127.0.0.1:7860, data in a named volume
+docker compose --profile phoenix up -d   # optionally with a tracing backend next to it
+```
+
+`compose.yaml` builds the image from the repository, keeps `DATA_DIR` (verdicts, idempotency keys, written
+ADRs, the index) in a volume and binds every port to `127.0.0.1`. To serve other machines, put a reverse
+proxy with TLS in front and set `TRUSTED_PROXY_HOPS=1`, so rate limiting sees the real client address.
+
+The published image works the same way: `ghcr.io/discmitter/verdict-agent:latest` (or a `sha-<commit>`
+tag). Mount your knowledge base and set `KNOWLEDGE_DIR`, or bake it into your own image on top.
+
+**Memory:** about 750 MB peak with the default INT8 embedding model, so 1 GiB is enough.
+
+## Azure Container Apps (free grant)
+
+The public demo runs this way: GitHub Actions builds the image, pushes it to GHCR, and deploys blue/green
+to Azure Container Apps through OIDC, so no cloud password is stored in GitHub. Hosting stays inside
+Azure's monthly free grant (about 100 active hours at 0.5 vCPU / 1 GiB, with scale to zero).
+
+<Steps>
+
+1. **Push to GitHub.** CI runs; when it is green, the deploy workflow builds and pushes
+   `ghcr.io/<owner>/verdict-agent:latest` and `sha-<commit>`. The Azure part skips with a notice until it is
+   configured. Make the package public once (Packages → `verdict-agent` → Package settings → Change
+   visibility), so Azure can pull it without credentials.
+
+2. **Create the Azure resources** in [Azure Cloud Shell](https://shell.azure.com) (Bash):
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/<owner>/verdict-agent/main/deploy/azure-setup.sh -o azure-setup.sh
+   GITHUB_REPO=<owner>/verdict-agent bash azure-setup.sh        # default LOCATION=polandcentral
+   ```
+
+   It asks (hidden input) for LLM keys, which you can skip, and creates a resource group, a Container Apps
+   environment without Log Analytics, the app (0.5 vCPU / 1 GiB, scale 0..1, HTTPS on 7860) with its
+   secrets, and an Entra app with a GitHub OIDC federated credential limited to the `production`
+   environment. It prints the URL, an API key (shown once) and five `gh variable set` commands. Re-running
+   it is safe.
+
+3. **Connect GitHub to Azure:** run the printed `gh variable set` commands (`AZURE_CLIENT_ID`,
+   `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ACA_RESOURCE_GROUP`, `ACA_APP`). From now on every green
+   push to `main` builds an image, runs the live evals on it, then **waits for your approval** of the
+   `production` environment before it rolls the app blue/green.
+
+4. **Protect the budget:** a 1 USD monthly budget alert on the resource group, a spend limit in your model
+   provider's console, and `DAILY_BUDGET_USD` in the app.
+
+5. **Verify:**
+
+   ```bash
+   curl -s https://<fqdn>/healthz
+   VERDICT_API_KEY=<printed key> uv run verdict evaluate examples/pr_decision.json --url https://<fqdn>
+   ```
+
+</Steps>
+
+### What is free, and the catches
+
+| Piece | Free allowance | Catch |
+| --- | --- | --- |
+| GitHub repo, Actions, GHCR | Unlimited for public repositories | The image must be public so Azure can pull it without credentials |
+| Azure Container Apps (Consumption) | 180k vCPU-s, 360k GiB-s, 2M requests per month | About 100 active hours at 0.5 vCPU / 1 GiB; scale to zero means a 20-60 s cold start |
+| Container Apps environment | $0 without Log Analytics | Logs via `az containerapp logs show --follow` instead of queries |
+| Gemini API (optional) | Free tier | Rate-limited; Anthropic is paid (set a spend limit) |
+| Langfuse Cloud Hobby (optional) | Free | 50k observations per month |
+
+Popular regions may refuse new or trial subscriptions (`RequestDisallowedByAzure`): delete the empty
+resource group and re-run the script with another `LOCATION` (polandcentral, swedencentral, northeurope).
+
+### How deploys work
+
+- **Blue/green:** a new revision gets 0% traffic, is smoke-tested on its own URL, then takes 100%. The
+  previous revision stays active, so a rollback moves traffic back in seconds:
+  `az containerapp ingress traffic set -n <app> -g <rg> --revision-weight <previous>=100`.
+- **PR previews:** every same-repo PR is deployed as a labelled revision with 0% production traffic, and
+  its URL is commented on the PR.
+- **Live evals gate the deploy:** the golden datasets run against the real model on the merged commit; a
+  failing gate stops the deploy. `LIVE_EVALS_ON_MERGE=false` (a repository variable) defers them to one
+  manual deploy at the end of a batch of merges. See [Quality gate](/verdict-agent/architecture/quality-gate/).
+- **Who can change `main`:** a ruleset allows merges only through a PR with green lint, unit tests and both
+  eval gates; no direct or force pushes. Fork PRs need a maintainer's approval to run Actions, get no
+  secrets and no preview.
+
+### Live evals in your fork
+
+The live evals need a model key in a GitHub environment that only `main` may use, so a workflow edited on a
+PR branch cannot read it. Use a separate key with its own quota (for Gemini, a key in a separate Google
+Cloud project: quotas are per project), so the evals and the app never use up each other's free tier.
+
+```bash
+gh api -X PUT repos/<owner>/<repo>/environments/live-evals \
+  --input - <<< '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+gh api -X POST repos/<owner>/<repo>/environments/live-evals/deployment-branch-policies -f name=main -f type=branch
+gh secret set GOOGLE_API_KEY --env live-evals --repo <owner>/<repo>    # hidden prompt; or ANTHROPIC_API_KEY
+gh variable set LIVE_EVAL_PROVIDER --body google --repo <owner>/<repo>  # makes the gate mandatory
+```
+
+Without any key the workflow skips with a notice and deploys go ahead ungated. With `LIVE_EVAL_PROVIDER`
+set, a missing key blocks the deploy instead of silently skipping the evals.
+
+<Aside type="caution" title="Ephemeral disk and scale to zero">
+After a few idle minutes the app scales to zero; the next request takes 20-60 s while the knowledge base
+is indexed (`/healthz` says `starting`, the API answers `503` with `Retry-After`). Each new replica starts
+from the image: runtime uploads, verdict history and written ADRs are lost. For persistence point
+`QDRANT_URL` at a Qdrant Cloud free cluster and commit important ADRs to the knowledge base.
+`--min-replicas 1` removes the cold start but is billed.
+</Aside>
+
+## Other hosts
+
+- **Google Cloud Run:** similar free tier; mirror the image to Artifact Registry or Docker Hub (Cloud Run
+  cannot pull from GHCR).
+- **Render (free web service):** 512 MB RAM and sleep after 15 minutes idle, tight for the embedding model
+  and the UI. Set `PORT=7860`.
+- **Kubernetes:** one Deployment with one replica per data volume (idempotency and rate limiting are per
+  process), a readiness probe on `/healthz`, and the settings from
+  [Configuration](/verdict-agent/reference/configuration/).
+
+For a deployment that holds private knowledge, read [Private instance](/verdict-agent/guides/private-instance/).

@@ -17,3 +17,5 @@ tests
 private
 *.local.md
 eval-report*.json
+site
+scripts

@@ -23,6 +23,7 @@ from app.ui.theme import BRAND_GLYPH
 
 REPO_URL = "https://github.com/discmitter/verdict-agent"
 ARCHITECTURE_URL = f"{REPO_URL}/blob/main/docs/ARCHITECTURE.md"
+DOCS_URL = "https://discmitter.github.io/verdict-agent/"
 OFFLINE_MODEL = "offline demo model"
 MODE_LABELS = {"pr_decision": "PR decision", "incident_triage": "Incident triage"}
 _MODEL_REQUESTED = "model requested escalation:"
@@ -76,7 +77,8 @@ def render_hero(model_label: str, kb_summary: str = "") -> str:
     return (
         '<div class="va-hero"><div class="top">'
         f'<span class="brand">{BRAND_GLYPH}<span class="mark">verdict<b>·</b>agent</span></span>'
-        f'<nav class="links"><a href="{REPO_URL}" target="_blank" rel="noopener">GitHub</a> · '
+        f'<nav class="links"><a href="{DOCS_URL}" target="_blank" rel="noopener">Docs</a> · '
+        f'<a href="{REPO_URL}" target="_blank" rel="noopener">GitHub</a> · '
         '<a href="/docs" target="_blank">API docs</a> · '
         f'<a href="{ARCHITECTURE_URL}" target="_blank" rel="noopener">Architecture</a></nav></div>'
         '<p class="pitch">An engineering-decision service for AI coding agents and CI. It answers from a '

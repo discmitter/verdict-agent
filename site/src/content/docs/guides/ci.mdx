@@ -1,0 +1,138 @@
+---
+title: CI and agent loops
+description: Use exit codes as the contract, call verdict-agent from Bash, PowerShell or Python, and roll it out in shadow mode.
+---
+
+import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+
+Any loop that can run a command or make an HTTP request can use verdict-agent. The pattern is always the
+same:
+
+```text
+agent hits an open question ──► verdict evaluate ──► 0 APPROVED  → continue with chosen_option
+                                                  ├► 1 REJECTED  → change approach (reasoning says why)
+                                                  ├► 2 ESCALATED → stop, label the PR needs-human, post the comment
+                                                  └► 3 error     → do not proceed (fail closed)
+```
+
+## Exit codes are the contract
+
+| Exit | Meaning | Loop action |
+| --- | --- | --- |
+| 0 | APPROVED | Proceed with `chosen_option` |
+| 1 | REJECTED | Do not proceed; adjust the approach |
+| 2 | ESCALATED | Stop; ask a human |
+| 3 | Error (bad input, auth, network, server) | Do not proceed |
+
+While the server is starting, `--url` calls exit 3 at once with `(retry after 10 s)` on stderr; a loop may
+retry after that delay.
+
+## Snippets
+
+Write the question as JSON (see [the request schema](/verdict-agent/reference/schema/#workitemcontext) and
+`examples/`), then:
+
+<Tabs syncKey="lang">
+<TabItem label="Bash">
+```bash
+#!/usr/bin/env bash
+set -uo pipefail
+# question.json is written by the dev agent when it hits an open question.
+verdict evaluate question.json --url "$VERDICT_URL" \
+  --idempotency-key "pr-${PR_NUMBER}-$(sha256sum question.json | cut -c1-16)" --json > verdict.json
+code=$?
+case $code in
+  0) echo "approved: $(jq -r .chosen_option verdict.json)" ;;                     # continue the loop
+  1) echo "rejected: $(jq -r .reasoning verdict.json)"; exit 1 ;;                # back to the dev agent
+  2) gh pr edit "$PR_NUMBER" --add-label needs-human
+     jq -r .pr_comment_markdown verdict.json | gh pr comment "$PR_NUMBER" --body-file -
+     exit 2 ;;
+  *) echo "verdict unavailable (exit $code), failing closed"; exit 3 ;;
+esac
+```
+</TabItem>
+<TabItem label="PowerShell">
+```powershell
+verdict evaluate question.json --url $env:VERDICT_URL --json | Out-File -Encoding utf8 verdict.json
+switch ($LASTEXITCODE) {
+  0 { $v = Get-Content verdict.json -Raw | ConvertFrom-Json; Write-Host "approved: $($v.chosen_option)" }
+  1 { Write-Host "rejected"; exit 1 }
+  2 {
+      gh pr edit $env:PR_NUMBER --add-label needs-human
+      (Get-Content verdict.json -Raw | ConvertFrom-Json).pr_comment_markdown | gh pr comment $env:PR_NUMBER --body-file -
+      exit 2
+    }
+  default { Write-Host "verdict unavailable, failing closed"; exit 3 }
+}
+```
+</TabItem>
+<TabItem label="Python">
+```python
+import hashlib, json, os, httpx
+
+
+def ask_verdict(ctx: dict) -> dict:
+    key = hashlib.sha256(json.dumps(ctx, sort_keys=True).encode()).hexdigest()[:32]
+    resp = httpx.post(
+        f"{os.environ['VERDICT_URL']}/api/v1/verdicts",
+        json=ctx,
+        headers={"X-API-Key": os.environ["VERDICT_API_KEY"], "Idempotency-Key": key},
+        timeout=httpx.Timeout(400, connect=10),
+    )
+    resp.raise_for_status()  # on any failure: do not proceed
+    return resp.json()
+
+
+verdict = ask_verdict({"title": "...", "question": "...", "context": diff, "options": options})
+if verdict["decision"] == "APPROVED":
+    apply(verdict["chosen_option"])
+elif verdict["decision"] == "REJECTED":
+    replan(verdict["reasoning"], verdict["recommended_actions"])
+else:  # ESCALATED
+    label_pr("needs-human")
+    comment_pr(verdict["pr_comment_markdown"])
+```
+</TabItem>
+<TabItem label="GitHub Actions">
+```yaml
+- name: Ask verdict-agent about the open question
+  env:
+    VERDICT_URL: ${{ vars.VERDICT_URL }}
+    VERDICT_API_KEY: ${{ secrets.VERDICT_API_KEY }}
+    PR_NUMBER: ${{ github.event.pull_request.number }}
+    GH_TOKEN: ${{ github.token }}
+  run: |
+    uvx --from git+https://github.com/discmitter/verdict-agent verdict evaluate question.json \
+      --url "$VERDICT_URL" --idempotency-key "pr-$PR_NUMBER-${{ github.sha }}" --json > verdict.json
+```
+Build `question.json` from the PR description's "Open questions" section plus `git diff`, then branch on
+the exit code as in the Bash tab.
+</TabItem>
+</Tabs>
+
+<Aside type="tip" title="Idempotency-Key">
+Derive it from something stable (PR number plus a hash of the question). A retry with the same key and body
+returns the stored verdict and never runs the agent or spends tokens twice. See
+[REST API](/verdict-agent/reference/rest/#idempotency).
+</Aside>
+
+## Timeouts
+
+A verdict takes seconds with a hosted model and can take minutes with a CLI provider. The `verdict` CLI
+waits up to **400 s** (`--timeout` or `VERDICT_CLIENT_TIMEOUT_S`), above the server's default
+`CLI_DEADLINE_S` of 360 s. Your own HTTP clients need the same budget. A client that gives up first turns a
+slow but valid verdict into an error, and can replay with its `Idempotency-Key`.
+
+## Rollout: shadow mode first
+
+1. **Shadow (2-4 weeks):** call verdict-agent on every open question, but only **comment** (prefix the
+   comment with "advisory"). Humans decide as usual and record their decision as
+   [feedback](/verdict-agent/concepts/feedback/).
+2. **Measure:** `GET /api/v1/verdicts/stats` gives agreement overall, per decision and per risk level. Look
+   hardest at overridden APPROVED verdicts (false approvals) and add each disagreement to the golden set.
+3. **Auto-apply low risk only:** continue automatically on exit 0 when `risk_level == "LOW"`; keep MEDIUM
+   advisory. Exit 2 always stops.
+4. **Expand gradually:** widen per category once agreement holds (for example above 95% with zero false
+   approvals over 100+ verdicts). Revisit `MIN_CONFIDENCE` with data.
+5. **Close the loop:** resolving escalations writes the human ruling back as an ADR, so the same question
+   resolves itself next time. See [Escalations](/verdict-agent/guides/escalations/).

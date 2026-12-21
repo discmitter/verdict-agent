@@ -1,0 +1,93 @@
+---
+title: Verdicts and escalation
+description: How a question becomes APPROVED, REJECTED or ESCALATED, and every reason a verdict escalates.
+---
+
+A verdict is the answer to one question. It goes through a fixed graph of steps, and a **confidence gate**
+at the end decides whether the model's answer stands or a human takes over.
+
+## The verdict graph
+
+```mermaid
+flowchart TD
+    S([request]) --> R[redact_input<br/>PII and secrets removed]
+    R --> INJ[detect_injection<br/>markers, agent-tooling paths]
+    INJ --> RET[retrieve_context<br/>rule passages with citations]
+    RET --> INV[investigate<br/>bounded tool calls]
+    INV --> DEC[decide<br/>structured output]
+    DEC --> GATE{confidence_gate}
+    GATE -- any gate fires --> ESC[escalate<br/>options + recommendation]
+    GATE -- all pass --> FIN[finalize<br/>PR comment + ADR draft]
+    ESC --> OUT([verdict])
+    FIN --> OUT
+```
+
+Every step appears in the verdict's `trace` with its status, duration and a one-line detail, so you can
+see why a verdict came out the way it did. In the UI this is the **How it decided** panel.
+
+- **redact_input** replaces emails, tokens, keys, card numbers and IP addresses before anything reaches
+  the model, the index or a log. See [Redaction and injection](/verdict-agent/concepts/safety/).
+- **retrieve_context** searches the knowledge base for rule passages above the score threshold, plus
+  background from `context_scopes` if you asked for it. See [Retrieval and citations](/verdict-agent/concepts/retrieval/).
+- **investigate** lets the model call tools (search the knowledge base, check the dependency policy, diff
+  stats), at most `MAX_TOOL_ITERATIONS` rounds.
+- **decide** asks the model for a structured answer: decision, chosen option, confidence, risk, reasoning,
+  recommended actions and the sources it relied on.
+
+## Decisions
+
+| Decision | When | What the caller does |
+| --- | --- | --- |
+| <span class="va-stamp ok">APPROVED</span> | The rules support the change, risk is LOW or MEDIUM, confidence is high enough | Proceed with `chosen_option` |
+| <span class="va-stamp no">REJECTED</span> | The rules say no | Change the approach; `reasoning` and `recommended_actions` say how |
+| <span class="va-stamp esc">ESCALATED</span> | Any gate fired | Stop and ask a human; show `escalation_reason`, the options and the recommendation |
+
+`chosen_option` is always the exact text of one of your `options` (or `null`), and `chosen_option_index`
+its 0-based position. Match on the index, not on the text. On an ESCALATED verdict both point at the
+model's recommendation for the human.
+
+## Why a verdict escalates
+
+The gate collects every reason that applies; `escalation_reason` lists them all, separated by `; `.
+
+| Reason (start of the text) | Cause |
+| --- | --- |
+| `model requested escalation: ...` | The model itself said a human should decide |
+| `risk level HIGH` | Auth, PII, payments, breaking API changes, destructive migrations, new infrastructure |
+| `confidence 0.62 below 0.75` | Below `MIN_CONFIDENCE` |
+| `insufficient grounding: no rule document above the score threshold` | Nothing in the rules covers the question; with `; only additional context matched` when only background did |
+| `no basis in rules: the model cited only additional context` | The model leaned on background (PR descriptions, reviews) instead of rules |
+| `prompt-injection markers detected: ...` | Text in the input tries to instruct the model |
+| `changes agent instructions or tooling: ...` | The diff touches `AGENTS.md`, `CLAUDE.md`, prompts, skills, MCP configs and the like: a human reviews those |
+| `unknown knowledge scope(s): ...` | A requested scope has no documents (a typo never answers from another team's rules) |
+| `malformed model output` | The model did not return a valid verdict |
+| `decided by the offline heuristic model ..., which may only escalate` | The heuristic answered (no key, outage, spent budget) and `HEURISTIC_MAY_RESOLVE` is off |
+
+A CLI provider adds its own reasons, such as an exhausted subscription window; see
+[Model providers](/verdict-agent/concepts/providers/).
+
+## Fallbacks and `allow_fallback`
+
+When the primary model fails (timeout, rate limit, malformed output), verdict-agent retries with backoff,
+then tries the fallback model and the fallback provider. The last resort is the offline heuristic, which
+escalates by default. `usage.provider`, `usage.model` and `usage.fallback_reason` always say who answered.
+
+A request with `"allow_fallback": false` skips the fallbacks: if the configured model fails or the daily
+budget is spent, the verdict is ESCALATED with the cause in `escalation_reason`.
+
+## What comes with every verdict
+
+| Field | Use |
+| --- | --- |
+| `pr_comment_markdown` | Post it on the PR as is |
+| `adr_markdown` | A draft ADR for the decision; commit it to grow the knowledge base |
+| `citations`, `context_used` | The rules that grounded the verdict; background shown to the model |
+| `trace`, `tool_calls` | How it decided |
+| `usage`, `latency_ms` | Tokens, cost in USD, provider, model, billing |
+| `redactions`, `injection_detected` | Security signals |
+| `context_truncated_at` | Set when your `context` was longer than the prompt limit |
+
+Verdicts are stored. The UI's **Stats** tab lists the 50 most recent, each with its per-node trace, and
+sums up decisions, latency, cost and agreement. `GET /api/v1/verdicts/{id}` returns one, `GET /api/v1/verdicts?escalated_only=true`
+the escalated ones, which humans resolve in the UI or through the API (see
+[Escalations](/verdict-agent/guides/escalations/)).
