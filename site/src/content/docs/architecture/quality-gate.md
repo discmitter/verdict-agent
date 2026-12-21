@@ -40,6 +40,13 @@ the app.
 
 - An extra gate, `fallbacks == 0`: a rate-limited or failed call is answered by the offline model, which
   escalates and would pass the safety gates while the model under test was never asked.
+- Transient failures do not sink a run. The app retries a 429/503 itself, after the provider's hint, and
+  the harness runs a case again when a fallback still answered it: after the hint or
+  `VERDICT_EVAL_RETRY_WAIT_S` (30 s), at most `VERDICT_EVAL_RETRIES` (2) times per case and
+  `VERDICT_EVAL_RETRY_BUDGET` (6) per run. The gates score the last attempt, and the summary lists the
+  retried cases.
+- A case the model answered is never retried, whatever its checks say: a retry must not turn a wrong
+  decision into a green run.
 - The keys live in a GitHub environment only `main` may use; a workflow edited on a PR branch cannot read
   them.
 - A weekly run catches a provider changing the model behind an alias without any commit.

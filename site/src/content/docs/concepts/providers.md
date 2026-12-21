@@ -16,9 +16,11 @@ verdict says who answered in `usage.provider`, `usage.model`, `usage.billing` an
 ## Reliability: retries, fallbacks, deadlines
 
 Every call has a timeout (`LLM_TIMEOUT_S`) and each stage a wall-clock deadline (`LLM_DEADLINE_S`). On a
-timeout, a 429/529 or malformed output the chain is:
+timeout, a 429, a 5xx (529 included) or a connection error the chain is:
 
-1. bounded retries with backoff (`LLM_MAX_RETRIES`);
+1. bounded retries (`LLM_MAX_RETRIES`, 2) after the provider's own hint (`Retry-After`, Gemini's
+   "retry in 17s") or exponential backoff with jitter, each wait capped by `LLM_RETRY_MAX_WAIT_S`.
+   A retry starts only if it can finish before the stage deadline; a 4xx client error is not retried;
 2. the fallback model (`ANTHROPIC_FALLBACK_MODEL` for Anthropic);
 3. the fallback provider (`FALLBACK_PROVIDER`, the heuristic by default).
 

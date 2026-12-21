@@ -67,9 +67,15 @@ Wall-clock cap per LLM stage, across retries and fallbacks
 
 ### `LLM_MAX_RETRIES`
 
-Retries of one LLM call (with backoff) before the fallback takes over.
+Retries of a transient provider error (429, 503, 529, timeout) before the fallback chain; the app owns them, the SDKs' own retries are off (ADR-A23). A retry starts only if it can finish before the deadline.
 
-**Type:** integer · **Default:** `2`
+**Type:** integer · **Default:** `2` · **Bounds:** ≥ 0, ≤ 5
+
+### `LLM_RETRY_MAX_WAIT_S`
+
+Longest wait before one retry, in seconds: caps the provider's own hint ("retry in 17s", Retry-After) and the exponential backoff (1-2 s, 2-4 s, ...).
+
+**Type:** number · **Default:** `20` · **Bounds:** ≥ 0, ≤ 60
 
 ### `MAX_TOOL_ITERATIONS`
 

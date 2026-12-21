@@ -145,8 +145,10 @@ uploaded at runtime and ADRs written by resolved escalations are lost.
 
 ### Live evals block a deploy
 1. Open the run summary or the `eval-report-live-*` artifact: which gate, which case ids.
-2. `fallbacks == 0` failed: the provider rate-limited or failed, the model was not measured. Check the
-   provider status and quota, then re-run the failed job.
+2. `fallbacks == 0` failed: the provider rate-limited or failed, the model was not measured. Transient
+   429/503s are already retried twice, per call in the app and per case in the harness (ADR-A23; see
+   "Retried cases" in the summary), so a case that is still a fallback means a longer outage or a spent
+   quota. Check the provider status and quota, then re-run the failed job.
 3. A quality gate failed on one case: re-run once (model variance). Fails again, or a false approval:
    treat it as a regression of the merged commit, compare with the previous artifact, fix in a new PR.
 4. Fails on the weekly run with no new commit: the provider changed the model behind the alias. Pin

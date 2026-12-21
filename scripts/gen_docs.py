@@ -145,7 +145,6 @@ DESCRIPTIONS = {
     "anthropic_fallback_model": "Cheaper Anthropic model tried when the primary fails.",
     "google_api_key": "Google AI Studio key, for `LLM_PROVIDER=google`.",
     "llm_timeout_s": "Timeout of one LLM call, in seconds.",
-    "llm_max_retries": "Retries of one LLM call (with backoff) before the fallback takes over.",
     "max_tool_iterations": "Bound on the model's tool-calling loop in the investigate step.",
     "min_confidence": "Verdicts below this confidence are escalated (confidence gate).",
     "daily_budget_usd": "Metered API spend per UTC day. When reached, verdicts are answered by the offline "
