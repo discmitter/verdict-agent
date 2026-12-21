@@ -61,9 +61,10 @@ hunk or log lines, not whole files. See [Redaction and injection](/verdict-agent
 
 - API calls need an `X-API-Key` from `VERDICT_API_KEYS`, compared in constant time. With no keys
   configured, every call except `/healthz` returns 401.
-- In the UI, anyone who reaches it can run verdicts and search. Uploads and resolving escalations need an
-  admin key from `VERDICT_API_KEYS`, because writing to the knowledge base changes the policy that drives
-  decisions.
+- In the UI, anyone who reaches it can run verdicts and search, and read the Escalations and Stats tabs,
+  which list stored (redacted) verdicts with their titles. Uploads and resolving escalations need an admin
+  key from `VERDICT_API_KEYS`, because writing to the knowledge base changes the policy that drives
+  decisions. Bind the UI to `127.0.0.1` or put it behind your SSO proxy if verdict titles are sensitive.
 - Scopes are about relevance, not access control: any key can query any scope. Separate instances, not
   scopes, keep teams' knowledge apart when that matters.
 - Bind to `127.0.0.1` (as `compose.yaml` does) and put a TLS reverse proxy in front for other machines.

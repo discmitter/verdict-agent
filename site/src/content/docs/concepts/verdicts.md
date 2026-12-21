@@ -87,6 +87,7 @@ budget is spent, the verdict is ESCALATED with the cause in `escalation_reason`.
 | `redactions`, `injection_detected` | Security signals |
 | `context_truncated_at` | Set when your `context` was longer than the prompt limit |
 
-Verdicts are stored. `GET /api/v1/verdicts/{id}` returns one, `GET /api/v1/verdicts?escalated_only=true`
+Verdicts are stored. The UI's **Stats** tab lists the 50 most recent, each with its per-node trace, and
+sums up decisions, latency, cost and agreement. `GET /api/v1/verdicts/{id}` returns one, `GET /api/v1/verdicts?escalated_only=true`
 the escalated ones, which humans resolve in the UI or through the API (see
 [Escalations](/verdict-agent/guides/escalations/)).

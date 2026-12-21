@@ -19,13 +19,20 @@ curl -s "$VERDICT_URL/healthz"
 
 ## What to watch
 
+The UI's **Stats** tab shows most of these at a glance over the last 1,000 verdicts: decisions and the
+escalation rate, p50/p95 latency, metered cost, the models that answered and offline fallbacks, agreement
+with humans from recorded feedback (overall, per decision, per risk level), and the 50 most recent verdicts,
+each opening its per-node trace. It is read-only and shows only what a stored verdict holds, which is
+already PII-redacted. Over the API: `GET /api/v1/verdicts` (newest first; `escalated_only`, `limit`),
+`GET /api/v1/verdicts/{id}` and `GET /api/v1/verdicts/stats`.
+
 | Signal | Healthy | Where |
 | --- | --- | --- |
-| Escalation rate | 20-50% in a pilot | `GET /api/v1/verdicts?escalated_only=true` vs. all verdicts |
-| Agreement with humans | > 95% on APPROVED/REJECTED; no overridden LOW-risk approval | `GET /api/v1/verdicts/stats` |
-| Verdict latency p95 | < 20 s with an API model | `latency_ms`, tracing backend |
-| Cost per verdict | < $0.05 on average; daily spend ≤ `DAILY_BUDGET_USD` | `usage.cost_usd` |
-| Fallback rate | < 20% per hour | `usage.fallback_reason`, `usage.provider` |
+| Escalation rate | 20-50% in a pilot | Stats tab; `GET /api/v1/verdicts?escalated_only=true` vs. all verdicts |
+| Agreement with humans | > 95% on APPROVED/REJECTED; no overridden LOW-risk approval | Stats tab; `GET /api/v1/verdicts/stats` |
+| Verdict latency p95 | < 20 s with an API model | Stats tab; `latency_ms`; tracing backend |
+| Cost per verdict | < $0.05 on average; daily spend ≤ `DAILY_BUDGET_USD` | Stats tab; `usage.cost_usd` |
+| Fallback rate | < 20% per hour | Stats tab (offline fallbacks); `usage.fallback_reason`, `usage.provider` |
 
 An escalation rate near 100% means the service adds nothing: check the provider, the budget and the
 knowledge base. Near 0% is a safety smell: check the live eval report.

@@ -5,17 +5,26 @@ description: Send traces to Phoenix, MLflow, Langfuse (cloud or self-hosted) or 
 
 import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
 
-Every verdict already carries its per-step trace, tokens, cost and latency, and it is stored: see
-`GET /api/v1/verdicts`, `GET /api/v1/verdicts/{id}` and `GET /api/v1/verdicts/stats` in `/docs`. In the UI,
-**How it decided** shows the current verdict's trace and tool calls. A tracing backend adds dashboards,
-search across verdicts and a view of every model call.
+Without any tracing backend you already get a lot. Every verdict carries its per-step trace, tokens, cost
+and latency, and it is stored:
+
+- **Stats tab** in the UI: decisions and escalation rate, p50/p95 latency, metered cost, the models that
+  answered and offline fallbacks over the last 1,000 verdicts; agreement with humans from recorded
+  [feedback](/verdict-agent/concepts/feedback/) (overall, per decision, per risk level); and the 50 most
+  recent verdicts, where a row (or a pasted verdict id) opens that verdict's per-node trace.
+- **How it decided** in the **Try it** tab: the current verdict's trace and tool calls.
+- **API** (in `/docs`): `GET /api/v1/verdicts` (newest first; `escalated_only`, `limit`),
+  `GET /api/v1/verdicts/{id}` (one verdict with usage, latency and trace) and `GET /api/v1/verdicts/stats`
+  (agreement).
+
+A tracing backend adds dashboards over time, search across verdicts and a view of every model call.
 
 You pick one backend with `TRACING_BACKEND`, and `compose.yaml` can start a self-hosted one next to
 verdict-agent. Every UI binds to `127.0.0.1`.
 
 | Preset | Leaves the host | Extra containers | Start | UI |
 | --- | --- | --- | --- | --- |
-| None | nothing | 0 | `docker compose up -d` | `/docs` |
+| None | nothing | 0 | `docker compose up -d` | Stats tab, `/docs` |
 | Phoenix | nothing | 1 | `docker compose --profile phoenix up -d` | http://127.0.0.1:6006 |
 | MLflow | nothing | 1 | `docker compose --profile mlflow up -d` | http://127.0.0.1:5000 |
 | Self-hosted Langfuse | nothing | 6 (several GB of RAM) | `docker compose --profile langfuse up -d` | http://127.0.0.1:3000 |

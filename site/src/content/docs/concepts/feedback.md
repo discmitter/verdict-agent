@@ -41,7 +41,8 @@ tells agents to call it when the user decides.
 
 ## Measure agreement
 
-`GET /api/v1/verdicts/stats` returns agreement overall, per decision and per risk level:
+The UI's **Stats** tab shows the agreement rate overall, per decision and per risk level (with how to record
+feedback while there is none). Over the API, `GET /api/v1/verdicts/stats` returns the same numbers:
 
 ```json
 {

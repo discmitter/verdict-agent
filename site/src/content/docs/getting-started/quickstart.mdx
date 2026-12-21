@@ -87,8 +87,9 @@ import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
    <Tabs syncKey="client">
    <TabItem label="UI">
    Open [http://127.0.0.1:7860](http://127.0.0.1:7860), pick one of the samples on the **Try it** tab and
-   press **Get verdict**. **How it decided** shows every graph step and tool call. The OpenAPI explorer is
-   at `/docs`.
+   press **Get verdict**. **How it decided** shows every graph step and tool call. The **Stats** tab sums up
+   the stored verdicts (decisions, escalation rate, latency, cost, agreement with humans) and opens any of
+   the 50 most recent with its trace. The OpenAPI explorer is at `/docs`.
    </TabItem>
    <TabItem label="curl">
    ```bash
