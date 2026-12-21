@@ -34,7 +34,7 @@ permissions:
 jobs:
   live-evals:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45  # ~10 min normally; per-case retries (ADR-A23) can add a few minutes
     environment: live-evals
     # One run at a time: parallel runs would share a free tier's requests-per-minute limit.
     concurrency:
@@ -49,6 +49,11 @@ jobs:
       EMBEDDING_BACKEND: fastembed
       DAILY_BUDGET_USD: "3"
       VERDICT_EVAL_LIVE: "1"
+      # A case a fallback answered (429/503 beyond the app's own retries) runs again after the provider's
+      # hint or 30 s: at most 2 retries per case, 6 per run, so an outage still fails fast (ADR-A23).
+      VERDICT_EVAL_RETRIES: "2"
+      VERDICT_EVAL_RETRY_WAIT_S: "30"
+      VERDICT_EVAL_RETRY_BUDGET: "6"
       UV_PYTHON: "3.12"
     steps:
       - name: Choose provider
