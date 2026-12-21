@@ -39,12 +39,32 @@ see why a verdict came out the way it did. In the UI this is the **How it decide
 | Decision | When | What the caller does |
 | --- | --- | --- |
 | <span class="va-stamp ok">APPROVED</span> | The rules support the change, risk is LOW or MEDIUM, confidence is high enough | Proceed with `chosen_option` |
-| <span class="va-stamp no">REJECTED</span> | The rules say no | Change the approach; `reasoning` and `recommended_actions` say how |
+| <span class="va-stamp no">REJECTED</span> | The rules say no | Drop `rejected_option`; pursue `chosen_option` if set, else change the approach as `reasoning` and `recommended_actions` say |
 | <span class="va-stamp esc">ESCALATED</span> | Any gate fired | Stop and ask a human; show `escalation_reason`, the options and the recommendation |
 
 `chosen_option` is always the exact text of one of your `options` (or `null`), and `chosen_option_index`
-its 0-based position. Match on the index, not on the text. On an ESCALATED verdict both point at the
-model's recommendation for the human.
+its 0-based position. Match on the index, not on the text.
+
+### Which option the indices point at
+
+`chosen_option_index` is always the option to **pursue**, whatever the decision. `rejected_option_index`
+is set only on REJECTED.
+
+| Decision | `chosen_option_index` | `rejected_option_index` |
+| --- | --- | --- |
+| APPROVED | the option approved | `null` |
+| ESCALATED | the model's recommendation for the human | `null` |
+| REJECTED | the alternative to pursue instead, or `null` when the verdict recommends none | the option rejected, or `null` when it rejects the proposal as a whole |
+
+The two never point at the same option. If a model returns a contradiction (the same option chosen and
+rejected), the rejection stands, the alternative becomes `null`, and the `decide` trace step says so. A
+REJECTED verdict on a single option that the model named only as chosen is read as rejecting it. Indices
+outside your options are dropped.
+
+```json
+{"decision": "REJECTED", "rejected_option_index": 0, "rejected_option": "Merge with requests.get",
+ "chosen_option_index": 1, "chosen_option": "Use httpx.AsyncClient with a timeout"}
+```
 
 ## Why a verdict escalates
 

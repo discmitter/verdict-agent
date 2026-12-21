@@ -49,7 +49,9 @@ The answer. `decision` is the field to branch on.
 | `title` | string | required |  |
 | `decision` | `APPROVED` \| `REJECTED` \| `ESCALATED` | required | `APPROVED`: proceed. `REJECTED`: do not. `ESCALATED`: stop and ask a human. |
 | `chosen_option` | string \| null |  | The chosen option's exact text (the recommended one when ESCALATED). |
-| `chosen_option_index` | integer \| null |  | 0-based index into the request's `options` of the chosen (or, when ESCALATED, recommended) option; null when no options were given or none fits. |
+| `chosen_option_index` | integer \| null |  | 0-based index into the request's `options` of the option to PURSUE: the one approved; when ESCALATED, the one recommended; when REJECTED, the alternative to pursue instead (null when the verdict recommends none). Null when no options were given or none fits. |
+| `rejected_option_index` | integer \| null |  | REJECTED only: 0-based index of the option the verdict rejects (null when it rejects the proposal as a whole). Never equal to `chosen_option_index`. |
+| `rejected_option` | string \| null |  | The rejected option's text (PII-redacted), when `rejected_option_index` is set. |
 | `confidence` | number | required | The model's confidence; below `MIN_CONFIDENCE` the verdict escalates. (≥ 0.0, ≤ 1.0) |
 | `risk_level` | `LOW` \| `MEDIUM` \| `HIGH` | required | `HIGH` always escalates. |
 | `reasoning` | string | required | Why, in the request's `language` when one is set. |

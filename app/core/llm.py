@@ -33,12 +33,18 @@ class VerdictDraft(BaseModel):
     decision: Decision = Field(description="APPROVED, REJECTED, or ESCALATED when a human must decide.")
     chosen_option_index: int | None = Field(
         default=None,
-        description="Number [n] of the option you choose or recommend, from the options list (0-based). "
-        "null when no options were given or none of them fits.",
+        description="Number [n] of the option to pursue, from the options list (0-based): the one you "
+        "approve; when ESCALATED, the one you recommend; when REJECTED, the alternative to pursue instead. "
+        "null when no options were given, none fits, or (REJECTED) you recommend none.",
     )
     chosen_option: str | None = Field(
         default=None,
-        description="The option you choose or recommend: its exact text, without the [n] number.",
+        description="The option to pursue (see chosen_option_index): its exact text, without the [n] number.",
+    )
+    rejected_option_index: int | None = Field(
+        default=None,
+        description="REJECTED only: number [n] of the option you reject. Never the same as "
+        "chosen_option_index. null on APPROVED and ESCALATED, or when you reject the proposal as a whole.",
     )
     confidence: float = Field(ge=0.0, le=1.0, description="Calibrated confidence in the decision, 0..1.")
     risk_level: RiskLevel = Field(description="LOW, MEDIUM or HIGH according to the knowledge base rules.")

@@ -588,6 +588,15 @@ flowchart LR
 - **Trade-off:** when a valid index and the text disagree, the index wins: the model was asked for the
   number of the option it saw, while the text is the field it paraphrases. A label alone ("Option 2", no
   text) is not mapped to an index, because older prompts numbered from 1 and the base cannot be known.
+- **Amended - meaning per decision:** on REJECTED, "the chosen option" was undefined: callers could not
+  tell the rejected option from the recommended one. `chosen_option_index` is now always the option to
+  *pursue* (APPROVED: approved; ESCALATED: recommended; REJECTED: the alternative to pursue instead, or
+  null). The new `rejected_option_index` / `rejected_option` name the option a REJECTED verdict rejects
+  (null on other decisions, or when the whole proposal is rejected). The prompt and `VerdictDraft` define
+  both; `normalise_choice` drops a rejected index that is out of range or on another decision, keeps the
+  rejection when the same option is both chosen and rejected (the alternative becomes null), and reads a
+  REJECTED single option named only as chosen as rejected. Each correction is noted in the `decide` trace
+  step. The PR comment, UI, CLI and MCP summary show "Rejected" and "Instead" on REJECTED verdicts.
 
 ### ADR-A19: Response language
 

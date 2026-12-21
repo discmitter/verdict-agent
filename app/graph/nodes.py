@@ -24,7 +24,7 @@ from app.core.llm import (
     VerdictDraft,
 )
 from app.core.logging import get_logger
-from app.core.options import resolve_choice
+from app.core.options import normalise_choice
 from app.core.redaction import PIIRedactor, merge_counts
 from app.graph import markdown, prompts
 from app.graph.tools import KnowledgeToolKit, diff_files, path_query
@@ -503,14 +503,27 @@ class VerdictNodes:
         ) as span:
             draft, usage = await self.model.decide(req)
             telemetry.finish_llm(span, usage, draft.model_dump_json())
-        index, chosen = resolve_choice(draft.chosen_option_index, draft.chosen_option, req.options)
-        draft = draft.model_copy(update={"chosen_option_index": index, "chosen_option": chosen})
+        choice = normalise_choice(
+            draft.decision,
+            draft.chosen_option_index,
+            draft.chosen_option,
+            draft.rejected_option_index,
+            req.options,
+        )
+        draft = draft.model_copy(
+            update={
+                "chosen_option_index": choice.chosen_index,
+                "chosen_option": choice.chosen,
+                "rejected_option_index": choice.rejected_index,
+            }
+        )
         return {
             "draft": draft,
             "usage": [usage],
             "_detail": f"{draft.decision.value} risk={draft.risk_level.value} conf={draft.confidence:.2f} "
             f"via {usage.provider}/{usage.model}"
-            + (f"; fallback to offline model ({usage.fallback_reason})" if usage.fallback_reason else ""),
+            + (f"; fallback to offline model ({usage.fallback_reason})" if usage.fallback_reason else "")
+            + "".join(f"; {note}" for note in choice.notes),
             **({"_status": "fallback"} if usage.fallback_reason else {}),
         }
 
@@ -575,9 +588,12 @@ class VerdictNodes:
         draft = state["draft"]
         assert draft is not None  # the gate routes drafts-less states to escalate
         citations = select_citations(state.get("citations", []), draft.cited_sources)
+        rejected_index = draft.rejected_option_index
+        rejected = state["options"][rejected_index] if rejected_index is not None else None
         comment = draft.pr_comment_markdown or markdown.pr_comment(
             decision=draft.decision.value,
             chosen=draft.chosen_option,
+            rejected=rejected,
             risk=draft.risk_level.value,
             confidence=draft.confidence,
             reasoning=draft.reasoning,
@@ -599,6 +615,8 @@ class VerdictNodes:
             "decision": draft.decision,
             "chosen_option": draft.chosen_option,
             "chosen_option_index": draft.chosen_option_index,
+            "rejected_option_index": rejected_index,
+            "rejected_option": rejected,
             "confidence": draft.confidence,
             "risk_level": draft.risk_level,
             "reasoning": draft.reasoning,
