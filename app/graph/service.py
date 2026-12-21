@@ -26,6 +26,7 @@ from app.graph.workflow import build_graph
 from app.rag.embeddings import make_embedder
 from app.rag.store import ORIGIN_KNOWLEDGE, ORIGIN_RULING, KnowledgeStore, make_qdrant_client
 from app.schemas import (
+    MAX_EXCLUDED_LISTED,
     Citation,
     Decision,
     DocumentStats,
@@ -173,6 +174,7 @@ class GraphVerdictEngine:
             options=options,
             context_used=state.get("background", []),
             context_truncated_at=state.get("context_truncated_at"),
+            excluded_sources=state.get("excluded_sources", [])[:MAX_EXCLUDED_LISTED],
             **outcome,
         )
 

@@ -375,7 +375,7 @@ class VerdictNodes:
             + (f"; only via the context: {_shorten_list(context_only)}" if context_only else "")
             + (f"; unknown scope(s): {', '.join(unknown)}" if unknown else "")
             + (f"; {len(context_used)} context passage(s)" if context_scopes else "")
-            + (f"; excluded {len(excluded)} document(s)" if excluded else "")
+            + (f"; excluded {len(excluded)} document(s): {_shorten_list(excluded)}" if excluded else "")
             + (f"; upfront: {_tool_names(tools['tool_results'])}" if upfront else ""),
         }
 

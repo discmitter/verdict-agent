@@ -175,6 +175,23 @@ async def test_excluded_source_is_dropped_from_both_layers(layered: GraphVerdict
     v = await layered.evaluate(ctx)
     assert [c.source for c in v.context_used] == ["proj/reviews/pr-121.md"]
     assert "proj/prs/pr-121-retry.md" not in {c.source for c in v.citations}
+    assert v.excluded_sources == ["proj/prs/pr-121-retry.md"]  # the archive shows what was kept out
+    detail = next(s.detail for s in v.trace if s.node == "retrieve_context")
+    assert "excluded 1 document(s): proj/prs/pr-121-retry.md" in detail
+
+
+async def test_excluded_sources_lists_every_match_sorted_and_capped(layered: GraphVerdictEngine) -> None:
+    layered.ingest_markdown({f"proj/prs/pr-{i:03}.md": f"# PR {i}\n\nNotes {i}." for i in range(60)})
+    v = await layered.evaluate(TENACITY.model_copy(update={"exclude_sources": ["proj/prs/*"]}))
+    assert len(v.excluded_sources) == 50 and v.excluded_sources == sorted(v.excluded_sources)
+    assert v.excluded_sources[0] == "proj/prs/pr-000.md"
+    detail = next(s.detail for s in v.trace if s.node == "retrieve_context")
+    assert "excluded 61 document(s)" in detail and "(+56 more)" in detail
+
+
+async def test_no_exclusions_means_an_empty_list(layered: GraphVerdictEngine) -> None:
+    v = await layered.evaluate(TENACITY.model_copy(update={"exclude_sources": ["nothing/matches-*"]}))
+    assert v.excluded_sources == []
 
 
 async def test_large_context_layer_does_not_displace_the_rule(

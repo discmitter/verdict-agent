@@ -72,6 +72,11 @@ If the knowledge base also indexes your PRs, issues or task exports, the documen
 its own closest match, and would "ground" the verdict in the question itself. Pass it in
 `exclude_sources` (paths or globs, up to 20, e.g. `prs/pr-412-*`) and put its text in `context` instead.
 
+The verdict lists the documents the patterns actually matched in `excluded_sources` (sorted, at most 50;
+the `retrieve_context` trace step has the full count). An archive of verdicts can therefore show that the
+question's own source did not influence the decision, and an empty list for a non-empty `exclude_sources`
+tells you a pattern matched nothing.
+
 ## Getting documents in
 
 | How | When |

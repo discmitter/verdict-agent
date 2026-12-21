@@ -195,6 +195,9 @@ class Usage(BaseModel):
         return f"${self.cost_usd:.4f}"
 
 
+MAX_EXCLUDED_LISTED = 50  # documents named in VerdictResult.excluded_sources; the trace has the count
+
+
 class VerdictResult(BaseModel):
     id: str = Field(default_factory=lambda: uuid4().hex)
     mode: Mode
@@ -248,6 +251,13 @@ class VerdictResult(BaseModel):
         default=None,
         description="Set when the (redacted) context was longer than PROMPT_CONTEXT_CHARS: the model saw "
         "only this many leading characters. None: the whole context reached the model.",
+    )
+    excluded_sources: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_EXCLUDED_LISTED,
+        description="Knowledge-base documents the request's `exclude_sources` matched (globs resolved), "
+        f"sorted, at most {MAX_EXCLUDED_LISTED}. They were kept out of retrieval: never cited and never "
+        "shown to the model as a rule or as background.",
     )
 
     def option_at(self, index: int | None) -> str | None:
