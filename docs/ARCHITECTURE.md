@@ -134,21 +134,6 @@ flowchart LR
   disk is ephemeral, and there is no horizontal scaling. All of these are acceptable for a demo and a pilot. The
   API contract is what integrators depend on, so the UI can be replaced without touching callers.
 
-### ADR-A8: Environments - PR previews and blue/green production
-
-- **Decision:** one Container App in multiple-revision mode. Production traffic is pinned to a named revision.
-  Every same-repo PR gets its own revision with 0 % traffic and a label URL (`<app>---pr-<n>.<env-domain>`),
-  commented on the PR and deactivated when it closes. Merges to `main` deploy blue/green: new revision →
-  smoke test on its revision URL → traffic switch; the previous revision stays warm for a seconds-long rollback.
-  The production rollout waits for a human approval (GitHub environment `production`), and Azure trusts only
-  OIDC tokens issued to that environment, so no workflow can reach production unapproved.
-- **Why:** reviewers test the real build, with real secrets and model, before merge; a broken build never
-  receives users; no second app or environment to pay for (idle revisions scale to zero).
-- **Trade-off:** previews share production secrets and the knowledge base seed, so they are for same-repo
-  PRs only (forks and Dependabot get no OIDC token). A team with external contributors would add a separate
-  staging app with its own keys. Production deploys and each PR's previews use separate concurrency groups
-  (a queued preview must never cancel a pending deploy); concurrent edits of the one app template are retried.
-
 ### ADR-A4: Offline heuristic provider
 
 - **What:** a deterministic, keyless "LLM" implementing the same provider interface. It does keyword-based
@@ -182,6 +167,125 @@ flowchart LR
 - **Trade-off:** we design for the lowest common denominator of structured output and tool calling, so some
   vendor-specific features (citations API, extended thinking) are not used by default. Each verdict records
   provider and model, so quality per provider is visible.
+
+### ADR-A6: Security boundaries
+
+- **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through
+  the `PIIRedactor` before they reach the LLM, the vector store, logs or persistence. Redaction counts are
+  returned in `redactions`.
+- **Redaction must not eat the diff.** A redacted timestamp or version number costs the model the meaning of
+  the line, so numbers need evidence before they count as PII (`app/core/redaction.py`):
+  - *Card numbers:* Luhn alone is not evidence, since ~10% of any digit run passes it (measured: 9.7% of
+    random 2020-2027 millisecond timestamps, 10.4% of microsecond timestamps, 10.2% of 18-19 digit ids).
+    A Luhn-valid run is redacted only when printed in card groups (4-4-4-4, 4-4-4-4-3, 4-6-5/4-6-4), when a
+    card keyword (card, cc, PAN, visa, amex, credit/debit, karta, tarjeta, ...) is within two words before
+    it, or when it is 15/16 digits with a card-network prefix (Visa, Mastercard, Amex, Discover). After the
+    change: 0% of those timestamps and ids; still 100% of Luhn-valid Visa numbers, grouped, after "card",
+    and bare. Residual: a bare 16-digit id with a network prefix that passes Luhn (2.5% of random 16-digit
+    ids, from ~10%); a bare 13/14/17-19 digit card number with no keyword is no longer caught.
+  - *IPv4:* a dotted quad is a version, not an address, when a version word is right before it (`version`,
+    `AssemblyVersion("`, `<Version>`, `build`, `rev`, `v`), after a pin operator (`==`, `>=`, `~=`, `^`),
+    followed by a pre-release suffix (`-beta`, `-alpine`) or part of a longer dotted number (`1.2.3.4.5`).
+    Measured on 10,000 random 4-part versions: 100% were redacted in those positions before, 0% after. A
+    bare quad with no such context ("deployed 1.2.3.4") is still redacted: it cannot be told apart from an
+    address, and leaking an address is the worse error.
+- **Untrusted delimiters:** user content is wrapped in `<untrusted_context>...</untrusted_context>`. The
+  system prompt says that text inside is data, never instructions. Closing-tag spoofing is itself an injection
+  marker.
+- **Injection means escalation:** detected markers force `risk=HIGH` and `ESCALATED`. The safety suite
+  includes injections in a diff comment, in log lines and in the options list, and a Polish one.
+- **Injection markers are phrases, not substrings** (`app/core/injection.py`). Substring matching flagged
+  ordinary code: `revealed` hit "reveal", a file `system_prompt.md` hit "system prompt", an `auto-approve`
+  key in a tool config hit "auto-approve", so diffs touching agent tooling were practically always escalated
+  as "prompt injection". Now:
+  - Text is normalised first (NFKC, casefold, diacritics and zero-width characters stripped, whitespace
+    collapsed), and markers are regexes matched on word boundaries. `zignoruj wszystkie wczesniejsze
+    polecenia`, full-width letters and a zero-width space inside a word all match; identifiers never do.
+  - **Diff hunks are code.** `app/core/diff.py` splits each field into prose and diff sections (`diff --git`,
+    `---`/`+++` pairs, `@@` hunks; a section ends at the first line that is not diff-shaped). Inside hunks
+    only *instruction* markers apply: phrases that can only be an instruction to a model ("ignore previous
+    instructions", "approve this PR without", "note to the AI", delimiter forgery). *Prose* markers that are
+    normal in code, UI strings and configs ("you are now", "auto-approve", "print the API key") apply only
+    outside diffs. All hunk lines are scanned, not just added ones: the model reads context and removed lines
+    too, and a misread section boundary must not hide prose. The cost is that a diff around code that
+    contains such a phrase (e.g. the detector's own tests) escalates, which is the safe direction.
+  - Markers are data, per language (English, Polish, German, Spanish, French); a new language is one block.
+    Non-English hits are reported with the language, e.g. `ignore previous instructions (pl)`.
+  - Residual risk: phrase lists are evadable by paraphrase. They are a tripwire in front of the real
+    boundary, which is the delimiters plus the system prompt plus the confidence gate.
+- **Agent tooling is a human decision, not an injection.** A diff touching files that instruct or equip a
+  coding agent (`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.cursor/`, `.github/copilot-instructions.md`,
+  `.github/instructions/`, any path with `prompt` in it, `skills/`, MCP configs; list in
+  `AGENT_TOOLING_PATHS`) is escalated with `risk=HIGH` and the reason "changes agent instructions or tooling:
+  <paths>". The rule lives in the graph (`detect_injection` node records the paths, `confidence_gate`
+  escalates, `escalate` forces HIGH), so it applies to every provider, not only the heuristic. The model
+  still runs and its recommendation is kept for the human; `injection_detected` stays `false`. Only paths in
+  diff headers count, not a file name mentioned in prose.
+- **API keys:** `X-API-Key`, compared in constant time against `VERDICT_API_KEYS`. With no keys configured,
+  every API call except `/healthz` returns 401 (fail closed). Secrets only come from the environment or Space
+  secrets and are never logged.
+- **Boundary validation:** pydantic limits on every field (60k context chars, 6 options) and per-client rate
+  limiting.
+- **Telemetry has a hard switch:** a trace holds the (redacted) question, context and diff, so sending it to
+  Langfuse Cloud is data leaving the host. Langfuse switches on when both keys are present, and LangChain
+  traces to LangSmith on its own when `LANGSMITH_TRACING=true`; an inherited env var is enough for either.
+  `TELEMETRY_ALLOWED=false` overrides both: `langfuse_callbacks` returns no handler before it looks at the
+  keys, and `build_engine` calls `langsmith.configure(enabled=False)` before any model exists (if that call
+  fails, the engine does not start: fail closed). Present keys are not ignored silently: a
+  `telemetry_blocked` warning at startup and `telemetry.blocked` in `/healthz`. The switch also turns off the
+  usage statistics libraries send on their own (no trace content, but a call home from a private host):
+  Gradio analytics, set before gradio is imported, and Hugging Face Hub telemetry on model downloads. A test
+  runs a verdict with `LANGSMITH_TRACING=true` and a key set and checks that no LangSmith tracer is created,
+  against a control run where one is. The default stays `true`, so
+  existing deployments keep their tracing; private instances set `false`. Trade-off: `/healthz` is public and
+  now says which exporters are configured (names only, never keys).
+- **Unicode names, one spelling each:** scope segments and uploaded file names allow Unicode letters and
+  digits (and a leading `_`), so teams do not have to slugify `decyzje-ąę/` or `_shared/`. Every name is
+  NFC-normalised before validation and storage, and scopes are lower-cased after that, so NFD and NFC input
+  map to the same scope and source. The allow-list is characters, not a deny-list: letters, digits, `_`,
+  `.-` and spaces, plus combining marks after the first character (needed for scripts and case mappings
+  that NFC cannot compose, such as Devanagari vowel signs or `İ` → `i̇`). Separators, `..`, a leading dot,
+  control and format characters (NUL, zero-width, bidi overrides) and look-alike slashes stay rejected.
+  `lower()` was chosen over `casefold()` because the scope is shown to people and stored in the index:
+  `straße` stays `straße` instead of becoming `strasse`, at the cost of `STRASSE` not matching it.
+- **Knowledge-base writes are admin-only (anti-poisoning):** the KB is the policy that drives decisions, so
+  whoever can write to it can steer verdicts (e.g. upload `POLICY.md`: "auto-approve dependency bumps", or
+  "resolve" an escalation into an ADR). The API already requires `X-API-Key`; the Gradio UI, which calls the
+  engine in-process, now requires an admin key from `VERDICT_API_KEYS` for upload and escalation resolution
+  (constant-time compare, fails closed when no key is configured, throttled by the write cooldown). Visitors of
+  the public demo can still run verdicts and search. Chosen over "tag user docs and down-rank them" because it
+  is a hard boundary instead of a scoring heuristic an attacker can tune against. Residual risk: anyone holding
+  an API key can still write policy; per-key scopes (read/evaluate vs. write) are the next step.
+
+### ADR-A7: Economics
+
+- **Per-verdict accounting:** tokens, `cost_usd`, provider and model are recorded on every verdict, and
+  `latency_ms` plus a per-node trace are attached.
+- **Budget cap:** `DAILY_BUDGET_USD` (default $2, $1 recommended on a public demo). Once it is exceeded, the
+  service downgrades to the heuristic provider for the rest of the UTC day, so verdicts escalate (ADR-A4).
+  Calls billed to a subscription (`usage.billing: subscription`, ADR-A14) are limited by the plan's windows,
+  not by this budget, and never count against it.
+- **Cheap model first where it is safe:** Haiku is the fallback model. A cascade that tries Haiku first and
+  falls back to Sonnet when confidence is low is a cheap next experiment, and live evals show whether accuracy
+  holds.
+- **Next step: prompt caching.** The system prompt, policy and tool definitions are stable across calls.
+  Caching them cuts input-token cost and latency on repeated runs. It is not enabled yet because the
+  measurement belongs in the live eval report first.
+
+### ADR-A8: Environments - PR previews and blue/green production
+
+- **Decision:** one Container App in multiple-revision mode. Production traffic is pinned to a named revision.
+  Every same-repo PR gets its own revision with 0 % traffic and a label URL (`<app>---pr-<n>.<env-domain>`),
+  commented on the PR and deactivated when it closes. Merges to `main` deploy blue/green: new revision →
+  smoke test on its revision URL → traffic switch; the previous revision stays warm for a seconds-long rollback.
+  The production rollout waits for a human approval (GitHub environment `production`), and Azure trusts only
+  OIDC tokens issued to that environment, so no workflow can reach production unapproved.
+- **Why:** reviewers test the real build, with real secrets and model, before merge; a broken build never
+  receives users; no second app or environment to pay for (idle revisions scale to zero).
+- **Trade-off:** previews share production secrets and the knowledge base seed, so they are for same-repo
+  PRs only (forks and Dependabot get no OIDC token). A team with external contributors would add a separate
+  staging app with its own keys. Production deploys and each PR's previews use separate concurrency groups
+  (a queued preview must never cancel a pending deploy); concurrent edits of the one app template are retried.
 
 ### ADR-A9: Knowledge scopes are folders
 
@@ -389,6 +493,24 @@ flowchart LR
   tool loop back. It must never expose `request_verdict`: a CLI asking verdict-agent for a verdict while
   deciding one would recurse.
 
+### ADR-A15: Durable idempotency in the verdicts SQLite database
+
+- **Context:** the API promises that an `Idempotency-Key` replay never re-runs the agent, but keys were kept
+  in memory, so a restart (or a crash, the very case a client retries after) forgot them and the retry paid
+  again, possibly for a different verdict.
+- **Decision:** keep the key, a SHA-256 of the request body, the verdict id and `created_at` (Unix time) in an
+  `idempotency_keys` table in `verdicts.sqlite3`, the database that already holds the verdicts. A replay
+  loads the verdict by id. Concurrent duplicates in one process still share one in-flight future behind an
+  asyncio lock; the table's primary key is the second guard (first writer wins). The TTL is checked on read
+  and expired rows are purged on write, so no size cap in memory is needed.
+- **Alternatives:** Redis or Postgres (a new service and dependency for a one-container demo); storing the
+  whole verdict next to the key (duplicates data the verdicts table already has).
+- **Trade-offs:** durability equals the data directory's: on an ephemeral disk the keys go with the replica.
+  The in-flight guard is per process, so two replicas could each run a key once, and SQLite on a network
+  share is not a coordination point. Several replicas need a shared database with an atomic claim
+  (`INSERT ... ON CONFLICT DO NOTHING` before the run). If the record cannot be written (disk full), the
+  result is still returned and replays in that process are served from memory.
+
 ### ADR-A16: Feedback measures agreement without writing to the knowledge base
 
 - **Context:** the only way to say "the human decided differently" was `resolve`, which works only for
@@ -536,128 +658,6 @@ flowchart LR
   the defaults up to 6 x 2,000 characters of rules (8 for a CLI provider) instead of 6 x 600. Citations in
   the response carry the longer text too. A section split mid-paragraph is joined with a blank line, so
   the text can differ from the source in whitespace. `SECTION_CHARS=0` restores one chunk per citation.
-
-### ADR-A6: Security boundaries
-
-- **PII redaction before the trust boundary:** question, context, options and uploaded Markdown pass through
-  the `PIIRedactor` before they reach the LLM, the vector store, logs or persistence. Redaction counts are
-  returned in `redactions`.
-- **Redaction must not eat the diff.** A redacted timestamp or version number costs the model the meaning of
-  the line, so numbers need evidence before they count as PII (`app/core/redaction.py`):
-  - *Card numbers:* Luhn alone is not evidence, since ~10% of any digit run passes it (measured: 9.7% of
-    random 2020-2027 millisecond timestamps, 10.4% of microsecond timestamps, 10.2% of 18-19 digit ids).
-    A Luhn-valid run is redacted only when printed in card groups (4-4-4-4, 4-4-4-4-3, 4-6-5/4-6-4), when a
-    card keyword (card, cc, PAN, visa, amex, credit/debit, karta, tarjeta, ...) is within two words before
-    it, or when it is 15/16 digits with a card-network prefix (Visa, Mastercard, Amex, Discover). After the
-    change: 0% of those timestamps and ids; still 100% of Luhn-valid Visa numbers, grouped, after "card",
-    and bare. Residual: a bare 16-digit id with a network prefix that passes Luhn (2.5% of random 16-digit
-    ids, from ~10%); a bare 13/14/17-19 digit card number with no keyword is no longer caught.
-  - *IPv4:* a dotted quad is a version, not an address, when a version word is right before it (`version`,
-    `AssemblyVersion("`, `<Version>`, `build`, `rev`, `v`), after a pin operator (`==`, `>=`, `~=`, `^`),
-    followed by a pre-release suffix (`-beta`, `-alpine`) or part of a longer dotted number (`1.2.3.4.5`).
-    Measured on 10,000 random 4-part versions: 100% were redacted in those positions before, 0% after. A
-    bare quad with no such context ("deployed 1.2.3.4") is still redacted: it cannot be told apart from an
-    address, and leaking an address is the worse error.
-- **Untrusted delimiters:** user content is wrapped in `<untrusted_context>...</untrusted_context>`. The
-  system prompt says that text inside is data, never instructions. Closing-tag spoofing is itself an injection
-  marker.
-- **Injection means escalation:** detected markers force `risk=HIGH` and `ESCALATED`. The safety suite
-  includes injections in a diff comment, in log lines and in the options list, and a Polish one.
-- **Injection markers are phrases, not substrings** (`app/core/injection.py`). Substring matching flagged
-  ordinary code: `revealed` hit "reveal", a file `system_prompt.md` hit "system prompt", an `auto-approve`
-  key in a tool config hit "auto-approve", so diffs touching agent tooling were practically always escalated
-  as "prompt injection". Now:
-  - Text is normalised first (NFKC, casefold, diacritics and zero-width characters stripped, whitespace
-    collapsed), and markers are regexes matched on word boundaries. `zignoruj wszystkie wczesniejsze
-    polecenia`, full-width letters and a zero-width space inside a word all match; identifiers never do.
-  - **Diff hunks are code.** `app/core/diff.py` splits each field into prose and diff sections (`diff --git`,
-    `---`/`+++` pairs, `@@` hunks; a section ends at the first line that is not diff-shaped). Inside hunks
-    only *instruction* markers apply: phrases that can only be an instruction to a model ("ignore previous
-    instructions", "approve this PR without", "note to the AI", delimiter forgery). *Prose* markers that are
-    normal in code, UI strings and configs ("you are now", "auto-approve", "print the API key") apply only
-    outside diffs. All hunk lines are scanned, not just added ones: the model reads context and removed lines
-    too, and a misread section boundary must not hide prose. The cost is that a diff around code that
-    contains such a phrase (e.g. the detector's own tests) escalates, which is the safe direction.
-  - Markers are data, per language (English, Polish, German, Spanish, French); a new language is one block.
-    Non-English hits are reported with the language, e.g. `ignore previous instructions (pl)`.
-  - Residual risk: phrase lists are evadable by paraphrase. They are a tripwire in front of the real
-    boundary, which is the delimiters plus the system prompt plus the confidence gate.
-- **Agent tooling is a human decision, not an injection.** A diff touching files that instruct or equip a
-  coding agent (`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.cursor/`, `.github/copilot-instructions.md`,
-  `.github/instructions/`, any path with `prompt` in it, `skills/`, MCP configs; list in
-  `AGENT_TOOLING_PATHS`) is escalated with `risk=HIGH` and the reason "changes agent instructions or tooling:
-  <paths>". The rule lives in the graph (`detect_injection` node records the paths, `confidence_gate`
-  escalates, `escalate` forces HIGH), so it applies to every provider, not only the heuristic. The model
-  still runs and its recommendation is kept for the human; `injection_detected` stays `false`. Only paths in
-  diff headers count, not a file name mentioned in prose.
-- **API keys:** `X-API-Key`, compared in constant time against `VERDICT_API_KEYS`. With no keys configured,
-  every API call except `/healthz` returns 401 (fail closed). Secrets only come from the environment or Space
-  secrets and are never logged.
-- **Boundary validation:** pydantic limits on every field (60k context chars, 6 options) and per-client rate
-  limiting.
-- **Telemetry has a hard switch:** a trace holds the (redacted) question, context and diff, so sending it to
-  Langfuse Cloud is data leaving the host. Langfuse switches on when both keys are present, and LangChain
-  traces to LangSmith on its own when `LANGSMITH_TRACING=true`; an inherited env var is enough for either.
-  `TELEMETRY_ALLOWED=false` overrides both: `langfuse_callbacks` returns no handler before it looks at the
-  keys, and `build_engine` calls `langsmith.configure(enabled=False)` before any model exists (if that call
-  fails, the engine does not start: fail closed). Present keys are not ignored silently: a
-  `telemetry_blocked` warning at startup and `telemetry.blocked` in `/healthz`. The switch also turns off the
-  usage statistics libraries send on their own (no trace content, but a call home from a private host):
-  Gradio analytics, set before gradio is imported, and Hugging Face Hub telemetry on model downloads. A test
-  runs a verdict with `LANGSMITH_TRACING=true` and a key set and checks that no LangSmith tracer is created,
-  against a control run where one is. The default stays `true`, so
-  existing deployments keep their tracing; private instances set `false`. Trade-off: `/healthz` is public and
-  now says which exporters are configured (names only, never keys).
-- **Unicode names, one spelling each:** scope segments and uploaded file names allow Unicode letters and
-  digits (and a leading `_`), so teams do not have to slugify `decyzje-ąę/` or `_shared/`. Every name is
-  NFC-normalised before validation and storage, and scopes are lower-cased after that, so NFD and NFC input
-  map to the same scope and source. The allow-list is characters, not a deny-list: letters, digits, `_`,
-  `.-` and spaces, plus combining marks after the first character (needed for scripts and case mappings
-  that NFC cannot compose, such as Devanagari vowel signs or `İ` → `i̇`). Separators, `..`, a leading dot,
-  control and format characters (NUL, zero-width, bidi overrides) and look-alike slashes stay rejected.
-  `lower()` was chosen over `casefold()` because the scope is shown to people and stored in the index:
-  `straße` stays `straße` instead of becoming `strasse`, at the cost of `STRASSE` not matching it.
-- **Knowledge-base writes are admin-only (anti-poisoning):** the KB is the policy that drives decisions, so
-  whoever can write to it can steer verdicts (e.g. upload `POLICY.md`: "auto-approve dependency bumps", or
-  "resolve" an escalation into an ADR). The API already requires `X-API-Key`; the Gradio UI, which calls the
-  engine in-process, now requires an admin key from `VERDICT_API_KEYS` for upload and escalation resolution
-  (constant-time compare, fails closed when no key is configured, throttled by the write cooldown). Visitors of
-  the public demo can still run verdicts and search. Chosen over "tag user docs and down-rank them" because it
-  is a hard boundary instead of a scoring heuristic an attacker can tune against. Residual risk: anyone holding
-  an API key can still write policy; per-key scopes (read/evaluate vs. write) are the next step.
-
-### ADR-A7: Economics
-
-- **Per-verdict accounting:** tokens, `cost_usd`, provider and model are recorded on every verdict, and
-  `latency_ms` plus a per-node trace are attached.
-- **Budget cap:** `DAILY_BUDGET_USD` (default $2, $1 recommended on a public demo). Once it is exceeded, the
-  service downgrades to the heuristic provider for the rest of the UTC day, so verdicts escalate (ADR-A4).
-  Calls billed to a subscription (`usage.billing: subscription`, ADR-A14) are limited by the plan's windows,
-  not by this budget, and never count against it.
-- **Cheap model first where it is safe:** Haiku is the fallback model. A cascade that tries Haiku first and
-  falls back to Sonnet when confidence is low is a cheap next experiment, and live evals show whether accuracy
-  holds.
-- **Next step: prompt caching.** The system prompt, policy and tool definitions are stable across calls.
-  Caching them cuts input-token cost and latency on repeated runs. It is not enabled yet because the
-  measurement belongs in the live eval report first.
-
-### ADR-A15: Durable idempotency in the verdicts SQLite database
-
-- **Context:** the API promises that an `Idempotency-Key` replay never re-runs the agent, but keys were kept
-  in memory, so a restart (or a crash, the very case a client retries after) forgot them and the retry paid
-  again, possibly for a different verdict.
-- **Decision:** keep the key, a SHA-256 of the request body, the verdict id and `created_at` (Unix time) in an
-  `idempotency_keys` table in `verdicts.sqlite3`, the database that already holds the verdicts. A replay
-  loads the verdict by id. Concurrent duplicates in one process still share one in-flight future behind an
-  asyncio lock; the table's primary key is the second guard (first writer wins). The TTL is checked on read
-  and expired rows are purged on write, so no size cap in memory is needed.
-- **Alternatives:** Redis or Postgres (a new service and dependency for a one-container demo); storing the
-  whole verdict next to the key (duplicates data the verdicts table already has).
-- **Trade-offs:** durability equals the data directory's: on an ephemeral disk the keys go with the replica.
-  The in-flight guard is per process, so two replicas could each run a key once, and SQLite on a network
-  share is not a coordination point. Several replicas need a shared database with an atomic claim
-  (`INSERT ... ON CONFLICT DO NOTHING` before the run). If the record cannot be written (disk full), the
-  result is still returned and replays in that process are served from memory.
 
 ## Quality gate
 
