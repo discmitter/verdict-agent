@@ -965,6 +965,37 @@ flowchart LR
   unparsed format leaves `resets_at` null but the limit is still listed. A handover costs one extra CLI run
   inside the same deadline. An engine that crashes or times out (not a limit) does not hand over: that is
   still the timeout path of ADR-A14.
+### ADR-A28: Clients validate themselves against `GET /api/v1/config`; impossible engines are a 422
+
+- **Context:** a client could not see the server's limits. `/healthz` shows the provider, not
+  `CLI_DEADLINE_S`, `CLI_ENGINES` or `PROMPT_CONTEXT_CHARS`. A client whose HTTP timeout was below the
+  server's deadline cut off verdicts the server was still allowed to finish, and an `allowed_engines` that
+  named no configured engine only came back as an ESCALATED verdict, which a runner records as a decision
+  that needs a human although nobody could ever have served the request.
+- **Decision:**
+  - `GET /api/v1/config` returns, from the settings only: provider, model, fallback models, the CLI engines
+    in the order they are tried (name, model, per-run timeout), `CLI_DEADLINE_S`, `LLM_DEADLINE_S`, retries,
+    context and retrieval limits, citation caps, the embedding model and its threshold, `MIN_CONFIDENCE`,
+    the default language, `ADR_WRITEBACK`, the tracing backend in effect, `worst_case_verdict_s` and
+    `recommended_client_timeout_s`. Never keys or hosts. It sits behind the API key but not behind the
+    warm-up check, so a client can validate itself while the engine seeds.
+  - Worst case: `CLI_DEADLINE_S` for a CLI provider (no investigate step), `2 x LLM_DEADLINE_S` for an API
+    provider (investigate and decide), plus 10 s for retrieval and tools. The recommended client timeout
+    adds 20 s for the network and rounds up to 10 s: 390 s for the CLI defaults, under the clients' 400 s.
+  - `POST /verdicts` answers `422` when `allowed_engines` names none of `CLI_ENGINES` (CLI provider only;
+    API providers ignore the field). The local `verdict evaluate` and the local MCP server apply the same
+    rule. An engine that is configured but not installed, or whose plan is spent, is a runtime state and
+    still escalates with its reason (ADR-A14).
+  - `verdict evaluate --url` and `verdict mcp --url` read `/config` once: a timeout below the recommended
+    one is a warning on stderr; an impossible `allowed_engines` stops the client before it sends the
+    request. Against a server without `/config` they skip the checks.
+- **Alternatives:** the values in public `/healthz` (they describe the deployment to anyone, and the
+  endpoint is meant for liveness probes); keeping the escalation for impossible engines (consistent with
+  other unavailability, but it records a non-decision as a decision); a 400 (422 is what FastAPI already
+  uses for a body the server cannot process).
+- **Trade-offs:** callers that relied on getting an ESCALATED verdict for a misconfigured `allowed_engines`
+  now get a 422 and must handle it as an error. The remote CLI makes one extra short GET per invocation.
+  The worst-case figure is computed from deadlines, so a queue in front of the server is not included.
 
 ## Quality gate
 

@@ -42,9 +42,11 @@ from app.core.client_timeout import (
     MIN_CLIENT_TIMEOUT_S,
     client_timeout,
 )
+from app.core.config import get_settings
 from app.core.scopes import normalize_scopes
+from app.core.server_config import CONFIG_PATH, CONFIG_TIMEOUT_S, allowed_engines_error, check_client
 from app.engine import get_engine
-from app.schemas import Decision, IngestReport, VerdictFeedback, VerdictResult, WorkItemContext
+from app.schemas import Decision, IngestReport, ServerConfig, VerdictFeedback, VerdictResult, WorkItemContext
 
 EXIT_CODES = {Decision.APPROVED: 0, Decision.REJECTED: 1, Decision.ESCALATED: 2}
 EXIT_ERROR = 3
@@ -130,9 +132,39 @@ def _http_error(response: httpx.Response) -> typer.Exit:
     return _fail(f"HTTP {response.status_code}: {str(detail)[:500]}{retry_hint(response.headers)}")
 
 
+def _server_config(url: str, api_key: str | None) -> ServerConfig | None:
+    """The server's published limits (`GET /config`), or None from an older server or on any error.
+
+    Best effort: the verdict request itself reports an unreachable server or a wrong key.
+    """
+    try:
+        response = httpx.get(
+            f"{url.rstrip('/')}{CONFIG_PATH}",
+            headers=_headers(api_key),
+            timeout=client_timeout(CONFIG_TIMEOUT_S),
+        )
+        if response.status_code != 200:
+            return None
+        return ServerConfig.model_validate(response.json())
+    except (httpx.HTTPError, ValueError):
+        return None
+
+
+def _check_server(ctx: WorkItemContext, url: str, api_key: str | None, timeout_s: float) -> None:
+    config = _server_config(url, api_key)
+    if config is None:
+        return
+    warning, error = check_client(config, ctx.allowed_engines, timeout_s)
+    if warning:
+        typer.echo(f"warning: {warning}", err=True)
+    if error:
+        raise _fail(error)
+
+
 def _evaluate_remote(
     ctx: WorkItemContext, url: str, api_key: str | None, idempotency_key: str | None, timeout_s: float
 ) -> VerdictResult:
+    _check_server(ctx, url, api_key, timeout_s)
     try:
         response = httpx.post(
             f"{url.rstrip('/')}/api/v1/verdicts",
@@ -204,6 +236,8 @@ def evaluate(
     if url:
         verdict = _evaluate_remote(ctx, url, api_key, idempotency_key, timeout)
     else:
+        if problem := allowed_engines_error(get_settings(), ctx.allowed_engines):
+            raise _fail(problem)
         try:
             verdict = asyncio.run(get_engine().evaluate(ctx))
         except Exception as exc:
@@ -418,7 +452,6 @@ def _calibration_store(
     embedding model: its collection would otherwise be built inside the real store)."""
     from qdrant_client import QdrantClient
 
-    from app.core.config import get_settings
     from app.core.redaction import PIIRedactor
     from app.rag.embeddings import make_embedder
     from app.rag.store import ORIGIN_KNOWLEDGE, KnowledgeStore, make_qdrant_client

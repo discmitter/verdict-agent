@@ -148,6 +148,8 @@ async def test_remote_backend_forwards_to_the_rest_api() -> None:
     }
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/config"):  # an older server without GET /config: checks are skipped
+            return httpx.Response(404, json={"detail": "Not Found"})
         seen.append(request)
         if request.url.path.endswith("/verdicts"):
             return httpx.Response(200, json=verdict)

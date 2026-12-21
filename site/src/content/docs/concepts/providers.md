@@ -61,7 +61,9 @@ An agent runner and a verdict-agent on `LLM_PROVIDER=cli` usually draw on the sa
 it still needs, so the contract is:
 
 - **Caller → verdict-agent:** `allowed_engines` lists the engines this verdict may use, for example the
-  ones whose window still has room. Empty: any configured engine. API providers ignore it.
+  ones whose window still has room. Empty: any configured engine. API providers ignore it. A list that
+  names none of the server's `CLI_ENGINES` is rejected with `422` before any verdict is made;
+  `GET /api/v1/config` lists the configured engines ([validate your client](/verdict-agent/reference/rest/#validate-your-client-against-the-server)).
 - **verdict-agent → caller:** `usage.engine` says which engine (and window) answered, and
   `usage.limit_reached` lists every engine whose plan was spent during this verdict, with `resets_at` when
   the CLI said.

@@ -20,6 +20,9 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.core.client import retry_hint
 from app.core.client_timeout import DEFAULT_CLIENT_TIMEOUT_S, client_timeout
+from app.core.config import get_settings
+from app.core.logging import get_logger
+from app.core.server_config import CONFIG_TIMEOUT_S, allowed_engines_error, check_client
 from app.engine import VerdictEngine
 from app.schemas import (
     Citation,
@@ -28,6 +31,7 @@ from app.schemas import (
     FeedbackOutcome,
     Mode,
     ScopeInfo,
+    ServerConfig,
     SourceRef,
     VerdictFeedback,
     VerdictResult,
@@ -35,6 +39,7 @@ from app.schemas import (
     scope_counts,
 )
 
+log = get_logger(__name__)
 VERDICT_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"  # also keeps the id safe inside a REST path
 NEXT_STEP = {
     Decision.APPROVED: "Proceed with chosen_option.",
@@ -127,8 +132,11 @@ class Backend(Protocol):
 class LocalBackend:
     """The in-process engine. It is built on a background thread at start, so the first call is fast."""
 
-    def __init__(self, engine_factory: Callable[[], VerdictEngine]) -> None:
+    def __init__(
+        self, engine_factory: Callable[[], VerdictEngine], settings_factory: Callable[[], Any] | None = None
+    ) -> None:
         self._factory = engine_factory
+        self._settings = settings_factory or get_settings
 
     def warm_up(self) -> None:
         threading.Thread(target=self._factory, name="verdict-engine-warmup", daemon=True).start()
@@ -137,6 +145,8 @@ class LocalBackend:
         return await asyncio.to_thread(self._factory)
 
     async def evaluate(self, ctx: WorkItemContext) -> VerdictResult:
+        if problem := allowed_engines_error(self._settings(), ctx.allowed_engines):
+            raise ToolError(problem)  # a configuration error, not a decision (the API answers 422)
         return await (await self._engine()).evaluate(ctx)
 
     async def search(self, query: str, k: int, scopes: list[str]) -> list[Citation]:
@@ -174,6 +184,28 @@ class RemoteBackend:
             transport=transport,
         )
         self._url = url
+        self._timeout_s = timeout_s
+        self._config: ServerConfig | None = None
+        self._config_checked = False
+
+    async def _server_config(self) -> ServerConfig | None:
+        """`GET /config` once per session; None from an older server or on any error (best effort)."""
+        if not self._config_checked:
+            self._config_checked = True
+            try:
+                response = await self._client.get("/config", timeout=client_timeout(CONFIG_TIMEOUT_S))
+                if response.status_code == 200:
+                    self._config = ServerConfig.model_validate(response.json())
+            except (httpx.HTTPError, ValueError):
+                self._config = None
+            if self._config and (warning := check_client(self._config, [], self._timeout_s)[0]):
+                log.warning("client_timeout_below_recommended", detail=warning)  # stderr: stdout is MCP's
+        return self._config
+
+    async def _check(self, ctx: WorkItemContext) -> None:
+        config = await self._server_config()
+        if config and (error := check_client(config, ctx.allowed_engines, self._timeout_s)[1]):
+            raise ToolError(error)
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> Any:
         try:
@@ -188,6 +220,7 @@ class RemoteBackend:
         return response.json()
 
     async def evaluate(self, ctx: WorkItemContext) -> VerdictResult:
+        await self._check(ctx)
         body = await self._request("POST", "/verdicts", json=ctx.model_dump(mode="json"))
         return VerdictResult.model_validate(body)
 
