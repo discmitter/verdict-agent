@@ -1,0 +1,112 @@
+---
+title: Calibrate retrieval for your knowledge base
+description: Measure how well questions find the right rules, pick EMBEDDING_MIN_SCORE from your own data, and compare embedding models.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+A verdict is only grounded when a rule passage scores above the embedding model's threshold
+(`EMBEDDING_MIN_SCORE`). The shipped thresholds were measured on the seed knowledge base. Your base is
+different: shorter questions, longer rules, another language, code identifiers. `verdict calibrate`
+measures it with questions you write and suggests a threshold.
+
+## When to run it
+
+- Before the first real use of an instance, once the knowledge base is in place.
+- After switching `EMBEDDING_MODEL`, or to decide between two models.
+- When verdicts escalate with `insufficient grounding` although the rule exists, or cite rules that
+  have nothing to do with the question.
+- In CI, as a regression gate for the knowledge base (`--min-hit-at-1`).
+
+## Write probes
+
+A probe is a question and the documents that should answer it. Add questions that the base must **not**
+answer (`"off_topic"`): without them the tool can keep recall, but it cannot tell where noise starts.
+Ten on-topic probes and three to five off-topic ones are enough to start. Write them the way your agents
+ask: short, in their language, with the identifiers they use.
+
+```json title="probes.json"
+[
+  {"question": "Can we add the tenacity library for retries?", "expect": ["ADR-001-tech-stack.md"]},
+  {"question": "How do we drop a column without downtime?", "expect": ["ADR-004-*.md"]},
+  {"question": "Czy wolno zmienić nazwę pola w /api/v1?", "expect": ["ADR-003-api-versioning.md"], "scopes": ["platform"]},
+  {"question": "What is a good recipe for sourdough bread?", "expect": "off_topic"}
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `question` | The probe, searched exactly as a verdict searches its question |
+| `expect` | Paths or globs of documents that answer it (any of them counts), or `"off_topic"` |
+| `scopes` | Optional; defaults to `--scope`, else the whole base |
+| `layer` | `rule` (default) or `context` |
+
+`examples/probes.json` is a set for the seed knowledge base.
+
+## Run it
+
+```bash
+uv run verdict calibrate --probes probes.json                 # the configured store, as the server sees it
+uv run verdict calibrate --probes probes.json --in-memory     # index KNOWLEDGE_DIR into memory first
+uv run verdict calibrate --probes probes.json --json          # machine-readable report
+```
+
+Each probe is searched with the same store, PII redaction, layer, scopes and per-document cap as a
+verdict, but without a threshold, so every score is visible. Only the question is searched: a verdict also
+searches its options and context, which can add hits but never removes them.
+
+<Aside type="caution">
+The embedded store can be opened by one process at a time. With the server running on the same `DATA_DIR`,
+stop it or pass `--in-memory`.
+</Aside>
+
+## Read the output
+
+```text
+- How do we drop a column from the customers table without downtime?  [rank 2, score 0.33]
+    1.  0.41  payments/RUNBOOK-payment-gateway-502.md  (RUNBOOK: Payment gateway returns 502 > Fix steps)
+    2.* 0.33  ADR-004-database-migrations.md  (ADR-004: Database schema migrations > Decision > R)
+    3.  0.32  RUNBOOK-db-connection-pool.md  (RUNBOOK: Database connection pool exhausted > Fix )
+...
+on-topic  (expected doc) n=13  min 0.33  median 0.49  max 0.68
+off-topic (best hit)     n=5  min 0.04  median 0.09  max 0.17
+suggested EMBEDDING_MIN_SCORE=0.25 (midpoint, margin +0.16); current 0.40
+hit@1 77%  hit@3 100%
+at the suggestion: coverage 100%  off-topic leaks 0%
+at the current 0.40: coverage 92%  off-topic leaks 0%
+```
+
+- **Per probe:** the rank and score of the first expected document (`*` marks it), or `MISS`.
+- **on-topic:** the best score of the expected document per probe. **off-topic:** the best score of
+  anything. A threshold works when it sits between the two.
+- **suggested:** the midpoint of the gap when the two are separated (`margin` is the gap). When they
+  overlap (`best_cut`, negative margin) no threshold is clean, and the suggestion is the cut that keeps the
+  most on-topic probes while rejecting the most off-topic ones.
+- **hit@1 / hit@3:** how often the expected document ranks first, or in the top 3. A low hit@1 with good
+  coverage means the rule is found but another document outranks it, which is a wording or chunking issue
+  rather than a threshold issue.
+- **coverage / leaks:** at the suggested and at the current threshold.
+
+Set the threshold with `EMBEDDING_MIN_SCORE=<value>` and restart; no re-index is needed.
+
+## Compare models
+
+```bash
+uv run verdict calibrate --probes probes.json --embedding-model BAAI/bge-small-en-v1.5
+uv run verdict calibrate --probes probes.json --embedding-model intfloat/multilingual-e5-large
+```
+
+Another model is always indexed into memory, so the real store is untouched (the first run downloads the
+model). Compare hit@1 and the margin: a model with a better hit@1 but overlapping distributions has no
+usable threshold, which is common for English-only models asked in another language. Then switch
+`EMBEDDING_MODEL` as the [retrieval page](/verdict-agent/concepts/retrieval/) describes.
+
+## Use it as a CI gate
+
+```bash
+uv run verdict calibrate --probes probes.json --in-memory --min-hit-at-1 0.9
+```
+
+Exit codes: `0` measured, `1` hit@1 below `--min-hit-at-1`, `3` error (bad probes file, store unavailable).
+Keep the probes next to the knowledge base, so a renamed or reworded rule fails the build instead of a
+verdict.

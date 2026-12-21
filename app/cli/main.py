@@ -5,6 +5,7 @@ Exit codes (stable contract — loop scripts branch on them):
     1  REJECTED   do not proceed
     2  ESCALATED  stop and ask a human
     3  error      bad input, unreachable server, auth failure, usage error … (treat as "do not proceed")
+`verdict calibrate` exits 0 (measured) or 1 (hit@1 below --min-hit-at-1); 3 is still an error.
 
 Examples:
     verdict evaluate examples/pr_decision.json                       # run the engine in-process
@@ -15,7 +16,8 @@ Examples:
     verdict ingest payments-docs/ --scope payments                   # index a folder into one scope
     verdict reindex --prune --url http://127.0.0.1:7860              # sync the server's KNOWLEDGE_DIR
     verdict feedback <verdict-id> override --option 1 --note "kept v1"  # the human decided differently
-    verdict mcp                                                      # MCP server (stdio)
+    verdict calibrate --probes probes.json                           # measure retrieval, suggest a threshold
+    verdict mcp                                                     # MCP server (stdio)
     verdict serve
 """
 
@@ -407,6 +409,106 @@ def feedback(
     chosen = verdict.feedback.chosen_option if verdict.feedback else None
     suffix = f" (option: {chosen})" if chosen else ""
     typer.echo(f"recorded {body.outcome} on {verdict.decision.value} verdict {verdict.id}{suffix}")
+
+
+def _calibration_store(
+    embedding_backend: str | None, embedding_model: str | None, in_memory: bool, knowledge_dir: Path | None
+) -> tuple[Any, int]:
+    """The configured knowledge store, or a fresh in-memory index of KNOWLEDGE_DIR (always so for another
+    embedding model: its collection would otherwise be built inside the real store)."""
+    from qdrant_client import QdrantClient
+
+    from app.core.config import get_settings
+    from app.core.redaction import PIIRedactor
+    from app.rag.embeddings import make_embedder
+    from app.rag.store import ORIGIN_KNOWLEDGE, KnowledgeStore, make_qdrant_client
+
+    overrides = {
+        key: value
+        for key, value in {"embedding_backend": embedding_backend, "embedding_model": embedding_model}.items()
+        if value
+    }
+    settings = get_settings().model_copy(update=overrides)
+    fresh = in_memory or bool(overrides)
+    embedder = make_embedder(
+        settings.embedding_backend, settings.embedding_model, settings.embedding_min_score
+    )
+    store = KnowledgeStore(
+        QdrantClient(location=":memory:") if fresh else make_qdrant_client(settings),
+        embedder,
+        PIIRedactor(),
+        context_scopes=settings.knowledge_context_scopes,
+        snippet_chars=settings.snippet_chars,
+        section_chars=settings.section_chars,
+    )
+    if fresh:
+        store.ingest_directory(knowledge_dir or settings.knowledge_dir, origin=ORIGIN_KNOWLEDGE)
+    return store, settings.max_citations_per_source
+
+
+@app.command()
+def calibrate(
+    probes: Annotated[
+        Path, typer.Option("--probes", help='JSON list of {question, expect: [paths/globs] | "off_topic"}.')
+    ],
+    scope: Annotated[
+        list[str] | None, typer.Option("--scope", help="Scope for probes that name none. Repeatable.")
+    ] = None,
+    k: Annotated[int, typer.Option(min=3, max=20, help="Hits per probe (hit@3 needs at least 3).")] = 5,
+    embedding_model: Annotated[
+        str | None, typer.Option(help="Compare another fastembed model (indexes KNOWLEDGE_DIR in memory).")
+    ] = None,
+    embedding_backend: Annotated[
+        str | None, typer.Option(help="fastembed or hashing (indexes KNOWLEDGE_DIR in memory).")
+    ] = None,
+    in_memory: Annotated[
+        bool,
+        typer.Option(
+            "--in-memory", help="Index KNOWLEDGE_DIR into memory instead of opening the configured store."
+        ),
+    ] = False,
+    knowledge_dir: Annotated[
+        Path | None, typer.Option(help="Folder to index with --in-memory (default: KNOWLEDGE_DIR).")
+    ] = None,
+    min_hit_at_1: Annotated[
+        float | None, typer.Option(min=0.0, max=1.0, help="Exit 1 when hit@1 is below this (CI gate).")
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the full report as JSON.")] = False,
+) -> None:
+    """Measure retrieval on your knowledge base with probe questions and suggest EMBEDDING_MIN_SCORE."""
+    from app.rag.calibrate import Probe, build_report, load_probes, render_text, run_probes
+    from app.schemas import Citation
+
+    if embedding_backend not in (None, "fastembed", "hashing"):
+        raise _fail("--embedding-backend must be fastembed or hashing")
+    try:
+        items = load_probes(probes)
+    except ValueError as exc:
+        raise _fail(str(exc)) from None
+    default_scopes = _scopes(scope)
+    for p in items:
+        p.scopes = _scopes(p.scopes) or default_scopes
+    try:
+        store, per_source = _calibration_store(embedding_backend, embedding_model, in_memory, knowledge_dir)
+    except FileNotFoundError as exc:
+        raise _fail(str(exc)) from None
+    except Exception as exc:  # e.g. the embedded store is locked by a running server
+        raise _fail(
+            f"cannot open the knowledge store ({type(exc).__name__}: {exc}); "
+            "stop the server that uses it, or pass --in-memory"
+        ) from None
+
+    def search(p: Probe, n: int) -> list[Citation]:  # the verdict's own search, minus the threshold
+        hits: list[Citation] = store.search(
+            p.question, k=n, min_score=0.0, scopes=p.scopes, layer=p.layer, per_source=per_source
+        )
+        return hits
+
+    report = build_report(run_probes(items, search, k), store.min_score, k)
+    typer.echo(report.model_dump_json(indent=2) if as_json else render_text(report))
+    if min_hit_at_1 is not None and (report.hit_at_1 or 0.0) < min_hit_at_1:
+        typer.echo(f"hit@1 {report.hit_at_1} is below --min-hit-at-1 {min_hit_at_1}", err=True)
+        raise typer.Exit(1)
 
 
 @app.command("mcp")

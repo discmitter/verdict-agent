@@ -73,6 +73,7 @@ export default defineConfig({
             'guides/coding-agents',
             'guides/ci',
             'guides/writing-a-knowledge-base',
+            'guides/calibrate-retrieval',
             'guides/escalations',
             'guides/observability',
             'guides/deploy',

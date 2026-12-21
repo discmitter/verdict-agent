@@ -73,3 +73,4 @@ export), `verdict ingest ./vault --url "$VERDICT_URL"` uploads it; unchanged fil
 
 If a question you expect to be answered escalates with "insufficient grounding", search for it: either the
 rule is missing, or it is worded so differently that nothing scores above the threshold.
+[Calibrate retrieval](/verdict-agent/guides/calibrate-retrieval/) measures this with your own questions.

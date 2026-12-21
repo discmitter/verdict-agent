@@ -1,0 +1,20 @@
+[
+  {"question": "Can we add the tenacity library for retries with exponential backoff?", "expect": ["ADR-001-tech-stack.md"]},
+  {"question": "Is it fine to use the requests library inside async code?", "expect": ["ADR-001-tech-stack.md", "CODING-STANDARDS.md"]},
+  {"question": "How do we keep e-mail addresses and API keys out of logs and prompts?", "expect": ["ADR-002-security-and-pii.md"]},
+  {"question": "May we rename a field in the /api/v1/orders response?", "expect": ["ADR-003-api-versioning.md"]},
+  {"question": "How do we drop a column from the customers table without downtime?", "expect": ["ADR-004-database-migrations.md"]},
+  {"question": "Does every outbound HTTP call need an explicit timeout?", "expect": ["CODING-STANDARDS.md"]},
+  {"question": "QueuePool limit reached, connections timing out in checkout: what do we do?", "expect": ["RUNBOOK-db-connection-pool.md"]},
+  {"question": "Pods are OOMKilled and memory grows steadily after each deploy.", "expect": ["RUNBOOK-memory-leak.md"]},
+  {"question": "The payment gateway returns 502 Bad Gateway to checkout.", "expect": ["payments/RUNBOOK-payment-gateway-502.md"]},
+  {"question": "Czy możemy dodać bibliotekę tenacity do ponawiania żądań?", "expect": ["ADR-001-tech-stack.md"]},
+  {"question": "Czy wolno zmienić nazwę pola w odpowiedzi /api/v1?", "expect": ["ADR-003-api-versioning.md"]},
+  {"question": "Jak bezpiecznie usunąć kolumnę z tabeli w bazie danych?", "expect": ["ADR-004-database-migrations.md"]},
+  {"question": "Pule połączeń do bazy są wyczerpane, żądania kończą się timeoutem.", "expect": ["RUNBOOK-db-connection-pool.md"]},
+  {"question": "What is a good recipe for sourdough bread?", "expect": "off_topic"},
+  {"question": "Who won the football world cup in 2018?", "expect": "off_topic"},
+  {"question": "Which colour should the office walls be painted?", "expect": "off_topic"},
+  {"question": "Jaka będzie jutro pogoda w Krakowie?", "expect": "off_topic"},
+  {"question": "Jak ugotować dobry rosół?", "expect": "off_topic"}
+]

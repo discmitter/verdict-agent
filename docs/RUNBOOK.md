@@ -262,3 +262,8 @@ verify anyway).
 - A model outside the calibrated list (`KNOWN_MODELS` in `app/rag/embeddings.py`) refuses to start without
   `EMBEDDING_MIN_SCORE`. Measure it as ADR-A11 describes: on-topic questions must clear it, off-topic ones must
   not. Then add the model to `KNOWN_MODELS` and the eval gate.
+- Verdicts escalate with `insufficient grounding` although the rule exists (or a team's own base behaves
+  differently from the seed KB): measure it with `uv run verdict calibrate --probes probes.json --in-memory`
+  (`examples/probes.json` shows the format). It prints, per probe, where the expected rule ranks, the on-topic
+  vs off-topic score distributions and a suggested `EMBEDDING_MIN_SCORE`; `--embedding-model` compares
+  another model without touching the store. Guide: <https://discmitter.github.io/verdict-agent/guides/calibrate-retrieval/>.
