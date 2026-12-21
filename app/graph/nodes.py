@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import operator
 import textwrap
 from collections.abc import Awaitable, Callable
 from time import perf_counter
 from typing import Annotated, Any, TypedDict
 
+from app.core import telemetry
 from app.core.config import Settings
 from app.core.diff import agent_tooling_paths
 from app.core.heuristic import tool_plan
@@ -71,6 +73,12 @@ def traced(name: str, fn: NodeFn, redactor: PIIRedactor) -> NodeFn:
     """Time the node, append a TraceStep, and turn any exception into an `error` that routes to escalate."""
 
     async def wrapper(state: GraphState) -> dict[str, Any]:
+        with telemetry.node_span(name) as span:
+            update = await run(state)
+            telemetry.finish_node(span, update["trace"][0])
+            return update
+
+    async def run(state: GraphState) -> dict[str, Any]:
         start = perf_counter()
         try:
             update = await fn(state)
@@ -106,6 +114,11 @@ def _heuristic_usage(state: GraphState) -> Usage | None:
 def _shorten_list(items: list[str], limit: int = 5) -> str:
     more = f" (+{len(items) - limit} more)" if len(items) > limit else ""
     return ", ".join(items[:limit]) + more
+
+
+def _tool_calls_json(results: list[ToolResult]) -> str:
+    """What the model asked for in `investigate`: tool names and arguments (built from redacted prompts)."""
+    return json.dumps([{"tool": r.name, "args": r.args} for r in results], ensure_ascii=False, default=str)
 
 
 def _ms(start: float) -> float:
@@ -344,7 +357,11 @@ class VerdictNodes:
             self._untrusted(state), req.citations, self.settings.max_tool_iterations, req.background
         )
         toolkit = self._toolkit(state)
-        results, usage = await self.model.investigate(req, toolkit, self.settings.max_tool_iterations)
+        with telemetry.llm_span(
+            "investigate", self.model.provider, self.model.model, req.system_prompt, req.investigate_prompt
+        ) as span:
+            results, usage = await self.model.investigate(req, toolkit, self.settings.max_tool_iterations)
+            telemetry.finish_llm(span, usage, _tool_calls_json(results))
         results = results[: self.settings.max_tool_iterations * 4]  # hard bound regardless of the model
         tool_citations = self._tool_citations(results)
         records = [_record(r) for r in results]
@@ -365,7 +382,11 @@ class VerdictNodes:
         req.decide_prompt = prompts.decide_prompt(
             self._untrusted(state), req.citations, req.tool_results, req.background
         )
-        draft, usage = await self.model.decide(req)
+        with telemetry.llm_span(
+            "decide", self.model.provider, self.model.model, req.system_prompt, req.decide_prompt
+        ) as span:
+            draft, usage = await self.model.decide(req)
+            telemetry.finish_llm(span, usage, draft.model_dump_json())
         index, chosen = resolve_choice(draft.chosen_option_index, draft.chosen_option, req.options)
         draft = draft.model_copy(update={"chosen_option_index": index, "chosen_option": chosen})
         return {

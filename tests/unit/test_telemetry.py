@@ -13,11 +13,11 @@ import pytest
 from structlog.testing import capture_logs
 
 from app.core.config import Settings
-from app.core.logging import (
+from app.core.logging import configure_logging
+from app.core.telemetry import (
     LANGSMITH_TRACING_ENV,
     LIBRARY_TELEMETRY_OFF,
-    configure_logging,
-    disable_library_telemetry,
+    OTLP_ENV,
     enforce_telemetry_policy,
     langfuse_callbacks,
 )
@@ -47,10 +47,12 @@ def fake_langfuse(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 @pytest.fixture
 def langsmith_reset(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    for name in LANGSMITH_TRACING_ENV:
+    for name in (*LANGSMITH_TRACING_ENV, *OTLP_ENV):
         monkeypatch.delenv(name, raising=False)
+    # Every build_engine switches LangSmith off process-wide; start each test from env-driven tracing.
+    langsmith.configure(enabled=None)
     yield
-    langsmith.configure(enabled=None)  # back to env-driven, as before the test
+    langsmith.configure(enabled=None)
     langsmith.utils.get_env_var.cache_clear()
 
 
@@ -77,7 +79,7 @@ def test_switch_off_warns_about_present_keys_and_disables_langsmith_env_tracing(
     assert langsmith.utils.tracing_is_enabled() is True
     with capture_logs() as logs:
         status = enforce_telemetry_policy(settings_factory(telemetry_allowed=False, **langfuse_keys))
-    assert status == {"allowed": False, "active": [], "blocked": ["langfuse", "langsmith"]}
+    assert status == {"allowed": False, "backend": "auto", "active": [], "blocked": ["langfuse", "langsmith"]}
     warning = next(e for e in logs if e["event"] == "telemetry_blocked")
     assert warning["log_level"] == "warning" and warning["exporters"] == ["langfuse", "langsmith"]
     assert not any(v in str(logs) for v in langfuse_keys.values())  # never log the keys themselves
@@ -98,7 +100,7 @@ def test_engine_startup_logs_the_blocked_keys(
 def test_switch_on_changes_nothing(settings_factory: SettingsFactory) -> None:
     with capture_logs() as logs:
         status = enforce_telemetry_policy(settings_factory())
-    assert status == {"allowed": True, "active": [], "blocked": []}
+    assert status == {"allowed": True, "backend": "auto", "active": [], "blocked": []}
     assert not [e for e in logs if e["event"] == "telemetry_blocked"]
 
 
@@ -113,23 +115,22 @@ def library_telemetry_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("langsmith_reset", "library_telemetry_env")
-def test_switch_off_also_stops_library_usage_statistics(settings_factory: SettingsFactory) -> None:
+@pytest.mark.parametrize(
+    "overrides",
+    [{}, {"telemetry_allowed": False}, {"tracing_backend": "none"}, {"tracing_backend": "langfuse"}],
+    ids=["auto", "switch-off", "none", "langfuse"],
+)
+def test_library_usage_statistics_are_off_in_every_mode(
+    settings_factory: SettingsFactory, overrides: dict[str, object]
+) -> None:
     import gradio.analytics
     import huggingface_hub.constants
 
     assert gradio.analytics.analytics_enabled() is True
-    enforce_telemetry_policy(settings_factory(telemetry_allowed=False))
+    enforce_telemetry_policy(settings_factory(**overrides))
     assert gradio.analytics.analytics_enabled() is False
-    assert huggingface_hub.constants.HF_HUB_DISABLE_TELEMETRY is True  # imported before the switch ran
-
-
-@pytest.mark.usefixtures("library_telemetry_env")
-def test_switch_on_leaves_library_settings_alone(settings_factory: SettingsFactory) -> None:
-    import huggingface_hub.constants
-
-    disable_library_telemetry(settings_factory())
-    assert not any(name in os.environ for name in LIBRARY_TELEMETRY_OFF)
-    assert huggingface_hub.constants.HF_HUB_DISABLE_TELEMETRY is False
+    assert huggingface_hub.constants.HF_HUB_DISABLE_TELEMETRY is True  # imported before the policy ran
+    assert all(os.environ[name] == value for name, value in LIBRARY_TELEMETRY_OFF.items())
 
 
 @pytest.fixture
@@ -158,19 +159,48 @@ VERDICT = WorkItemContext(
 )
 
 
+SECRET_EMAIL = "jane.doe@example.com"
+WITH_PII = WorkItemContext(
+    title="Add tenacity for retries in the billing client",
+    question=f"Should we add `tenacity` to retry the billing client? Ask {SECRET_EMAIL} if unsure.",
+)
+
+
+async def test_a_graph_level_tracer_sees_the_raw_request(settings_factory: SettingsFactory) -> None:
+    """Why nothing may hook the whole graph (ADR-A22): its input is the request before redact_input."""
+    from langchain_core.callbacks import BaseCallbackHandler
+
+    inputs: list[str] = []
+
+    class RecordingHandler(BaseCallbackHandler):
+        def on_chain_start(self, serialized: object, chain_inputs: object, **kwargs: object) -> None:
+            inputs.append(str(chain_inputs))
+
+    engine = build_engine(settings_factory())
+    graph = engine._graph_for(engine._model)
+    await graph.ainvoke({"ctx": WITH_PII, "trace": []}, config={"callbacks": [RecordingHandler()]})
+    assert any(SECRET_EMAIL in i for i in inputs)  # a LangSmith or OpenInference tracer would ship this
+
+
 @pytest.mark.usefixtures("langsmith_reset")
-async def test_no_langsmith_trace_leaves_during_a_verdict_when_switched_off(
-    settings_factory: SettingsFactory, langsmith_tracers: list[str]
+@pytest.mark.parametrize(
+    "overrides",
+    [{}, {"telemetry_allowed": False}, {"tracing_backend": "none"}, {"tracing_backend": "langfuse"}],
+    ids=["auto", "switch-off", "none", "langfuse"],
+)
+async def test_langsmith_env_tracing_is_off_in_every_mode(
+    settings_factory: SettingsFactory, langsmith_tracers: list[str], overrides: dict[str, object]
 ) -> None:
-    engine = build_engine(settings_factory(telemetry_allowed=False))
-    await engine.evaluate(VERDICT)
+    engine = build_engine(settings_factory(**overrides))
+    await engine.evaluate(WITH_PII)
     assert langsmith_tracers == []
 
 
 @pytest.mark.usefixtures("langsmith_reset")
-async def test_control_the_same_verdict_traces_to_langsmith_when_allowed(
+async def test_control_without_the_policy_the_same_verdict_traces_to_langsmith(
     settings_factory: SettingsFactory, langsmith_tracers: list[str]
 ) -> None:
     engine = build_engine(settings_factory())
-    await engine.evaluate(VERDICT)
+    langsmith.configure(enabled=None)  # undo the policy: back to env-driven tracing
+    await engine.evaluate(WITH_PII)
     assert langsmith_tracers  # proves the test above watches a real path

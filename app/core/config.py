@@ -108,6 +108,12 @@ class Settings(BaseSettings):
     # Hard switch for every exporter that ships traces (questions, context, diffs) off the host. False: no
     # tracing callbacks are created and LangSmith env tracing is off, whatever keys the environment has.
     telemetry_allowed: bool = True
+    # Where traces go (ADR-A22). auto: Langfuse when both keys are set, otherwise nothing. An
+    # explicit value means only that channel: none, langfuse (cloud or self-hosted, by LANGFUSE_HOST) or
+    # otlp (app-emitted OpenTelemetry spans to OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, read by the OTel SDK).
+    tracing_backend: Literal["auto", "none", "langfuse", "otlp"] = "auto"
+    # OTLP spans carry the redacted prompt and output (redacted) or only metrics and structure (none).
+    trace_content: Literal["redacted", "none"] = "redacted"
     langfuse_public_key: SecretStr | None = None
     langfuse_secret_key: SecretStr | None = None
     langfuse_host: str = "https://cloud.langfuse.com"

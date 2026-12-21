@@ -102,8 +102,9 @@ switches to the $0 offline model when the day's spend is reached.
 
 Optional tracing: create a project on <https://cloud.langfuse.com> (Hobby) and add its keys. Traces include
 the redacted questions, context and diffs; on an instance where that must not leave the host, set
-`TELEMETRY_ALLOWED=false` instead, which keeps tracing off even if keys are inherited, and also turns off
-Gradio analytics and Hugging Face Hub telemetry.
+`TELEMETRY_ALLOWED=false` instead, which keeps tracing off even if keys are inherited. Gradio analytics and
+Hugging Face Hub telemetry are off in every mode. Other backends (Phoenix, MLflow, self-hosted Langfuse, any
+OTLP collector) are set with `TRACING_BACKEND`: see [OBSERVABILITY.md](OBSERVABILITY.md).
 
 ```bash
 az containerapp secret set -n verdict-agent -g verdict-agent-rg --secrets lf-pk=<pk> lf-sk=<sk>
@@ -173,4 +174,8 @@ uv sync
 uv run uvicorn app.main:app --reload --port 7860      # or: make dev; open http://127.0.0.1:7860
 uv run pytest tests/unit && uv run pytest tests/evals # or: make test eval
 docker build -t verdict-agent . && docker run --rm -p 7860:7860 --env-file .env verdict-agent
+docker compose up -d                      # the same image with a data volume; add --profile phoenix|mlflow|langfuse
 ```
+
+`compose.yaml` starts verdict-agent on `127.0.0.1:7860` and, with a profile, a self-hosted tracing backend
+next to it. The presets (`.env` lines per backend) are in [OBSERVABILITY.md](OBSERVABILITY.md).
