@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from app.api import router as api_router
 from app.api.deps import get_engine_dep, get_settings_dep
 from app.core.config import get_settings
-from app.core.logging import disable_library_telemetry, telemetry_status
+from app.core.telemetry import disable_library_telemetry, telemetry_status
 
 logger = logging.getLogger("verdict.main")
 

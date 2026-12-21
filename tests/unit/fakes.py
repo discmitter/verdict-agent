@@ -36,6 +36,8 @@ class FakeSettings:
     telemetry_allowed: bool = True
     langfuse_public_key: str | None = None
     langfuse_secret_key: str | None = None
+    tracing_backend: str = "auto"
+    trace_content: str = "redacted"
     verdicts_db: str = ":memory:"
 
 

@@ -16,8 +16,8 @@ from mcp import Client
 
 from app.api.deps import client_ip, get_engine_dep, get_settings_dep
 from app.api.idempotency import IdempotencyStore
-from app.core.logging import LANGSMITH_TRACING_ENV
 from app.core.store import IdempotencyRecordStore, VerdictStore
+from app.core.telemetry import LANGSMITH_TRACING_ENV, OTLP_ENV
 from app.main import create_app
 from app.mcp.server import LocalBackend, build_server
 from app.schemas import VerdictResult, WorkItemContext
@@ -184,7 +184,7 @@ def test_search_and_resolve_escalation(client: TestClient, engine: FakeEngine) -
 
 @pytest.fixture
 def no_tracing_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in LANGSMITH_TRACING_ENV:
+    for name in (*LANGSMITH_TRACING_ENV, *OTLP_ENV):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -197,7 +197,7 @@ def test_healthz_is_public(client: TestClient) -> None:
         "provider": "heuristic",
         "documents": 1,
         "version": None,
-        "telemetry": {"allowed": True, "active": [], "blocked": []},
+        "telemetry": {"allowed": True, "backend": "auto", "active": [], "blocked": []},
     }
 
 
@@ -207,8 +207,31 @@ def test_healthz_flags_tracing_keys_blocked_by_the_telemetry_switch(engine: Fake
     with TestClient(_app(engine, FakeSettings(telemetry_allowed=False, **keys))) as c:
         body = c.get("/healthz").json()
     assert body["status"] == "ok"
-    assert body["telemetry"] == {"allowed": False, "active": [], "blocked": ["langfuse"]}
+    assert body["telemetry"] == {"allowed": False, "backend": "auto", "active": [], "blocked": ["langfuse"]}
     assert keys["langfuse_secret_key"] not in str(body)
+
+
+@pytest.mark.usefixtures("no_tracing_env")
+def test_healthz_shows_the_otlp_endpoint_host_but_never_credentials(
+    engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = secrets.token_hex(8)
+    monkeypatch.setenv(
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", f"http://user:{token}@phoenix:6006/v1/traces?k={token}"
+    )
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS", f"authorization=Bearer {token}")
+    keys = {"langfuse_public_key": secrets.token_hex(8), "langfuse_secret_key": secrets.token_hex(8)}
+    with TestClient(_app(engine, FakeSettings(tracing_backend="otlp", **keys))) as c:
+        body = c.get("/healthz").json()
+    assert body["telemetry"] == {
+        "allowed": True,
+        "backend": "otlp",
+        "active": ["otlp"],
+        "blocked": ["langfuse"],  # an explicit backend is the only channel
+        "endpoint": "phoenix:6006",
+        "content": "redacted",
+    }
+    assert token not in str(body)
 
 
 def test_unhandled_errors_do_not_leak(engine: FakeEngine) -> None:

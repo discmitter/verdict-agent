@@ -16,8 +16,9 @@ from typing import Any, Protocol
 from pydantic import BaseModel, Field
 
 from app.core.config import Settings
-from app.core.logging import get_logger, langfuse_callbacks
+from app.core.logging import get_logger
 from app.core.pricing import cost_usd
+from app.core.telemetry import langfuse_callbacks
 from app.schemas import Citation, Decision, Mode, RiskLevel, Usage
 
 log = get_logger(__name__)

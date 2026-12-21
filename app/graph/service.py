@@ -12,12 +12,14 @@ from uuid import uuid4
 
 import structlog
 
+from app.core import telemetry
 from app.core.budget import BudgetGuard
 from app.core.config import Settings, get_settings
 from app.core.llm import DecisionModel, UnavailableModel, add_usage, build_decision_model
-from app.core.logging import configure_logging, enforce_telemetry_policy, get_logger
+from app.core.logging import configure_logging, get_logger
 from app.core.redaction import PIIRedactor
 from app.core.store import VerdictStore
+from app.core.telemetry import enforce_telemetry_policy
 from app.graph.markdown import load_adr_template, render_human_adr
 from app.graph.nodes import GraphState, VerdictNodes
 from app.graph.workflow import build_graph
@@ -99,38 +101,47 @@ class GraphVerdictEngine:
         start = perf_counter()
         structlog.contextvars.bind_contextvars(verdict_id=verdict_id)
         try:
-            model, notes = self._select_model(ctx)
-            pre = [
-                TraceStep(
-                    node="select_model",
-                    detail=f"{model.provider}/{model.model}" + "".join(f"; {n}" for n in notes),
-                )
-            ]
-            try:
-                state: GraphState = await self._graph_for(model).ainvoke({"ctx": ctx, "trace": pre})
-            except Exception as exc:  # defensive: the graph itself already converts node errors
-                log.error("graph_failed", error=type(exc).__name__)
-                state = {
-                    "trace": [*pre, TraceStep(node="graph", status="error", detail=type(exc).__name__)],
-                    "error": f"graph failed: {type(exc).__name__}",
-                }
-            verdict = self._assemble(verdict_id, ctx, state, model, start)
-            await asyncio.to_thread(self._record, verdict)  # sqlite + budget file IO: off the event loop
-            log.info(
-                "verdict_completed",
-                decision=verdict.decision.value,
-                risk=verdict.risk_level.value,
-                confidence=verdict.confidence,
-                latency_ms=verdict.latency_ms,
-                cost_usd=verdict.usage.cost_usd,
-                billing=verdict.usage.billing,
-                provider=verdict.usage.provider,
-                engine=verdict.usage.engine,
-                injection=verdict.injection_detected,
-            )
+            with telemetry.verdict_span(verdict_id, ctx.mode.value) as span:
+                verdict, question = await self._run(verdict_id, ctx, start)
+                telemetry.finish_verdict(span, verdict, question)
             return verdict
         finally:
             structlog.contextvars.unbind_contextvars("verdict_id")
+
+    async def _run(
+        self, verdict_id: str, ctx: WorkItemContext, start: float
+    ) -> tuple[VerdictResult, str | None]:
+        """One verdict; also returns the redacted question, the only request text a trace may carry."""
+        model, notes = self._select_model(ctx)
+        pre = [
+            TraceStep(
+                node="select_model",
+                detail=f"{model.provider}/{model.model}" + "".join(f"; {n}" for n in notes),
+            )
+        ]
+        try:
+            state: GraphState = await self._graph_for(model).ainvoke({"ctx": ctx, "trace": pre})
+        except Exception as exc:  # defensive: the graph itself already converts node errors
+            log.error("graph_failed", error=type(exc).__name__)
+            state = {
+                "trace": [*pre, TraceStep(node="graph", status="error", detail=type(exc).__name__)],
+                "error": f"graph failed: {type(exc).__name__}",
+            }
+        verdict = self._assemble(verdict_id, ctx, state, model, start)
+        await asyncio.to_thread(self._record, verdict)  # sqlite + budget file IO: off the event loop
+        log.info(
+            "verdict_completed",
+            decision=verdict.decision.value,
+            risk=verdict.risk_level.value,
+            confidence=verdict.confidence,
+            latency_ms=verdict.latency_ms,
+            cost_usd=verdict.usage.cost_usd,
+            billing=verdict.usage.billing,
+            provider=verdict.usage.provider,
+            engine=verdict.usage.engine,
+            injection=verdict.injection_detected,
+        )
+        return verdict, state.get("question")
 
     def _record(self, verdict: VerdictResult) -> None:
         if verdict.usage.billing == "api":  # a subscription's price is the plan, not the USD budget
