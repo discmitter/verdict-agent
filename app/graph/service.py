@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from string import Template
 from time import perf_counter
 from typing import Any
@@ -33,6 +34,7 @@ from app.schemas import (
     EscalationResolution,
     FeedbackStats,
     IngestReport,
+    LimitHit,
     RecordedFeedback,
     RiskLevel,
     TraceStep,
@@ -41,6 +43,7 @@ from app.schemas import (
     VerdictResult,
     VerdictSummary,
     WorkItemContext,
+    merge_limits,
 )
 
 log = get_logger(__name__)
@@ -89,6 +92,20 @@ class GraphVerdictEngine:
             return model, [*notes, "budget_exceeded"]
         return self._model, notes
 
+    def _budget_limit(self) -> LimitHit:
+        """The spent daily budget as data: the metered model is skipped until the UTC day ends."""
+        now = datetime.now(UTC)
+        midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), tzinfo=UTC)
+        who = f"{self._model.provider}/{self._model.model}"
+        return LimitHit(
+            provider=self._model.provider,
+            model=self._model.model,
+            kind="budget",
+            resets_at=midnight,
+            message=f"daily budget of ${self.settings.daily_budget_usd:.2f} reached: {who} is not used "
+            "until the UTC day ends",
+        )
+
     def _graph_for(self, model: DecisionModel) -> Any:
         with self._graph_lock:
             key = id(model)
@@ -121,13 +138,17 @@ class GraphVerdictEngine:
                 detail=f"{model.provider}/{model.model}" + "".join(f"; {n}" for n in notes),
             )
         ]
+        limits = [self._budget_limit()] if "budget_exceeded" in notes else []
         try:
-            state: GraphState = await self._graph_for(model).ainvoke({"ctx": ctx, "trace": pre})
+            state: GraphState = await self._graph_for(model).ainvoke(
+                {"ctx": ctx, "trace": pre, "limit_reached": limits}
+            )
         except Exception as exc:  # defensive: the graph itself already converts node errors
             log.error("graph_failed", error=type(exc).__name__)
             state = {
                 "trace": [*pre, TraceStep(node="graph", status="error", detail=type(exc).__name__)],
                 "error": f"graph failed: {type(exc).__name__}",
+                "limit_reached": limits,
             }
         verdict = self._assemble(verdict_id, ctx, state, model, start)
         await asyncio.to_thread(self._record, verdict)  # sqlite + budget file IO: off the event loop
@@ -156,6 +177,8 @@ class GraphVerdictEngine:
         usage = Usage(provider=model.provider, model=model.model)
         for u in state.get("usage", []):
             usage = add_usage(usage, u)
+        limits = merge_limits(usage.limit_reached, state.get("limit_reached", []))
+        usage = usage.model_copy(update={"limit_reached": limits})
         outcome = state.get("outcome") or self._fallback_outcome(state)
         title = state.get("title") or self.redactor.redact(ctx.title).text
         options = state.get("options") or [self.redactor.redact(o).text for o in ctx.options]

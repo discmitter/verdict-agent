@@ -25,8 +25,8 @@ from app.core.cli_engines import (
     EngineReply,
     ProcessRunner,
     is_limit_error,
+    limit_hit,
     make_engines,
-    reset_hint,
     run_process,
 )
 from app.core.config import Settings
@@ -41,7 +41,7 @@ from app.core.llm import (
 )
 from app.core.logging import get_logger
 from app.core.redaction import PIIRedactor
-from app.schemas import Usage
+from app.schemas import LimitHit, Usage, merge_limits
 
 log = get_logger(__name__)
 
@@ -158,8 +158,8 @@ class CliDecisionModel:
     ) -> tuple[list[ToolResult], Usage]:
         return [], Usage(provider=self.provider, model=self.model, billing="subscription")
 
-    def _select(self, req: DecisionRequest) -> tuple[CliEngine, str]:
-        """The first configured engine the request allows and that is installed.
+    def _candidates(self, req: DecisionRequest) -> list[tuple[CliEngine, str]]:
+        """The configured engines the request allows and that are installed, in `CLI_ENGINES` order.
 
         No usable engine raises ModelUnavailableError: the verdict escalates, it never silently falls back.
         """
@@ -173,9 +173,9 @@ class CliDecisionModel:
                 f"none of the allowed engines ({', '.join(req.allowed_engines)}) is configured "
                 f"(CLI_ENGINES: {configured})"
             )
-        for engine in candidates:
-            if executable := engine.executable():
-                return engine, executable
+        installed = [(e, exe) for e in candidates if (exe := e.executable())]
+        if installed:
+            return installed
         # The configured command can be a server path: it goes to the log, the reason names the engine.
         log.warning("cli_engine_not_found", commands=[e.command for e in candidates])
         missing = ", ".join(e.name for e in candidates)
@@ -183,20 +183,44 @@ class CliDecisionModel:
         raise ModelUnavailableError(f"no {which}CLI engine is available: {missing} not installed")
 
     async def decide(self, req: DecisionRequest) -> tuple[VerdictDraft, Usage]:
-        engine, executable = await asyncio.to_thread(self._select, req)  # PATH lookups hit the disk
+        """Ask the first allowed engine; one with an exhausted plan hands over to the next allowed one.
+
+        Every allowed engine is one the caller accepted, and `usage.engine` names the one that answered, so
+        moving on is not a silent fallback (ADR-A27). Each engine that hit its limit is listed in
+        `usage.limit_reached` either way. Only when all of them are exhausted does the verdict escalate.
+        """
+        candidates = await asyncio.to_thread(self._candidates, req)  # PATH lookups hit the disk
+        limits: list[LimitHit] = []
+        current = candidates[0][0]
+
+        async def first_with_room() -> tuple[VerdictDraft, Usage]:
+            nonlocal current
+            for engine, executable in candidates:
+                current = engine
+                try:
+                    draft, usage = await self._decide_with(engine, executable, req)
+                except PlanLimitError as exc:
+                    limits.extend(exc.limits)
+                    log.info("cli_engine_limit_reached", engine=engine.name)
+                    continue
+                return draft, usage.model_copy(update={"limit_reached": merge_limits(limits)})
+            raise PlanLimitError("; ".join(hit.message for hit in limits), merge_limits(limits))
+
         try:
-            return await asyncio.wait_for(self._decide_with(engine, executable, req), self._deadline_s)
+            return await asyncio.wait_for(first_with_room(), self._deadline_s)
         except (MalformedOutputError, ModelUnavailableError):
             raise  # malformed output and exhausted plans escalate; a fallback must not paper over them
         except Exception as exc:
-            reason = f"cli/{engine.name}: {_failure(exc, self._deadline_s)}"
+            reason = f"cli/{current.name}: {_failure(exc, self._deadline_s)}"
             if not req.allow_fallback:
-                raise ModelUnavailableError(f"{reason}; the request disallows fallback") from exc
+                raise ModelUnavailableError(f"{reason}; the request disallows fallback", limits) from exc
             if self._offline is None:
-                raise ModelUnavailableError(f"{reason}; no fallback provider is configured") from exc
-            log.warning("cli_decide_fallback", engine=engine.name, error=type(exc).__name__)
+                raise ModelUnavailableError(f"{reason}; no fallback provider is configured", limits) from exc
+            log.warning("cli_decide_fallback", engine=current.name, error=type(exc).__name__)
             draft, usage = await self._offline.decide(req)
-            return draft, usage.model_copy(update={"fallback_reason": reason})
+            return draft, usage.model_copy(
+                update={"fallback_reason": reason, "limit_reached": merge_limits(limits)}
+            )
 
     async def _decide_with(
         self, engine: CliEngine, executable: str, req: DecisionRequest
@@ -235,9 +259,8 @@ class CliDecisionModel:
         if reply.error is None:
             return reply
         if is_limit_error(reply.error):
-            hint = reset_hint(reply.error)
-            suffix = f" ({hint})" if hint else ""
-            raise PlanLimitError(f"cli/{engine.name}: the subscription's usage limit is reached{suffix}")
+            hit = limit_hit(engine.name, reply.model or engine.model, reply.error)
+            raise PlanLimitError(hit.message, [hit])
         log.warning(
             "cli_engine_failed",
             engine=engine.name,

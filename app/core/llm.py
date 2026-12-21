@@ -18,11 +18,11 @@ from typing import Any, Protocol
 from pydantic import BaseModel, Field
 
 from app.core.config import Settings
-from app.core.llm_retry import failure_label, with_retries
+from app.core.llm_retry import failure_label, rate_limit_hit, with_retries
 from app.core.logging import get_logger
 from app.core.pricing import cost_usd
 from app.core.telemetry import langfuse_callbacks
-from app.schemas import Citation, Decision, Mode, RiskLevel, Usage
+from app.schemas import Citation, Decision, LimitHit, Mode, RiskLevel, Usage, merge_limits
 
 log = get_logger(__name__)
 
@@ -63,7 +63,15 @@ class MalformedOutputError(RuntimeError):
 
 
 class ModelUnavailableError(RuntimeError):
-    """No model may answer the request. We build the message (no provider detail), so callers may see it."""
+    """No model may answer the request. We build the message (no provider detail), so callers may see it.
+
+    `limits` carries the usage, rate or budget limits behind it, so the verdict can report them as data
+    (`usage.limit_reached`) even though no model answered.
+    """
+
+    def __init__(self, message: str, limits: list[LimitHit] | None = None) -> None:
+        super().__init__(message)
+        self.limits: list[LimitHit] = list(limits or [])
 
 
 @dataclass
@@ -132,6 +140,7 @@ def add_usage(a: Usage, b: Usage) -> Usage:
         fallback_reason=b.fallback_reason or a.fallback_reason,
         billing=max(a.billing, b.billing, key=_BILLING_RANK.__getitem__),
         engine=b.engine or a.engine,
+        limit_reached=merge_limits(a.limit_reached, b.limit_reached),
     )
 
 
@@ -221,13 +230,25 @@ class LangChainDecisionModel:
 
     def _check_offline_fallback(self, req: DecisionRequest, exc: Exception) -> DecisionModel:
         """The offline model to hand a failure to, or raise when there is none or the request forbids it."""
+        limits = self._limits(exc)
         if not req.allow_fallback:
             raise ModelUnavailableError(
-                f"{self.provider}/{self.model} failed ({_failure(exc)}) and the request disallows fallback"
+                f"{self.provider}/{self.model} failed ({_failure(exc)}) and the request disallows fallback",
+                limits,
             ) from exc
         if self._offline is None:
+            if limits:  # a readable reason that names the limit, and the limit as data
+                raise ModelUnavailableError(
+                    f"{self.provider}/{self.model} failed ({_failure(exc)}); "
+                    "no fallback provider is configured",
+                    limits,
+                ) from exc
             raise exc
         return self._offline
+
+    def _limits(self, exc: BaseException) -> list[LimitHit]:
+        hit = rate_limit_hit(exc, self.provider, self.model)
+        return [hit] if hit else []
 
     async def investigate(
         self, req: DecisionRequest, toolkit: ToolKit, max_iterations: int
@@ -266,7 +287,9 @@ class LangChainDecisionModel:
             extra, offline_usage = await offline.investigate(
                 req, toolkit, max(0, max_iterations - rounds + 1)
             )
-            offline_usage = offline_usage.model_copy(update={"fallback_reason": reason})
+            offline_usage = offline_usage.model_copy(
+                update={"fallback_reason": reason, "limit_reached": self._limits(exc)}
+            )
             return results + extra, add_usage(usage, offline_usage)
         return results, usage
 
@@ -285,7 +308,9 @@ class LangChainDecisionModel:
             log.warning("llm_decide_fallback", error=_failure(exc))
             draft, offline_usage = await offline.decide(req)
             reason = f"{self.provider}/{self.model}: {_failure(exc)}"
-            return draft, offline_usage.model_copy(update={"fallback_reason": reason})
+            return draft, offline_usage.model_copy(
+                update={"fallback_reason": reason, "limit_reached": self._limits(exc)}
+            )
         usage = _usage_from_message(out.get("raw"), self.provider, self.model)
         parsed = out.get("parsed")
         if not isinstance(parsed, VerdictDraft):

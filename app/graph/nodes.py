@@ -32,6 +32,7 @@ from app.rag.store import KnowledgeStore, cap_per_source
 from app.schemas import (
     Citation,
     Decision,
+    LimitHit,
     Mode,
     QueryKind,
     RiskLevel,
@@ -71,6 +72,8 @@ class GraphState(TypedDict, total=False):
     tool_results: list[ToolResult]
     draft: VerdictDraft | None
     usage: Annotated[list[Usage], operator.add]
+    # Limits behind a model that could not answer (the error path carries no Usage); merged into usage.
+    limit_reached: Annotated[list[LimitHit], operator.add]
     trace: Annotated[list[TraceStep], operator.add]
     tool_calls: Annotated[list[ToolCallRecord], operator.add]
     error: str | None
@@ -96,7 +99,12 @@ def traced(name: str, fn: NodeFn, redactor: PIIRedactor) -> NodeFn:
             update = await fn(state)
         except ModelUnavailableError as exc:  # our own message: safe to show, and it is the escalation reason
             step = TraceStep(node=name, status="error", duration_ms=_ms(start), detail=str(exc))
-            return {"error": f"{name}: model unavailable", "escalation_reason": str(exc), "trace": [step]}
+            return {
+                "error": f"{name}: model unavailable",
+                "escalation_reason": str(exc),
+                "limit_reached": exc.limits,
+                "trace": [step],
+            }
         except MalformedOutputError as exc:  # our own message, never model output: a readable reason
             reason = f"malformed model output: {exc}"
             step = TraceStep(node=name, status="error", duration_ms=_ms(start), detail=reason)

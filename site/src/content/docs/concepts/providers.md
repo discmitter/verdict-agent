@@ -62,11 +62,60 @@ it still needs, so the contract is:
 
 - **Caller → verdict-agent:** `allowed_engines` lists the engines this verdict may use, for example the
   ones whose window still has room. Empty: any configured engine. API providers ignore it.
-- **verdict-agent → caller:** `usage.engine` says which engine (and window) answered. When no allowed engine
-  is available, or the engine reports an exhausted plan, the verdict is ESCALATED and says why, for example
-  `cli/claude: the subscription's usage limit is reached (resets at 2026-01-01T00:00Z)`.
-- **Never a silent fallback** in those cases, whatever `allow_fallback` says. `allow_fallback` still decides
-  what happens when the CLI times out or crashes.
+- **verdict-agent → caller:** `usage.engine` says which engine (and window) answered, and
+  `usage.limit_reached` lists every engine whose plan was spent during this verdict, with `resets_at` when
+  the CLI said.
+- **An exhausted engine hands over to the next allowed one**, in `CLI_ENGINES` order and inside the same
+  `CLI_DEADLINE_S`. Only when every allowed engine is spent, or none is installed, is the verdict ESCALATED,
+  with a reason such as `cli/claude: the subscription's usage limit is reached (resets at 2026-01-01T00:00Z)`.
+- **Never a silent fallback** to the offline model for a spent plan, whatever `allow_fallback` says.
+  `allow_fallback` still decides what happens when the CLI times out or crashes.
+
+### Limits as data: `usage.limit_reached`
+
+Every limit that kept a model from answering is listed, on every provider, also when another engine or the
+fallback answered:
+
+| Field | Meaning |
+| --- | --- |
+| `provider`, `engine`, `model` | Whose limit: `cli` + `claude`, or `google` + its model, … |
+| `kind` | `usage_limit` (a plan window), `rate_limit` (a 429 that failed the call after its retries), `budget` (`DAILY_BUDGET_USD` spent) |
+| `resets_at` | UTC time the limit resets, when the CLI or provider said so (the budget: next UTC midnight); `null` when unknown |
+| `retry_after_s` | The provider's own retry hint, when it gave one |
+| `message` | verdict-agent's label; never the CLI's raw output |
+
+```json
+"usage": {
+  "provider": "cli", "engine": "copilot", "billing": "subscription",
+  "limit_reached": [
+    {"provider": "cli", "engine": "claude", "model": null, "kind": "usage_limit",
+     "resets_at": "2026-12-21T14:00:00Z", "retry_after_s": null,
+     "message": "cli/claude: the subscription's usage limit is reached (resets 3pm (Europe/Warsaw))"}
+  ]
+}
+```
+
+A runner keeps a pause list instead of parsing `escalation_reason`:
+
+```python
+paused: dict[str, datetime] = {}  # engine -> until
+
+
+def allowed_engines(configured: list[str]) -> list[str]:
+    now = datetime.now(UTC)
+    return [e for e in configured if paused.get(e, now) <= now]
+
+
+verdict = client.post("/api/v1/verdicts", json={**ctx, "allowed_engines": allowed_engines(ENGINES)}).json()
+for hit in verdict["usage"]["limit_reached"]:
+    if hit["kind"] == "usage_limit" and hit["engine"]:
+        # Unknown reset time: back off for a fixed window rather than retrying at once.
+        until = hit["resets_at"] or (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+        paused[hit["engine"]] = datetime.fromisoformat(until)
+```
+
+A clock time without a zone ("resets 3pm") is the CLI machine's local time, which the server cannot know,
+so `resets_at` stays `null` there; the limit is still listed.
 
 ## Picking a model for production use
 

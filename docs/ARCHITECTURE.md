@@ -931,6 +931,40 @@ flowchart LR
   still needs a rule the question matched (ADR-A24), and the model still names its basis. Every base is
   different, so the docs point operators to `verdict calibrate` with their own probes; the seed base alone
   suggests 0.29.
+### ADR-A27: Limits as data, and an exhausted engine hands over to the next allowed one
+
+- **Context:** an exhausted subscription window (a CLI engine's "usage limit … resets 3pm"), a provider's
+  429 and a spent `DAILY_BUDGET_USD` only showed up as text: in `escalation_reason`, `fallback_reason` or a
+  trace note. A caller that shares the plan (an agent runner) had to parse that text to know which engine
+  to pause and until when. And with `CLI_ENGINES=claude,copilot` the first engine's spent window escalated
+  the verdict, although the caller had allowed the second one and it had room.
+- **Decision:**
+  - `usage.limit_reached` lists every limit that kept a model from answering: `provider`, `engine`, `model`,
+    `kind` (`usage_limit` for a plan window, `rate_limit` for a 429 / RESOURCE_EXHAUSTED that failed the
+    call, `budget` for the daily USD budget), `resets_at` (UTC, when known) and `retry_after_s`. It is
+    filled on every path: an answer from another engine, the offline fallback, and an escalation (the
+    error carries the limits, the graph keeps them in its state).
+  - `resets_at` comes from the CLI's own words: Claude Code's epoch suffix, an ISO time, "resets in 2h 30m",
+    or a clock time with an IANA zone ("resets 3pm (Europe/Warsaw)"). A clock time without a zone is the CLI
+    machine's local time, which the server does not know, so it stays null rather than guessed. A provider's
+    retry hint ("retry in 17.8s", `Retry-After`) gives `retry_after_s` and, failing better data, the reset.
+    The budget resets at the next UTC midnight.
+  - `message` is our own label (the escalation text it always was); the CLI's or provider's output never
+    goes into the verdict.
+  - A CLI engine with an exhausted plan hands over to the next engine the request allows, in `CLI_ENGINES`
+    order, inside the same `CLI_DEADLINE_S`. The caller allowed every engine on that list and `usage.engine`
+    names the one that answered, so this is not the silent fallback ADR-A14 rules out; the heuristic still
+    never answers for an exhausted plan. Only when every allowed engine is exhausted does the verdict
+    escalate, and it lists each of them.
+  - A rate limit that was retried and then answered (ADR-A23) is not listed: nothing needs pausing.
+- **Alternatives:** a single `{engine, resets_at}` object (loses the other engines when two are spent); a
+  structured field only on escalations (a caller also wants to know that claude is spent when copilot
+  answered); escalating on the first exhausted engine as before (the caller already said which engines are
+  acceptable, so a decision it could have had is lost).
+- **Trade-offs:** reset times are only as good as the CLIs' messages, which change between versions; an
+  unparsed format leaves `resets_at` null but the limit is still listed. A handover costs one extra CLI run
+  inside the same deadline. An engine that crashes or times out (not a limit) does not hand over: that is
+  still the timeout path of ADR-A14.
 
 ## Quality gate
 

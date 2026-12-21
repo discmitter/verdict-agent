@@ -104,6 +104,21 @@ Tokens, cost and the model that answered.
 | `fallback_reason` | string \| null |  | Why a fallback model answered instead of the primary, if one did. |
 | `billing` | `api` \| `subscription` \| `none` | `"none"` | api: per-token API spend (counts against DAILY_BUDGET_USD); subscription: a coding-agent CLI on the user's plan, limited by the plan's usage windows; none: the offline model. |
 | `engine` | string \| null |  | The CLI engine that answered (claude, gemini, …) when provider is cli. |
+| `limit_reached` | list of [LimitHit](#limithit) |  | Every engine or provider that hit a usage, rate or budget limit during this verdict, also when another engine answered. Pause those until `resets_at` instead of parsing `escalation_reason`. |
+
+## LimitHit
+
+A usage, rate or budget limit that kept a model from answering (`usage.limit_reached`).
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `provider` | string | required | `cli`, `anthropic`, `google`, …: whose limit was hit. |
+| `engine` | string \| null |  | The CLI engine (claude, gemini, …) for `cli`. |
+| `model` | string \| null |  | The model, when known. |
+| `kind` | `usage_limit` \| `rate_limit` \| `budget` | required | `usage_limit`, `rate_limit` or `budget`. |
+| `resets_at` | date-time (ISO 8601) \| null |  | When the limit resets (UTC), if the engine or provider said so; null when unknown. |
+| `retry_after_s` | integer \| null |  | The provider's retry hint in seconds, if it gave one. |
+| `message` | string | required | Our own short label; never raw CLI or provider output. |
 
 ## TraceStep
 

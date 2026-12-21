@@ -535,6 +535,10 @@ def schemas_page() -> str:
             "A knowledge-base section that grounded the verdict (or, in `context_used`, background).",
         ),
         (schemas.Usage, "Tokens, cost and the model that answered."),
+        (
+            schemas.LimitHit,
+            "A usage, rate or budget limit that kept a model from answering (`usage.limit_reached`).",
+        ),
         (schemas.TraceStep, "One step of the verdict graph."),
         (schemas.ToolCallRecord, "One tool call the model made while investigating."),
         (schemas.VerdictFeedback, "Body of `POST /api/v1/verdicts/{id}/feedback`."),

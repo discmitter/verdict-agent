@@ -1134,6 +1134,87 @@
         ],
         "title": "IngestedDocument"
       },
+      "LimitHit": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "title": "Provider",
+            "description": "`cli`, `anthropic`, `google`, …: whose limit was hit."
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine",
+            "description": "The CLI engine (claude, gemini, …) for `cli`."
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model",
+            "description": "The model, when known."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "usage_limit",
+              "rate_limit",
+              "budget"
+            ],
+            "title": "Kind",
+            "description": "`usage_limit`, `rate_limit` or `budget`."
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resets At",
+            "description": "When the limit resets (UTC), if the engine or provider said so; null when unknown."
+          },
+          "retry_after_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry After S",
+            "description": "The provider's retry hint in seconds, if it gave one."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "Our own short label; never raw CLI or provider output."
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "kind",
+          "message"
+        ],
+        "title": "LimitHit",
+        "description": "A usage, rate or budget limit that kept a model from answering this verdict (ADR-A27)."
+      },
       "Mode": {
         "type": "string",
         "enum": [
@@ -1427,6 +1508,14 @@
             ],
             "title": "Engine",
             "description": "The CLI engine that answered (claude, gemini, …) when provider is cli."
+          },
+          "limit_reached": {
+            "items": {
+              "$ref": "#/components/schemas/LimitHit"
+            },
+            "type": "array",
+            "title": "Limit Reached",
+            "description": "Every engine or provider that hit a usage, rate or budget limit during this verdict, also when another engine answered. Pause those until `resets_at` instead of parsing `escalation_reason`."
           }
         },
         "type": "object",
