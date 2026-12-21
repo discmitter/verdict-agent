@@ -13,6 +13,7 @@ from app.schemas import (
     IngestReport,
     VerdictFeedback,
     VerdictResult,
+    VerdictSummary,
     WorkItemContext,
 )
 
@@ -63,6 +64,10 @@ class VerdictEngine(Protocol):
 
     def feedback_stats(self) -> FeedbackStats:
         """Agreement rate overall, per decision and per risk level, and how many verdicts lack feedback."""
+        ...
+
+    def verdict_summary(self, window: int = 1_000) -> VerdictSummary:
+        """Decisions, latency p50/p95, cost, models and fallbacks over the `window` most recent verdicts."""
         ...
 
 

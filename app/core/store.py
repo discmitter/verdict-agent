@@ -11,7 +11,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.schemas import Decision, FeedbackStats, RecordedFeedback, VerdictResult
+from app.schemas import Decision, FeedbackStats, RecordedFeedback, VerdictResult, VerdictSummary
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS verdicts (
@@ -31,6 +31,14 @@ CREATE TABLE IF NOT EXISTS verdict_feedback (
 );
 """
 _SELECT = "SELECT v.data, f.data FROM verdicts v LEFT JOIN verdict_feedback f ON f.verdict_id = v.id"
+# One light row per verdict for the Stats tab: the JSON is read in SQL, never hydrated into models.
+_SUMMARY = (
+    "SELECT decision, json_extract(data, '$.latency_ms'), json_extract(data, '$.usage.cost_usd'), "
+    "json_extract(data, '$.usage.provider'), json_extract(data, '$.usage.model'), "
+    "json_extract(data, '$.usage.fallback_reason') IS NOT NULL "
+    "FROM verdicts ORDER BY created_at DESC LIMIT ?"
+)
+MAX_SUMMARY_WINDOW = 5_000
 
 
 def _hydrate(row: tuple[str, str | None]) -> VerdictResult:
@@ -94,6 +102,13 @@ class VerdictStore:
         with self._lock:
             rows = self._conn.execute(query).fetchall()
         return FeedbackStats.from_counts(rows)
+
+    def summary(self, window: int = 1_000) -> VerdictSummary:
+        """Decisions, latency percentiles, cost and models over the `window` most recent verdicts."""
+        window = max(1, min(window, MAX_SUMMARY_WINDOW))
+        with self._lock:
+            rows = self._conn.execute(_SUMMARY, (window,)).fetchall()
+        return VerdictSummary.from_rows(rows, window=window)
 
     def close(self) -> None:
         with self._lock:

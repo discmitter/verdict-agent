@@ -87,8 +87,25 @@ UI_CSS = """
 .va-table{--font-mono:var(--font)}
 .va-table table{font-size:.85rem!important}
 @media (max-width:640px){.va-table{overflow-x:auto!important}.va-table .table-container{min-width:560px}}
+@media (max-width:640px){.va-wide .table-container{min-width:880px}}
 .va-stats{font-size:.95rem;color:var(--va-ink)}
 .va-stats .sub{color:var(--va-muted);font-size:.85rem}
+.va-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(136px,1fr));gap:10px;margin:2px 0 8px}
+.va-card{--c:var(--va-line);background:var(--va-card);border:1px solid var(--va-line);
+         border-top:4px solid var(--c);border-radius:6px;padding:10px 12px;min-width:0}
+.va-card.approved{--c:var(--va-ok)}
+.va-card.rejected{--c:var(--va-no)}
+.va-card.escalated{--c:var(--va-esc)}
+.va-card .label{font:.75rem var(--font-mono);color:var(--va-muted)!important;text-transform:uppercase;
+                letter-spacing:.06em}
+.va-card .value{font:600 1.35rem/1.3 var(--font-mono);color:var(--va-ink)!important;overflow-wrap:anywhere}
+.va-card .sub{font-size:.8rem;color:var(--va-muted)!important}
+.va-empty{border:1px dashed var(--va-line);border-radius:6px;padding:12px 14px;color:var(--va-muted)}
+.va-agree-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}
+.va-agree{width:100%;border-collapse:collapse;font-size:.85rem;border:none!important}
+.va-agree th,.va-agree td{text-align:left;padding:4px 8px;border:none!important;
+                         border-bottom:1px solid var(--va-line)!important}
+.va-agree th{color:var(--va-muted)!important;font-weight:500}
 """
 
 BRAND_GLYPH = (

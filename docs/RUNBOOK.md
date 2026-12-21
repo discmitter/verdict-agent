@@ -41,7 +41,14 @@ coverage. An escalation rate near 0% is a safety smell: check the live eval repo
   whole graph, whose input is the raw request before `redact_input`, so unredacted text reached LangSmith.
   Anyone who relied on it: send the redacted OTLP spans to LangSmith's OTLP endpoint with
   `TRACING_BACKEND=otlp` instead.
-- **Gradio UI** (`/`): recent verdicts, escalation queue, retrieval inspector (what the agent sees for a query).
+- **Gradio UI** (`/`): escalation queue, retrieval inspector (what the agent sees for a query) and the
+  **Stats** tab: decisions and escalation rate, p50/p95 latency, metered cost, models and fallbacks over the
+  last 1,000 verdicts, agreement with humans (from recorded feedback), and the 50 most recent verdicts, each
+  with its per-node trace. Read-only and public on the demo, like the Escalations tab: it shows only what a
+  stored verdict holds, which is already PII-redacted.
+- **Verdict history over the API** (`/docs`): `GET /api/v1/verdicts` (newest first, `escalated_only`,
+  `limit`), `GET /api/v1/verdicts/{id}` (one verdict with usage, latency and trace) and
+  `GET /api/v1/verdicts/stats` (agreement overall, per decision and per risk level).
 - **GitHub Actions**: CI eval summary per PR; the `live-evals` artifact gives model quality per deploy and per week.
 - **Logs:** structured JSON on stderr (`az containerapp logs show -n verdict-agent -g verdict-agent-rg --follow`; stdout is reserved for CLI output), correlated by `verdict_id`.
 

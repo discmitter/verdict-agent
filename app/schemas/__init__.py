@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
@@ -402,6 +403,64 @@ class FeedbackStats(BaseModel):
             stats.by_decision[Decision(decision)].add(outcome, count)
             stats.by_risk_level[RiskLevel(risk)].add(outcome, count)
         return stats
+
+
+def _percentile(sorted_values: Sequence[float], q: float) -> float | None:
+    """Nearest-rank percentile (q in 0..1) of an ascending list; None when it is empty."""
+    if not sorted_values:
+        return None
+    rank = max(1, math.ceil(len(sorted_values) * q))  # at least the first value
+    return round(sorted_values[rank - 1], 1)
+
+
+class VerdictSummary(BaseModel):
+    """Totals over the most recent stored verdicts (at most `window`): the UI's Stats tab."""
+
+    window: int = Field(description="The most recent verdicts this summary covers, at most.")
+    verdicts: int = 0
+    decisions: dict[Decision, int] = Field(default_factory=lambda: {d: 0 for d in Decision})
+    latency_p50_ms: float | None = None
+    latency_p95_ms: float | None = None
+    cost_total_usd: float = 0.0
+    models: dict[str, int] = Field(
+        default_factory=dict, description="Verdicts per `provider/model` that answered, most used first."
+    )
+    fallbacks: int = Field(
+        default=0, description="Verdicts the offline model answered after a model failure."
+    )
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def escalation_rate(self) -> float | None:
+        return round(self.decisions[Decision.ESCALATED] / self.verdicts, 4) if self.verdicts else None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def cost_avg_usd(self) -> float | None:
+        return round(self.cost_total_usd / self.verdicts, 6) if self.verdicts else None
+
+    @classmethod
+    def from_rows(
+        cls, rows: Iterable[tuple[str, float, float, str, str, bool]], window: int
+    ) -> VerdictSummary:
+        """Build from (decision, latency_ms, cost_usd, provider, model, answered_by_fallback) rows."""
+        summary = cls(window=window)
+        latencies: list[float] = []
+        models: dict[str, int] = {}
+        for decision, latency_ms, cost_usd, provider, model, fallback in rows:
+            summary.verdicts += 1
+            summary.decisions[Decision(decision)] += 1
+            latencies.append(float(latency_ms or 0.0))
+            summary.cost_total_usd += float(cost_usd or 0.0)
+            key = f"{provider}/{model}"
+            models[key] = models.get(key, 0) + 1
+            summary.fallbacks += bool(fallback)
+        latencies.sort()
+        summary.latency_p50_ms = _percentile(latencies, 0.5)
+        summary.latency_p95_ms = _percentile(latencies, 0.95)
+        summary.cost_total_usd = round(summary.cost_total_usd, 6)
+        summary.models = dict(sorted(models.items(), key=lambda kv: (-kv[1], kv[0])))
+        return summary
 
 
 VerdictResult.model_rebuild()
