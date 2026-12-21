@@ -175,6 +175,7 @@ class GraphVerdictEngine:
             context_used=state.get("background", []),
             context_truncated_at=state.get("context_truncated_at"),
             excluded_sources=state.get("excluded_sources", [])[:MAX_EXCLUDED_LISTED],
+            warnings=state.get("warnings", []),
             **outcome,
         )
 

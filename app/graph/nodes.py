@@ -61,6 +61,7 @@ class GraphState(TypedDict, total=False):
     options: list[str]
     scopes: list[str]  # knowledge scopes to answer from; empty = whole knowledge base
     unknown_scopes: list[str]  # requested scopes with no documents: a typo must not answer from elsewhere
+    warnings: list[str]  # request problems that did not stop the verdict, returned to the caller
     excluded_sources: list[str]  # documents matching the request's exclude_sources: never cited
     redactions: dict[str, int]
     injection_markers: list[str]
@@ -321,6 +322,9 @@ class VerdictNodes:
         context_scopes = state["ctx"].context_scopes
         # Embedding (ONNX) + Qdrant are blocking: keep them off the event loop.
         unknown = [s for s in scopes if not await asyncio.to_thread(self.store.scope_exists, s)]
+        warnings = await self._context_scope_warnings(context_scopes)
+        if unknown:
+            warnings.insert(0, f"unknown knowledge scope(s): {', '.join(unknown)} (the verdict escalates)")
         excluded = await asyncio.to_thread(self.store.matching_sources, state["ctx"].exclude_sources)
         # Two searches with their own limits: a large context layer cannot push the rules out of the top-k.
         rules = [
@@ -368,6 +372,7 @@ class VerdictNodes:
         return {
             "citations": citations,
             "unknown_scopes": unknown,
+            "warnings": warnings,
             "excluded_sources": excluded,
             "background": context_used,
             **tools,
@@ -376,8 +381,30 @@ class VerdictNodes:
             + (f"; unknown scope(s): {', '.join(unknown)}" if unknown else "")
             + (f"; {len(context_used)} context passage(s)" if context_scopes else "")
             + (f"; excluded {len(excluded)} document(s): {_shorten_list(excluded)}" if excluded else "")
+            + "".join(f"; warning: {w}" for w in warnings if not w.startswith("unknown knowledge scope"))
             + (f"; upfront: {_tool_names(tools['tool_results'])}" if upfront else ""),
         }
+
+    async def _context_scope_warnings(self, context_scopes: list[str]) -> list[str]:
+        """Context scopes that cannot give background: a typo would otherwise leave it silently empty."""
+        missing: list[str] = []
+        no_context: list[str] = []
+        for scope in context_scopes:
+            if not await asyncio.to_thread(self.store.scope_exists, scope):
+                missing.append(scope)
+            elif not await asyncio.to_thread(self.store.scope_exists, scope, "context"):
+                no_context.append(scope)
+        warnings = []
+        if missing:
+            warnings.append(f"unknown context scope(s): {', '.join(missing)} (no background from them)")
+        if no_context:
+            warnings.append(
+                f"context scope(s) without context documents: {', '.join(no_context)} (their documents are "
+                "rules; background comes only from the context layer)"
+            )
+        if missing or no_context:
+            log.warning("context_scopes_without_background", missing=missing, no_context=no_context)
+        return warnings
 
     def _toolkit(self, state: GraphState) -> KnowledgeToolKit:
         return KnowledgeToolKit(

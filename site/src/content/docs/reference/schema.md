@@ -75,6 +75,7 @@ The answer. `decision` is the field to branch on.
 | `feedback` | [RecordedFeedback](#recordedfeedback) \| null |  | The latest human feedback on this verdict (agree / override). |
 | `context_truncated_at` | integer \| null |  | Set when the (redacted) context was longer than PROMPT_CONTEXT_CHARS: the model saw only this many leading characters. None: the whole context reached the model. |
 | `excluded_sources` | list of string |  | Knowledge-base documents the request's `exclude_sources` matched (globs resolved), sorted, at most 50. They were kept out of retrieval: never cited and never shown to the model as a rule or as background. (at most 50 items) |
+| `warnings` | list of string |  | Problems with the request that did not stop the verdict, e.g. a `context_scopes` entry with no documents (no background from it) or an unknown `scopes` entry (that one also escalates). |
 
 ## Citation
 

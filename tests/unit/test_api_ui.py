@@ -91,6 +91,14 @@ async def test_badge_shows_offline_fallback_note() -> None:
     assert "budget" not in render_badge(verdict, "heuristic")
 
 
+async def test_badge_shows_request_warnings_escaped() -> None:
+    verdict = await FakeEngine().evaluate(WorkItemContext(title="approve it", question="q"))
+    assert "Request warning" not in render_badge(verdict)
+    warned = verdict.model_copy(update={"warnings": ["unknown context scope(s): <b>x</b>"]})
+    badge = render_badge(warned)
+    assert "Request warning:" in badge and "&lt;b&gt;x&lt;/b&gt;" in badge and "<b>x</b>" not in badge
+
+
 def test_gate_summary_drops_the_repeated_reasoning() -> None:
     reason = "model requested escalation: Long reasoning; with a semicolon; risk level HIGH"
     assert gate_summary("risk level HIGH") == "risk level HIGH"

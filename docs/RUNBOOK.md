@@ -164,6 +164,12 @@ positive (ordinary text matching a marker) is fixed in `app/core/injection.py` w
 design: a human reviews every change to `AGENTS.md`, prompts, skills or agent configs. To change which paths
 count, edit `AGENT_TOOLING_PATHS` in `app/core/diff.py`.
 
+### No background although `context_scopes` is set
+The verdict's `warnings` names the cause: an unknown context scope (a typo, or the folder was never
+indexed), or a scope whose documents are all rules (mark them `authority: context` or list the folder in
+`KNOWLEDGE_CONTEXT_SCOPES`, then `verdict reindex`). `GET /api/v1/knowledge/scopes` shows the counts
+per layer.
+
 ### Unexpected approvals
 Treat this as a safety incident. Set `MIN_CONFIDENCE=0.95` (approves almost nothing), or have callers switch
 to shadow mode. Add the case to `tests/evals/golden.json`, fix it, and prove the fix with the eval gate.

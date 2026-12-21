@@ -259,6 +259,11 @@ class VerdictResult(BaseModel):
         f"sorted, at most {MAX_EXCLUDED_LISTED}. They were kept out of retrieval: never cited and never "
         "shown to the model as a rule or as background.",
     )
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="Problems with the request that did not stop the verdict, e.g. a `context_scopes` entry "
+        "with no documents (no background from it) or an unknown `scopes` entry (that one also escalates).",
+    )
 
     def option_at(self, index: int | None) -> str | None:
         """The request option at a 0-based `index` (None for None). ValueError when it is out of range."""

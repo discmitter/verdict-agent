@@ -1749,6 +1749,14 @@
             "maxItems": 50,
             "title": "Excluded Sources",
             "description": "Knowledge-base documents the request's `exclude_sources` matched (globs resolved), sorted, at most 50. They were kept out of retrieval: never cited and never shown to the model as a rule or as background."
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "description": "Problems with the request that did not stop the verdict, e.g. a `context_scopes` entry with no documents (no background from it) or an unknown `scopes` entry (that one also escalates)."
           }
         },
         "type": "object",

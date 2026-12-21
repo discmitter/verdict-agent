@@ -89,6 +89,7 @@ budget is spent, the verdict is ESCALATED with the cause in `escalation_reason`.
 | `redactions`, `injection_detected` | Security signals |
 | `context_truncated_at` | Set when your `context` was longer than the prompt limit |
 | `excluded_sources` | The documents your `exclude_sources` patterns matched: kept out of retrieval, never cited |
+| `warnings` | Problems with the request that did not stop the verdict: a `context_scopes` entry with no documents, or one holding only rules (no background from it), and an unknown `scopes` entry (that one also escalates) |
 
 Verdicts are stored. The UI's **Stats** tab lists the 50 most recent, each with its per-node trace, and
 sums up decisions, latency, cost and agreement. `GET /api/v1/verdicts/{id}` returns one, `GET /api/v1/verdicts?escalated_only=true`

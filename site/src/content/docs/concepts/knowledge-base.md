@@ -52,7 +52,12 @@ knowledge/
   it (`payments/`) and the company-wide root. It never sees `mobile/`: team rules sit on top of shared
   standards.
 - Several scopes (up to 10) give the union of what each one sees. No `scopes` means the whole base.
-- Names are folder paths, case-insensitive. A scope with no documents escalates the verdict.
+- Names are folder paths, case-insensitive. A scope with no documents escalates the verdict: a typo
+  must not answer from the other rules. A `context_scopes` entry with no documents, or with only rule
+  documents, does not escalate: there is simply no background from it, and the verdict says so in
+  `warnings` (and in the `retrieve_context` trace step), so a typo there is visible too.
+- A malformed name (`..`, a slash inside a segment, a leading dot) is rejected with a 422 before anything
+  runs, in `scopes` and `context_scopes` alike.
 - `GET /api/v1/knowledge/scopes` (MCP: `list_scopes`) lists the scopes with their document counts, split
   into `rules` and `context`. A scope with `rules: 0` holds only background: name it in `context_scopes`.
 - Scopes are about relevance, not access control: any API key can query any scope.
