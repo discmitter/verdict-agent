@@ -164,8 +164,10 @@ curl -s http://127.0.0.1:7860/healthz | jq .telemetry
 ## Image updates
 
 The backend images in `compose.yaml` are pinned to exact tags (MinIO, published only as `latest`, by digest).
-Dependabot's `docker-compose` ecosystem proposes updates weekly in one grouped PR. Review them like any
-other change: a backend's major version can change its authentication or ports (Phoenix 21 did).
+Dependabot's `docker-compose` ecosystem proposes minor and patch updates weekly in one grouped PR. Major
+versions are left out on purpose: they can change authentication or ports (Phoenix 21 did), data formats or
+volume layouts (Postgres 18 moved its data directory, which breaks the `langfuse` profile's volume mount).
+Take a major by hand, checked against the vendor's own compose file and release notes, in its own PR.
 
 <Aside title="Troubleshooting">
 No traces: check `telemetry.active` and allow ~5 s for a batch. Phoenix 401: authentication is on. MLflow

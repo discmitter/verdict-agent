@@ -13,6 +13,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Major versions of the self-hosted backends change data formats and volume layouts (postgres 18 moved
+    # PGDATA, so the langfuse profile's volume mount breaks; Langfuse pins its own supported majors). Take
+    # them deliberately, checked against the vendor's compose file, not in the weekly batch.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       compose-images:
         patterns: ["*"]
