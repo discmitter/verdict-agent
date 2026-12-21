@@ -15,14 +15,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.config import Settings
 from app.core.llm_retry import failure_label, rate_limit_hit, with_retries
 from app.core.logging import get_logger
 from app.core.pricing import cost_usd
 from app.core.telemetry import langfuse_callbacks
-from app.schemas import Citation, Decision, LimitHit, Mode, RiskLevel, Usage, merge_limits
+from app.schemas import Basis, Citation, Decision, LimitHit, Mode, RiskLevel, Usage, merge_limits, parse_basis
 
 log = get_logger(__name__)
 
@@ -59,6 +59,16 @@ class VerdictDraft(BaseModel):
     adr_markdown: str | None = Field(
         default=None, description="Optional ADR draft in Markdown when approving."
     )
+    basis: Basis | None = Field(
+        default=None,
+        description="direct: a cited rule addresses this situation explicitly. analogy: you extend a rule "
+        "to a case it does not name. none: no rule supports the decision. Informational only.",
+    )
+
+    @field_validator("basis", mode="before")
+    @classmethod
+    def _lenient_basis(cls, value: object) -> str | None:
+        return parse_basis(value)
 
 
 class MalformedOutputError(RuntimeError):

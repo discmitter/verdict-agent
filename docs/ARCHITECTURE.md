@@ -1005,6 +1005,31 @@ flowchart LR
 - **Trade-offs:** callers that relied on getting an ESCALATED verdict for a misconfigured `allowed_engines`
   now get a 422 and must handle it as an error. The remote CLI makes one extra short GET per invocation.
   The worst-case figure is computed from deadlines, so a queue in front of the server is not included.
+### ADR-A29: `basis` reports direct rules versus analogy, and never gates
+
+- **Context:** a rule register rarely names every situation. In a real run the model chose a direction the
+  register did not settle (`APPROVED`, MEDIUM risk, confidence 0.80), reasoning from a rule written for a
+  neighbouring case. The decision was sensible, but the caller could not tell it from one where a rule
+  addresses the case word for word. The obvious fix, lowering confidence or escalating when a rule is only
+  applied by analogy, would add yet another escalation path, and the product's value is that it decides:
+  every extra escalation removes a decision the caller could have used under its own policy.
+- **Decision:** a structured `basis` on `VerdictResult`: `direct` (a cited rule addresses this situation
+  explicitly), `analogy` (a rule is extended to a case it does not name) or `none` (no rule supports it).
+  The model reports it in `VerdictDraft` (the structured-output and CLI JSON schema); the prompt says it is
+  informational and must not change the decision or confidence. Parsing is lenient: any other value, or
+  none, is `null`, so a sloppy field never makes the output malformed. The heuristic reports `direct` when
+  it cites a rule and `none` otherwise. It is shown in the PR and escalation comments, the UI badge and Stats
+  table, the CLI summary and the MCP summary.
+- **Signal only:** the confidence gate never reads `basis`. A test runs every value through approved and
+  escalated cases and checks that decision, confidence, escalation reason and chosen option are unchanged.
+  The caller applies its own policy, e.g. a runner acting alone only on `APPROVED` + `direct` + LOW risk and
+  sending `analogy` to its review queue.
+- **Alternatives:** lowering confidence for `analogy` (moves verdicts across `MIN_CONFIDENCE` and escalates
+  them: the behaviour this ADR avoids); escalating directional decisions (same); inferring it from scores
+  (similarity says a rule is related, not that it names the case).
+- **Trade-offs:** `basis` is the model's self-report, as good as its reading of the rules. It is advisory,
+  like `confidence`, and earns trust through feedback: compare agreement for `direct` and `analogy`
+  verdicts once enough are recorded. Verdicts stored before this field read back as `null`.
 
 ## Quality gate
 

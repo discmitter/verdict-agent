@@ -66,6 +66,35 @@ outside your options are dropped.
  "chosen_option_index": 1, "chosen_option": "Use httpx.AsyncClient with a timeout"}
 ```
 
+## Basis: a rule that applies directly, or by analogy
+
+Every verdict says how its rules support the decision, in `basis`:
+
+| `basis` | Meaning |
+| --- | --- |
+| `direct` | A cited rule addresses this situation explicitly |
+| `analogy` | A rule is extended to a case it does not name |
+| `none` | No rule supports the decision (normally an escalation) |
+| `null` | Unknown: an internal error, or a verdict stored before the field existed |
+
+`basis` is a **signal, not a gate**. It never lowers confidence, never changes the decision and never
+causes an escalation: verdict-agent is meant to decide, and your integration decides how much autonomy to
+grant. For example, a runner that acts alone only on the safest verdicts:
+
+```python
+def may_act_alone(v: dict) -> bool:
+    return v["decision"] == "APPROVED" and v["risk_level"] == "LOW" and v.get("basis") == "direct"
+
+
+if may_act_alone(verdict):
+    apply(verdict["chosen_option_index"])
+else:
+    queue_for_review(verdict)  # analogy, MEDIUM risk, escalations: a human looks first
+```
+
+`basis` is the model's own report, like `confidence`. Record [feedback](/verdict-agent/concepts/feedback/)
+and compare agreement on `direct` and `analogy` verdicts before you rely on it.
+
 ## Why a verdict escalates
 
 The gate collects every reason that applies; `escalation_reason` lists them all, separated by `; `.

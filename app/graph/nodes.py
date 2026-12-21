@@ -594,6 +594,7 @@ class VerdictNodes:
             decision=draft.decision.value,
             chosen=draft.chosen_option,
             rejected=rejected,
+            basis=draft.basis,
             risk=draft.risk_level.value,
             confidence=draft.confidence,
             reasoning=draft.reasoning,
@@ -617,6 +618,7 @@ class VerdictNodes:
             "chosen_option_index": draft.chosen_option_index,
             "rejected_option_index": rejected_index,
             "rejected_option": rejected,
+            "basis": draft.basis,
             "confidence": draft.confidence,
             "risk_level": draft.risk_level,
             "reasoning": draft.reasoning,
@@ -656,11 +658,13 @@ class VerdictNodes:
             actions=actions,
             citations=citations,
             adr_writeback=self.settings.adr_writeback,
+            basis=draft.basis if draft else None,
         )
         outcome = {
             "decision": Decision.ESCALATED,
             "chosen_option": recommendation,
             "chosen_option_index": draft.chosen_option_index if draft else None,
+            "basis": draft.basis if draft else None,  # reported as given: the gate never reads it
             "confidence": confidence,
             "risk_level": risk,
             "reasoning": reasoning,

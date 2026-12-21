@@ -562,12 +562,13 @@ def _stats_tab(engine_factory: EngineFactory) -> tuple[Callable[..., Any], list[
             "model",
             "latency",
             "cost",
+            "basis",
             "feedback",
         ],
         label=f"Recent verdicts (newest {RECENT_VERDICTS}) · click a row to see how it decided",
         interactive=False,
         wrap=True,
-        column_widths=["9%", "10%", "23%", "11%", "8%", "6%", "11%", "7%", "7%", "8%"],
+        column_widths=["9%", "9%", "21%", "10%", "7%", "6%", "11%", "7%", "7%", "6%", "7%"],
         elem_classes=["va-table", "va-wide"],
     )
     with gr.Row(equal_height=True):

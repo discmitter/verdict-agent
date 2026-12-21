@@ -55,6 +55,18 @@ class RiskLevel(StrEnum):
     HIGH = "HIGH"
 
 
+Basis = Literal["direct", "analogy", "none"]
+BASIS_VALUES: tuple[str, ...] = ("direct", "analogy", "none")
+BASIS_LABELS = {"direct": "a rule applies directly", "analogy": "by analogy to a rule", "none": "no rule"}
+
+
+def parse_basis(value: object) -> str | None:
+    """A model's `basis`, case-insensitive; anything else (or missing) is None, never an error: the field is
+    a signal for the caller, so a sloppy value must not turn a verdict into malformed output."""
+    text = str(value).strip().lower() if value is not None else ""
+    return text if text in BASIS_VALUES else None
+
+
 class SourceRef(BaseModel):
     """Where the request came from (coding agent, repo, PR, task). Free-form, never trusted."""
 
@@ -320,6 +332,13 @@ class VerdictResult(BaseModel):
         description="Problems with the request that did not stop the verdict, e.g. a `context_scopes` entry "
         "with no documents (no background from it), or a `scopes` entry with no documents: the verdict is "
         "decided from the other scopes, and escalates only when none of the requested scopes exist.",
+    )
+    basis: Basis | None = Field(
+        default=None,
+        description="How the cited rules support the decision: `direct` (a rule addresses this situation "
+        "explicitly), `analogy` (a rule is extended to a case it does not name), `none` (no rule supports "
+        "it). A signal for the caller's own policy: it never changes the decision, confidence or gate. "
+        "Null when unknown (e.g. an internal error, or verdicts stored before the field).",
     )
 
     def option_at(self, index: int | None) -> str | None:

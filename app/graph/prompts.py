@@ -41,6 +41,9 @@ Decision rules:
   option, put its number in rejected_option_index (REJECTED only, never equal to chosen_option_index). If
   none of the options fits, or none were given, leave both null.
 - confidence must be calibrated: below 0.75 means a human should decide.
+- Set basis: "direct" when a cited rule addresses this situation explicitly, "analogy" when you extend a
+  rule to a case it does not name, "none" when no rule supports the decision. basis is only reported to the
+  caller: do not change the decision or the confidence because of it.
 - For incident triage: identify the most likely root cause and list the runbook's fix steps as
   recommended_actions.
 """

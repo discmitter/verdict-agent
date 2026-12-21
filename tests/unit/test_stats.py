@@ -153,7 +153,7 @@ def test_rows_show_feedback_and_cost_label() -> None:
     v = _verdict(Decision.APPROVED, 1_500, cost=0.0123, provider="google", model="gemini-flash")
     v.feedback = RecordedFeedback(outcome="agree")
     row = stats_rows([v])[0]
-    assert row[3:] == ["APPROVED", "LOW", "80%", "Gemini Flash", "1.5 s", "$0.0123", "agree"]
+    assert row[3:] == ["APPROVED", "LOW", "80%", "Gemini Flash", "1.5 s", "$0.0123", "—", "agree"]
 
 
 async def test_stats_tab_loads_the_summary_table_and_a_verdicts_trace() -> None:

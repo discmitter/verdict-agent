@@ -7,7 +7,7 @@ from pathlib import Path
 from string import Template
 
 from app.rag.chunker import front_matter
-from app.schemas import Citation, EscalationResolution, VerdictResult
+from app.schemas import BASIS_LABELS, Citation, EscalationResolution, VerdictResult
 
 ADR_TEMPLATE_MAX_BYTES = 64_000
 
@@ -31,12 +31,14 @@ def pr_comment(
     actions: list[str],
     citations: list[Citation],
     rejected: str | None = None,
+    basis: str | None = None,
 ) -> str:
     option = ""
     if rejected:
         option += f" · **Rejected:** {rejected}"
     if chosen:
         option += f" · **{'Instead' if decision == 'REJECTED' else 'Option'}:** {chosen}"
+    option += f" · **Basis:** {BASIS_LABELS.get(basis, basis)}" if basis else ""
     return (
         f"### verdict-agent: {decision}\n\n"
         f"**Risk:** {risk} · **Confidence:** {confidence:.2f}{option}\n\n"
@@ -57,6 +59,7 @@ def escalation_comment(
     actions: list[str],
     citations: list[Citation],
     adr_writeback: bool = True,
+    basis: str | None = None,
 ) -> str:
     if options:
         opts = "\n".join(
@@ -66,10 +69,11 @@ def escalation_comment(
         opts = "_No options were provided; the agent's recommendation is below._"
     rec = recommendation or "No safe recommendation: needs a human ruling."
     stored = "stored as an ADR" if adr_writeback else "recorded on the verdict"
+    basis_note = f" · **Basis:** {BASIS_LABELS.get(basis, basis)}" if basis else ""
     return (
         "### verdict-agent: ESCALATED — human decision required\n\n"
         f"**Why escalated:** {reason}\n\n"
-        f"**Risk:** {risk} · **Confidence:** {confidence:.2f}\n\n"
+        f"**Risk:** {risk} · **Confidence:** {confidence:.2f}{basis_note}\n\n"
         f"#### Options\n{opts}\n\n"
         f"#### Recommendation\n{rec}\n\n{reasoning}\n\n"
         f"#### Suggested next steps\n{_bullets(actions)}\n\n"

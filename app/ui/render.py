@@ -12,6 +12,7 @@ import gradio as gr
 
 from app.core.scopes import scope_tree
 from app.schemas import (
+    BASIS_LABELS,
     AgreementStats,
     Citation,
     Decision,
@@ -148,6 +149,8 @@ def render_badge(v: VerdictResult, configured_provider: str | None = None) -> st
     if v.chosen_option:
         label = "Instead" if v.decision == Decision.REJECTED else "Chosen option"
         notes.append(("", f"<strong>{label}:</strong> {html.escape(v.chosen_option)}"))
+    if v.basis:
+        notes.append(("", f"<strong>Basis:</strong> {html.escape(BASIS_LABELS.get(v.basis, v.basis))}"))
     if v.escalation_reason:
         notes.append(("", f"<strong>Why a human:</strong> {html.escape(gate_summary(v.escalation_reason))}"))
     if v.injection_detected:
@@ -466,6 +469,7 @@ def stats_rows(verdicts: list[VerdictResult]) -> list[list[Any]]:
             friendly_model(v.usage.provider, v.usage.model),
             format_latency(v.latency_ms),
             v.usage.cost_label(),
+            v.basis or "—",
             v.feedback.outcome if v.feedback else "—",
         ]
         for v in verdicts
