@@ -501,6 +501,16 @@ flowchart LR
   its read-only tools (search, dependency policy, runbook, diff stats) to the CLI over MCP and get a real
   tool loop back. It must never expose `request_verdict`: a CLI asking verdict-agent for a verdict while
   deciding one would recurse.
+- **Amendment (2026-12-22): Copilot reads the whole request from stdin.** Found in a real integration:
+  Copilot CLI (1.0.x) runs its agent loop on the `-p/--prompt` text and drops piped stdin, so with
+  `--prompt <instruction>` the model never saw the request and every verdict escalated as malformed output
+  (the model answered "No request was provided on standard input."). The engine now passes no `--prompt`:
+  without it, piped stdin is the prompt and the process exits after the answer. The short instruction goes
+  first on stdin (`CliEngine.stdin()`), so the request still never shows in process listings. An `ARGS`
+  override that still carries `--prompt` loses it with a `cli_engine_args_dropped` warning, because it
+  could only ever produce malformed verdicts. Gemini CLI documents `--prompt` as appended to stdin and
+  Codex reads `-` from stdin, so they stay as they are. An opt-in test (`VERDICT_REAL_CLI_TESTS=copilot`)
+  runs the installed CLI end to end; Copilot 1.0.129 is now verified that way, not only against `--help`.
 
 ### ADR-A15: Durable idempotency in the verdicts SQLite database
 

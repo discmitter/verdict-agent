@@ -117,6 +117,13 @@ engines that failed even when the verdict was answered, so a CLI that keeps fail
   (ADR-A31): `usage.output_retries = 1` and `llm_malformed_output` in the log with `attempt=1`. A rising
   share of verdicts with `output_retries` means the model or its alias changed; escalations as
   `malformed model output: … after 2 attempts` follow.
+- **Every Copilot verdict is malformed and the model says "No request was provided on standard input."**:
+  the engine ran Copilot CLI with `-p/--prompt`, which makes Copilot drop the request piped on stdin. The
+  default flags no longer pass it (ADR-A14 amendment); a `CLI_ENGINE_SETTINGS__COPILOT__ARGS` override that
+  still does loses it with a `cli_engine_args_dropped` warning in the log. Remove `--prompt` from the
+  override to silence the warning. To check a CLI end to end on the server's account, run
+  `VERDICT_REAL_CLI_TESTS=copilot uv run pytest tests/unit/test_cli_engines_real.py` (one short request on
+  the plan; `VERDICT_REAL_CLI_MODEL=auto` when the CLI's default model is unavailable).
 - **CLI not found** (`no CLI engine is available: claude not installed`, `cli_engine_not_found` in the
   `select_model` step and the log, which names the command): the CLI is not on the server's `PATH`. Install
   it or set `CLI_ENGINE_SETTINGS__<ENGINE>__COMMAND` to its full path.

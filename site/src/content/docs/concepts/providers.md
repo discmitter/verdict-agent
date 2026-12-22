@@ -56,6 +56,12 @@ CLI_ENGINE_SETTINGS__CLAUDE__EFFORT=low
 - The CLI must be installed and logged in for the user verdict-agent runs as.
 - A CLI gets its knowledge-base context up front (no tool-calling investigate step) and must return one
   JSON verdict. A reply that is not valid is retried once, then escalated as malformed output.
+- The request always goes over stdin, never the command line, so it does not show in process listings.
+  Copilot CLI gets no `--prompt` at all: with it, Copilot ignores piped stdin and the model never sees the
+  request. Overriding `CLI_ENGINE_SETTINGS__COPILOT__ARGS` with `--prompt` in the list has no effect; the
+  flag is removed with a warning.
+- `VERDICT_REAL_CLI_TESTS=copilot,claude uv run pytest tests/unit/test_cli_engines_real.py` checks that the
+  installed CLIs answer with a valid verdict on the server's account (one short request each).
 - **Keep client timeouts above `CLI_DEADLINE_S`.** The `verdict` CLI and the MCP server wait 400 s by
   default; set `--max-time` in curl accordingly.
 

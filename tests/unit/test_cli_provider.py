@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from app.core.cli_engines import (
+    INSTRUCTION,
     ClaudeCodeEngine,
     CodexCliEngine,
     CopilotCliEngine,
@@ -361,6 +362,34 @@ def test_engine_argv_carries_model_effort_and_no_prompt() -> None:
     assert copilot[-2:] == ["--reasoning-effort", "medium"] and "--deny-tool=shell" in copilot
     gemini = GeminiCliEngine(CliEngineSettings(args=["--custom"], model="flash")).argv("gemini", schema)
     assert gemini == ["gemini", "--custom", "--model", "flash"]  # `args` replaces the default flags
+
+
+def test_copilot_reads_the_whole_request_from_stdin() -> None:
+    # With -p/--prompt, Copilot CLI drops piped stdin and the model never sees the request.
+    copilot = CopilotCliEngine()
+    argv = copilot.argv("copilot", VerdictDraft.model_json_schema())
+    assert "-p" not in argv and "--prompt" not in argv and not any(a.startswith("--prompt=") for a in argv)
+    stdin = copilot.stdin("the redacted request")
+    assert stdin.startswith(INSTRUCTION) and stdin.endswith("the redacted request")
+    assert ClaudeCodeEngine().stdin("the redacted request") == "the redacted request"
+
+
+def test_copilot_args_override_loses_a_stale_prompt_flag() -> None:
+    old = ["--prompt", "Answer on stdin", "--silent", "-p", "x", "--prompt=y", "--deny-tool=shell"]
+    copilot = CopilotCliEngine(CliEngineSettings(args=old))
+    assert copilot.args == ["--silent", "--deny-tool=shell"]
+
+
+async def test_copilot_engine_sends_instruction_and_request_on_stdin(
+    settings_factory: Callable[..., Settings],
+) -> None:
+    runner = FakeRunner(GOOD)
+    engine = cli_engine(settings_factory, runner, engine=CopilotCliEngine(INSTALLED))
+    v = await engine.evaluate(TENACITY)
+    assert v.decision == Decision.APPROVED and v.usage.engine == "copilot"
+    call = runner.calls[0]
+    assert "--prompt" not in call["argv"] and "-p" not in call["argv"]
+    assert call["stdin"].startswith(INSTRUCTION) and "<untrusted_context>" in call["stdin"]
 
 
 def test_compact_schema_is_small_and_self_contained() -> None:
