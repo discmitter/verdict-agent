@@ -157,6 +157,7 @@ def add_usage(a: Usage, b: Usage) -> Usage:
         billing=max(a.billing, b.billing, key=_BILLING_RANK.__getitem__),
         engine=b.engine or a.engine,
         limit_reached=merge_limits(a.limit_reached, b.limit_reached),
+        engine_failures=[*a.engine_failures, *b.engine_failures],
     )
 
 
