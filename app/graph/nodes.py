@@ -60,7 +60,7 @@ class GraphState(TypedDict, total=False):
     context_truncated_at: int | None  # set when the prompt gets only a prefix of the context
     options: list[str]
     scopes: list[str]  # knowledge scopes to answer from; empty = whole knowledge base
-    unknown_scopes: list[str]  # requested scopes with no documents: a typo must not answer from elsewhere
+    unknown_scopes: list[str]  # only when no requested scope exists: a typo must not answer from elsewhere
     warnings: list[str]  # request problems that did not stop the verdict, returned to the caller
     excluded_sources: list[str]  # documents matching the request's exclude_sources: never cited
     redactions: dict[str, int]
@@ -321,10 +321,18 @@ class VerdictNodes:
         scopes = state.get("scopes", [])
         context_scopes = state["ctx"].context_scopes
         # Embedding (ONNX) + Qdrant are blocking: keep them off the event loop.
-        unknown = [s for s in scopes if not await asyncio.to_thread(self.store.scope_exists, s)]
+        missing = [s for s in scopes if not await asyncio.to_thread(self.store.scope_exists, s)]
+        known = [s for s in scopes if s not in missing]
         warnings = await self._context_scope_warnings(context_scopes)
+        # Only a request where no scope exists escalates; otherwise decide from the scopes that exist.
+        unknown = missing if not known else []
         if unknown:
             warnings.insert(0, f"unknown knowledge scope(s): {', '.join(unknown)} (the verdict escalates)")
+        elif missing:
+            warnings.insert(
+                0, f"unknown knowledge scope(s): {', '.join(missing)} (decided from {', '.join(known)} only)"
+            )
+            scopes = known
         excluded = await asyncio.to_thread(self.store.matching_sources, state["ctx"].exclude_sources)
         # Two searches with their own limits: a large context layer cannot push the rules out of the top-k.
         rules = [
@@ -372,6 +380,7 @@ class VerdictNodes:
         return {
             "citations": citations,
             "unknown_scopes": unknown,
+            "scopes": scopes,  # without the missing ones, so the investigate tools search the same scopes
             "warnings": warnings,
             "excluded_sources": excluded,
             "background": context_used,
@@ -381,7 +390,7 @@ class VerdictNodes:
             + (f"; unknown scope(s): {', '.join(unknown)}" if unknown else "")
             + (f"; {len(context_used)} context passage(s)" if context_scopes else "")
             + (f"; excluded {len(excluded)} document(s): {_shorten_list(excluded)}" if excluded else "")
-            + "".join(f"; warning: {w}" for w in warnings if not w.startswith("unknown knowledge scope"))
+            + "".join(f"; warning: {w}" for w in warnings[1 if unknown else 0 :])
             + (f"; upfront: {_tool_names(tools['tool_results'])}" if upfront else ""),
         }
 

@@ -262,7 +262,8 @@ class VerdictResult(BaseModel):
     warnings: list[str] = Field(
         default_factory=list,
         description="Problems with the request that did not stop the verdict, e.g. a `context_scopes` entry "
-        "with no documents (no background from it) or an unknown `scopes` entry (that one also escalates).",
+        "with no documents (no background from it), or a `scopes` entry with no documents: the verdict is "
+        "decided from the other scopes, and escalates only when none of the requested scopes exist.",
     )
 
     def option_at(self, index: int | None) -> str | None:

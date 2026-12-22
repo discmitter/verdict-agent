@@ -367,6 +367,15 @@ async def test_unknown_scope_escalates_instead_of_answering_from_elsewhere(
     assert v.escalation_reason and "unknown knowledge scope(s): paymnets" in v.escalation_reason
 
 
+async def test_partly_unknown_scopes_decide_from_the_known_ones(engine: GraphVerdictEngine) -> None:
+    v = await engine.evaluate(TENACITY.model_copy(update={"scopes": ["payments", "paymnets"]}))
+    assert not (v.escalation_reason and "unknown knowledge scope" in v.escalation_reason)
+    assert any("unknown knowledge scope(s): paymnets (decided from payments only)" in w for w in v.warnings)
+    assert v.citations
+    retrieve = next(step for step in v.trace if step.node == "retrieve_context")
+    assert "paymnets" in (retrieve.detail or "")
+
+
 async def test_human_ruling_lands_in_the_scope_it_was_asked_in(engine: GraphVerdictEngine) -> None:
     v = await engine.evaluate(BREAKING.model_copy(update={"scopes": ["payments"]}))
     assert v.decision == Decision.ESCALATED
