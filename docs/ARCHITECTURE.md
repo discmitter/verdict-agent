@@ -1107,9 +1107,9 @@ flowchart LR
 - **Decision:** two layers, both always on.
   - **Engine flags,** added even when `args` replaces an engine's defaults (`guard_args()`): Claude Code
     gets `--settings {"disableAllHooks":true}` (user and plugin hooks off; tools, MCP and skills were
-    already off). Copilot CLI gets `--disable-mcp-server verdict --disable-mcp-server verdict-agent`, the
-    names our docs register the MCP server under. With shell and write tools denied, a skill alone cannot
-    reach verdict-agent either.
+    already off). Copilot CLI gets `--disable-mcp-server verdict --disable-mcp-server verdict-agent`: the
+    docs and the APM package register the server as `verdict-agent`, and `verdict` is the name earlier
+    docs used. With shell and write tools denied, a skill alone cannot reach verdict-agent either.
   - **A marker in the environment:** every engine process gets `VERDICT_ENGINE_CALL=1`
     (`app/core/recursion.py`). Child processes inherit it: hook commands, stdio MCP servers (Copilot
     documents that they inherit its environment) and shell commands. `verdict evaluate` (local or

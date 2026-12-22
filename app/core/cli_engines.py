@@ -37,7 +37,8 @@ SERVICE_SECRETS = (
     "ANTHROPIC_API_KEY",
     "GOOGLE_API_KEY",
 )
-# MCP server names verdict-agent's own docs register it under; engines that can disable one by name do.
+# MCP server names verdict-agent is registered under (docs: `verdict-agent`; `verdict` in earlier docs);
+# engines that can disable one by name do.
 MCP_SERVER_NAMES = ("verdict", "verdict-agent")
 # Short, fixed and free of shell metacharacters: on Windows the npm shims run through cmd.exe.
 INSTRUCTION = "Answer the request on standard input with the JSON object only."

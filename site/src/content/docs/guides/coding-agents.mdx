@@ -33,14 +33,14 @@ The shell fills in the key once; Claude Code stores it in your user config (`~/.
 repository.
 
 ```bash
-claude mcp add verdict -e VERDICT_API_KEY="$VERDICT_API_KEY" \
+claude mcp add verdict-agent -e VERDICT_API_KEY="$VERDICT_API_KEY" \
   -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url http://127.0.0.1:7860
 ```
 
 Local mode, on the repository's own docs:
 
 ```bash
-claude mcp add verdict -e KNOWLEDGE_DIR=docs/adr -e DATA_DIR=:memory: -e QDRANT_PATH=:memory: \
+claude mcp add verdict-agent -e KNOWLEDGE_DIR=docs/adr -e DATA_DIR=:memory: -e QDRANT_PATH=:memory: \
   -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp
 ```
 </TabItem>
@@ -49,7 +49,7 @@ claude mcp add verdict -e KNOWLEDGE_DIR=docs/adr -e DATA_DIR=:memory: -e QDRANT_
 your shell.
 
 ```toml
-[mcp_servers.verdict]
+[mcp_servers.verdict-agent]
 command = "uvx"
 args = ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
         "--url", "http://127.0.0.1:7860"]
@@ -62,7 +62,7 @@ env_vars = ["VERDICT_API_KEY"]
 ```json
 {
   "mcpServers": {
-    "verdict": {
+    "verdict-agent": {
       "command": "uvx",
       "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
                "--url", "http://127.0.0.1:7860"],
@@ -79,7 +79,7 @@ env_vars = ["VERDICT_API_KEY"]
 ```json
 {
   "mcpServers": {
-    "verdict": {
+    "verdict-agent": {
       "command": "uvx",
       "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
                "--url", "http://127.0.0.1:7860"],
@@ -97,7 +97,7 @@ here, and only in this file in your home directory, never in a workspace config 
 ```json
 {
   "mcpServers": {
-    "verdict": {
+    "verdict-agent": {
       "command": "uvx",
       "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
                "--url", "http://127.0.0.1:7860"],
@@ -119,8 +119,8 @@ default (`VERDICT_CLIENT_TIMEOUT_S`), and agents have their own tool-call limit 
 </Aside>
 
 <Aside type="note" title="Recursion guard">
-Keep the server name `verdict` (or `verdict-agent`). When verdict-agent itself runs on coding-agent CLIs
-(`LLM_PROVIDER=cli`), its Copilot engine turns off MCP servers with those names, and every engine sets
+Keep the server name `verdict-agent` (the older `verdict` works too). When verdict-agent itself runs on
+coding-agent CLIs (`LLM_PROVIDER=cli`), its Copilot engine turns off MCP servers with either name, and every engine sets
 `VERDICT_ENGINE_CALL=1`, so `request_verdict`, `record_feedback`, `verdict evaluate` and hooks refuse to
 start a verdict from inside a verdict. See [Recursion guard](/verdict-agent/concepts/providers/#recursion-guard).
 </Aside>

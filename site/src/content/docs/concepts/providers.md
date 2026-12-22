@@ -148,8 +148,9 @@ is one of them, a verdict could start another verdict. Two layers stop that
   `request_verdict` and `record_feedback` refuse when it is set (exit 3, or a tool error) and send nothing.
   `search_knowledge` and `list_scopes` still work: they run no model.
 
-Register the MCP server as `verdict` or `verdict-agent` (as in the
-[coding-agents guide](/verdict-agent/guides/coding-agents/)) so Copilot does not start it at all.
+Register the MCP server as `verdict-agent` (as in the
+[coding-agents guide](/verdict-agent/guides/coding-agents/)); the older name `verdict` is covered too. Copilot
+then does not start it at all.
 
 ## Picking a model for production use
 

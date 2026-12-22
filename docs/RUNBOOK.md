@@ -126,7 +126,7 @@ engines that failed even when the verdict was answered, so a CLI that keeps fail
 - **`refused: called from inside a verdict-agent CLI engine`** (exit 3 from `verdict`, or an MCP tool
   error): the recursion guard (ADR-A32) did its job. A hook, skill or MCP server in the engine user's own
   configuration tried to ask verdict-agent from inside a verdict. Nothing to fix on the server; to stop the
-  attempts, register the MCP server as `verdict` or `verdict-agent`, or leave it out of that user's CLI
+  attempts, register the MCP server as `verdict-agent` (or `verdict`), or leave it out of that user's CLI
   config. Seen in a normal shell, `VERDICT_ENGINE_CALL` was exported by hand: unset it.
 
 ### Cold start after scale to zero

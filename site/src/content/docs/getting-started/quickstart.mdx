@@ -112,7 +112,7 @@ import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
    </TabItem>
    <TabItem label="MCP (Claude Code)">
    ```bash
-   claude mcp add verdict -e VERDICT_API_KEY="$VERDICT_API_KEY" \
+   claude mcp add verdict-agent -e VERDICT_API_KEY="$VERDICT_API_KEY" \
      -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url http://127.0.0.1:7860
    ```
    Then ask Claude Code something like *"Should the webhook client use tenacity for retries? Ask
