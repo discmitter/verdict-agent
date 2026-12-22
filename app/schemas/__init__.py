@@ -247,6 +247,14 @@ class Usage(BaseModel):
         "question to the next allowed engine. Usage limits are in `limit_reached`, not here.",
     )
 
+    def model_id(self) -> str:
+        """`cli/claude` for a CLI engine, else the provider: who actually answered."""
+        return f"{self.provider}/{self.engine}" if self.provider == "cli" and self.engine else self.provider
+
+    def engine_events(self) -> list[str]:
+        """Limits hit and engines that failed during this verdict, one short line each (never raw output)."""
+        return [hit.message for hit in self.limit_reached] + self.engine_failures
+
     def cost_label(self) -> str:
         """`$0.0123`, or `subscription` when nothing was metered and a plan paid for the call."""
         if self.billing == "subscription" and self.cost_usd == 0:

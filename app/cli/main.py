@@ -182,8 +182,10 @@ def _evaluate_remote(
 def _summary(v: VerdictResult) -> str:
     lines = [
         f"{v.decision.value}  confidence={v.confidence:.2f}  risk={v.risk_level.value}  "
-        f"cost={v.usage.cost_label()}  latency={v.latency_ms:.0f}ms  provider={v.usage.provider}  id={v.id}",
+        f"cost={v.usage.cost_label()}  latency={v.latency_ms:.0f}ms  "
+        f"provider={v.usage.model_id()}  id={v.id}",
     ]
+    lines += [f"engine: {event}" for event in v.usage.engine_events()]
     if v.rejected_option:
         lines.append(f"rejected [{v.rejected_option_index}]: {v.rejected_option}")
     if v.chosen_option:
