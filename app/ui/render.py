@@ -152,6 +152,8 @@ def render_badge(v: VerdictResult, configured_provider: str | None = None) -> st
         notes.append(
             ("warn", f"<strong>Context truncated:</strong> the model saw the first {shown} characters.")
         )
+    for warning in v.warnings:
+        notes.append(("warn", f"<strong>Request warning:</strong> {html.escape(warning)}"))
     notes_html = "".join(f'<div class="note {css}">{text}</div>' for css, text in notes)
     return _stamp(v.decision.value.lower(), v.decision.value, f'<div class="meta">{meta}</div>', notes_html)
 

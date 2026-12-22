@@ -299,8 +299,10 @@ flowchart LR
 - **Decision:** a document's scope is its folder in the knowledge base. Each chunk stores `scope` and
   `scope_tree` (the folder and its parents), and a request's `scopes` become one Qdrant filter: the scope and
   everything below it, plus the folders above it up to the company-wide root. No scopes means no filter.
-  A requested scope with no documents escalates, because answering from the rest of the base would look
-  grounded while using the wrong team's rules.
+  When none of the requested scopes has documents, the verdict escalates, because answering from the rest of
+  the base would look grounded while using the wrong team's rules. When only some are missing, it is decided
+  from the scopes that exist (the missing ones are dropped, never widened to the root) and `warnings` names
+  the missing ones: one stale scope in a caller's list should not cost every verdict its decision.
 - **Alternatives:** a collection per team (no shared standards without duplicating them, and N indexes to run),
   or tags in front matter (every author has to remember them, and nothing shows when they are missing).
   Folders already exist in Obsidian vaults, docs repos and monorepos, so there is nothing to configure.

@@ -61,7 +61,7 @@ The gate collects every reason that applies; `escalation_reason` lists them all,
 | `no basis for the question: the model cited only rules matched through the context` | The question matched rules, but the model based its decision only on others that the context led to |
 | `prompt-injection markers detected: ...` | Text in the input tries to instruct the model |
 | `changes agent instructions or tooling: ...` | The diff touches `AGENTS.md`, `CLAUDE.md`, prompts, skills, MCP configs and the like: a human reviews those |
-| `unknown knowledge scope(s): ...` | A requested scope has no documents (a typo never answers from another team's rules) |
+| `unknown knowledge scope(s): ...` | None of the requested scopes has documents (a typo never answers from another team's rules) |
 | `malformed model output` | The model did not return a valid verdict |
 | `decided by the offline heuristic model ..., which may only escalate` | The heuristic answered (no key, outage, spent budget) and `HEURISTIC_MAY_RESOLVE` is off |
 
@@ -89,6 +89,7 @@ budget is spent, the verdict is ESCALATED with the cause in `escalation_reason`.
 | `redactions`, `injection_detected` | Security signals |
 | `context_truncated_at` | Set when your `context` was longer than the prompt limit |
 | `excluded_sources` | The documents your `exclude_sources` patterns matched: kept out of retrieval, never cited |
+| `warnings` | Problems with the request that did not stop the verdict: a `context_scopes` entry with no documents, or one holding only rules (no background from it), and a `scopes` entry with no documents (decided from the other scopes; escalates only when none exist) |
 
 Verdicts are stored. The UI's **Stats** tab lists the 50 most recent, each with its per-node trace, and
 sums up decisions, latency, cost and agreement. `GET /api/v1/verdicts/{id}` returns one, `GET /api/v1/verdicts?escalated_only=true`

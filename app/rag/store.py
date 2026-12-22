@@ -621,11 +621,15 @@ class KnowledgeStore:
             return []
         return [s for s in self.list_documents() if is_excluded(s, patterns)]
 
-    def scope_exists(self, scope: str) -> bool:
-        """True when at least one document lives in `scope` or below it."""
+    def scope_exists(self, scope: str, layer: Authority | None = None) -> bool:
+        """True when at least one document lives in `scope` or below it (of `layer`, when given)."""
         condition = qm.FieldCondition(key="scope_tree", match=qm.MatchValue(value=scope))
+        background = qm.FieldCondition(key="authority", match=qm.MatchValue(value="context"))
+        must: list[qm.Condition] = [condition, *([background] if layer == "context" else [])]
+        must_not: list[qm.Condition] = [background] if layer == "rule" else []
+        count_filter = qm.Filter(must=must, must_not=must_not or None)
         with self._lock:
-            return self._client.count(self.collection, count_filter=qm.Filter(must=[condition])).count > 0
+            return self._client.count(self.collection, count_filter=count_filter).count > 0
 
     def document_stats(self) -> list[DocumentStats]:
         """Per-document title, kind, section/chunk/word counts from one scroll over the stored payloads."""

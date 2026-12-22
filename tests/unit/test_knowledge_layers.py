@@ -235,6 +235,49 @@ async def test_large_context_layer_does_not_displace_the_rule(
     assert 0 < len(v.context_used) <= 4 and all(c.source.startswith("proj/reviews/") for c in v.context_used)
 
 
+# ---------------------------------------------------------------- request warnings
+
+
+def test_scope_exists_can_ask_for_one_layer() -> None:
+    store = _store(context_scopes=("proj/prs",))
+    store.ingest({"proj/prs/pr-1.md": "# PR 1\n\nContext.", "proj/rules/r1.md": "# Rule\n\nA rule."})
+    assert store.scope_exists("proj/prs", "context") and not store.scope_exists("proj/prs", "rule")
+    assert store.scope_exists("proj/rules", "rule") and not store.scope_exists("proj/rules", "context")
+    assert store.scope_exists("proj", "context") and store.scope_exists("proj", "rule")
+
+
+async def test_unknown_context_scope_is_a_warning_not_an_escalation(layered: GraphVerdictEngine) -> None:
+    v = await layered.evaluate(TENACITY.model_copy(update={"context_scopes": ["proj/prz"]}))
+    assert v.decision == Decision.APPROVED  # a typo in the background never blocks the decision
+    assert v.context_used == []
+    assert v.warnings == ["unknown context scope(s): proj/prz (no background from them)"]
+    detail = next(s.detail for s in v.trace if s.node == "retrieve_context")
+    assert "warning: unknown context scope(s): proj/prz" in detail
+
+
+async def test_context_scope_holding_only_rules_is_reported(layered: GraphVerdictEngine) -> None:
+    layered.ingest_markdown({"team/register/D-1.md": "# D-1\n\nRetries use tenacity."})
+    v = await layered.evaluate(TENACITY.model_copy(update={"context_scopes": ["team/register"]}))
+    assert v.decision == Decision.APPROVED
+    assert len(v.warnings) == 1 and "without context documents: team/register" in v.warnings[0]
+
+
+async def test_known_context_scope_gives_no_warning(layered: GraphVerdictEngine) -> None:
+    v = await layered.evaluate(TENACITY.model_copy(update={"context_scopes": ["proj"]}))
+    assert v.warnings == [] and v.context_used
+
+
+async def test_unknown_scope_is_also_listed_as_a_warning(layered: GraphVerdictEngine) -> None:
+    v = await layered.evaluate(TENACITY.model_copy(update={"scopes": ["paymnets"]}))
+    assert v.decision == Decision.ESCALATED  # unchanged: a typo must not answer from other rules
+    assert v.warnings == ["unknown knowledge scope(s): paymnets (the verdict escalates)"]
+
+
+def test_malformed_context_scope_is_rejected_at_the_boundary() -> None:
+    with pytest.raises(ValueError, match="invalid scope segment"):
+        WorkItemContext(title="t", question="q", context_scopes=["proj/../etc"])
+
+
 # ---------------------------------------------------------------- prompt
 
 
