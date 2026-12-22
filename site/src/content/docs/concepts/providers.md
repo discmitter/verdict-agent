@@ -133,6 +133,24 @@ for hit in verdict["usage"]["limit_reached"]:
 A clock time without a zone ("resets 3pm") is the CLI machine's local time, which the server cannot know,
 so `resets_at` stays `null` there; the limit is still listed.
 
+### Recursion guard
+
+A CLI engine is your own coding agent, so it can load your hooks, skills and MCP servers. If verdict-agent
+is one of them, a verdict could start another verdict. Two layers stop that
+([ADR-A32](/verdict-agent/architecture/decisions/)):
+
+- **Engine flags.** Claude Code runs with no tools, no MCP servers, no skills and
+  `--settings {"disableAllHooks":true}`. Copilot CLI runs with shell and write tools denied and
+  `--disable-mcp-server verdict --disable-mcp-server verdict-agent`. These flags are added even when you
+  replace an engine's `args`.
+- **`VERDICT_ENGINE_CALL=1`.** Every engine process gets this variable, and whatever it starts inherits it:
+  hook commands, stdio MCP servers, shell commands. `verdict evaluate`, `verdict feedback` and the MCP tools
+  `request_verdict` and `record_feedback` refuse when it is set (exit 3, or a tool error) and send nothing.
+  `search_knowledge` and `list_scopes` still work: they run no model.
+
+Register the MCP server as `verdict` or `verdict-agent` (as in the
+[coding-agents guide](/verdict-agent/guides/coding-agents/)) so Copilot does not start it at all.
+
 ## Picking a model for production use
 
 - Use an API provider with a spend limit set in the provider's console, and keep `DAILY_BUDGET_USD` as the

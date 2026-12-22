@@ -118,6 +118,13 @@ default (`VERDICT_CLIENT_TIMEOUT_S`), and agents have their own tool-call limit 
 `MCP_TOOL_TIMEOUT` in milliseconds). Raise both when verdicts are slow.
 </Aside>
 
+<Aside type="note" title="Recursion guard">
+Keep the server name `verdict` (or `verdict-agent`). When verdict-agent itself runs on coding-agent CLIs
+(`LLM_PROVIDER=cli`), its Copilot engine turns off MCP servers with those names, and every engine sets
+`VERDICT_ENGINE_CALL=1`, so `request_verdict`, `record_feedback`, `verdict evaluate` and hooks refuse to
+start a verdict from inside a verdict. See [Recursion guard](/verdict-agent/concepts/providers/#recursion-guard).
+</Aside>
+
 ## Agent Skill
 
 [`skills/verdict-agent`](https://github.com/discmitter/verdict-agent/blob/main/skills/verdict-agent/SKILL.md)

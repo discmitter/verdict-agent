@@ -123,6 +123,11 @@ engines that failed even when the verdict was answered, so a CLI that keeps fail
 - **Exit code errors** (`cli/<engine>: exited with code 1`): often an expired login. Log in again as the
   user the server runs as (`claude`, `gemini`, `copilot login`, `codex login`). The redacted CLI error is in
   the `cli_engine_failed` log line, never in the verdict.
+- **`refused: called from inside a verdict-agent CLI engine`** (exit 3 from `verdict`, or an MCP tool
+  error): the recursion guard (ADR-A32) did its job. A hook, skill or MCP server in the engine user's own
+  configuration tried to ask verdict-agent from inside a verdict. Nothing to fix on the server; to stop the
+  attempts, register the MCP server as `verdict` or `verdict-agent`, or leave it out of that user's CLI
+  config. Seen in a normal shell, `VERDICT_ENGINE_CALL` was exported by hand: unset it.
 
 ### Cold start after scale to zero
 The app scales to zero replicas a few minutes after the last request (that is what keeps it free). The next

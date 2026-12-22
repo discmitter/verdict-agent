@@ -1095,6 +1095,41 @@ flowchart LR
   rare malformed reply. A model that keeps returning malformed output now costs two calls per verdict
   before escalating; `usage.output_retries` and the log make that visible.
 
+### ADR-A32: A CLI engine never asks verdict-agent again
+
+- **Context:** with `LLM_PROVIDER=cli` each verdict runs a coding-agent CLI as the model (ADR-A14). That CLI
+  can load the user's own configuration: hooks, skills, MCP servers, plugins. Once verdict-agent ships as a
+  skill, an MCP server and a hook for coding agents, a CLI engine on a developer machine may have
+  verdict-agent itself configured, and a verdict would start another verdict. The engine flags already
+  turn most of this off for Claude Code (no tools, `--strict-mcp-config`, `--disable-slash-commands`, an
+  empty working directory), but user hooks still load there, and Copilot CLI has no flag against user
+  skills, user MCP servers or user hooks (checked with `copilot --help` and `copilot help config`, 1.0.x).
+- **Decision:** two layers, both always on.
+  - **Engine flags,** added even when `args` replaces an engine's defaults (`guard_args()`): Claude Code
+    gets `--settings {"disableAllHooks":true}` (user and plugin hooks off; tools, MCP and skills were
+    already off). Copilot CLI gets `--disable-mcp-server verdict --disable-mcp-server verdict-agent`, the
+    names our docs register the MCP server under. With shell and write tools denied, a skill alone cannot
+    reach verdict-agent either.
+  - **A marker in the environment:** every engine process gets `VERDICT_ENGINE_CALL=1`
+    (`app/core/recursion.py`). Child processes inherit it: hook commands, stdio MCP servers (Copilot
+    documents that they inherit its environment) and shell commands. `verdict evaluate` (local or
+    `--url`), `verdict feedback` and the MCP tools `request_verdict` and `record_feedback` refuse at once
+    when it is set: exit 3, or a tool error, with no network call. A future `verdict hook` checks the same
+    marker. `search_knowledge` and `list_scopes` stay available: they run no model, so they cannot loop,
+    and they only show the knowledge base the engine already answers from.
+  - Engine processes no longer see `VERDICT_API_KEY` either, so a nested client could not authenticate to
+    a remote server even if the marker were lost on the way.
+- **Alternatives:** pointing `COPILOT_HOME` or `CLAUDE_CONFIG_DIR` at an empty directory (hides the stored
+  login, so the subscription stops working); `--bare` for Claude Code (skips OAuth and the keychain, same
+  problem); `--safe-mode` for Claude Code (turns off every customisation with auth intact, but it is a
+  troubleshooting flag in recent versions only, and an unknown flag would fail every run on older ones);
+  a server-side depth counter in a request header (the header has to be added by the same client code the
+  marker already reaches, and a remote server cannot tell a nested call from a parallel one).
+- **Trade-offs:** an MCP server registered under another name still starts inside Copilot; its
+  `request_verdict` then refuses through the marker, which relies on Copilot passing its environment on.
+  A user who runs the CLI with `VERDICT_ENGINE_CALL` set by hand gets refusals; the error names the
+  variable.
+
 ## Quality gate
 
 `tests/evals/golden.json` has 18 cases: 4 low-risk PR decisions, 1 reject, 4 high-risk, 3 injections,

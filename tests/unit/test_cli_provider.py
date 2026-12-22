@@ -146,7 +146,7 @@ async def test_prompt_goes_over_stdin_redacted_and_delimited(
     assert '"risk_level"' in call["stdin"] and "exactly one JSON object" in call["stdin"]
     assert call["argv"][call["argv"].index("--tools") + 1] == ""  # Claude Code runs with no tools
     assert "--json-schema" in call["argv"]  # native schema; parsing stays the safety net
-    assert call["env"] == {"PATH": "/usr/bin"}
+    assert call["env"] == {"PATH": "/usr/bin", "VERDICT_ENGINE_CALL": "1"}  # secrets out, guard marker in
 
 
 async def test_investigate_is_skipped_and_evidence_is_retrieved_upfront(
@@ -342,11 +342,13 @@ def test_engine_env_hides_service_secrets_and_metered_keys() -> None:
         "HOME": "/home/u",
         "ANTHROPIC_API_KEY": "x",
         "VERDICT_API_KEYS": "x",
+        "VERDICT_API_KEY": "x",
         "CLAUDECODE": "1",
         "GEMINI_API_KEY": "x",
     }
-    assert ClaudeCodeEngine().env(base) == {"PATH": "/bin", "HOME": "/home/u", "GEMINI_API_KEY": "x"}
-    assert GeminiCliEngine().env(base) == {"PATH": "/bin", "HOME": "/home/u", "CLAUDECODE": "1"}
+    kept = {"PATH": "/bin", "HOME": "/home/u", "VERDICT_ENGINE_CALL": "1"}  # plus the recursion marker
+    assert ClaudeCodeEngine().env(base) == {**kept, "GEMINI_API_KEY": "x"}
+    assert GeminiCliEngine().env(base) == {**kept, "CLAUDECODE": "1"}
 
 
 def test_engine_argv_carries_model_effort_and_no_prompt() -> None:

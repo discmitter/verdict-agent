@@ -40,3 +40,4 @@ The ADRs live in one place, [`docs/ARCHITECTURE.md`](https://github.com/discmitt
 | [ADR-A29](https://github.com/discmitter/verdict-agent/blob/main/docs/ARCHITECTURE.md#adr-a29-basis-reports-direct-rules-versus-analogy-and-never-gates) | `basis` reports direct rules versus analogy, and never gates |
 | [ADR-A30](https://github.com/discmitter/verdict-agent/blob/main/docs/ARCHITECTURE.md#adr-a30-a-failed-cli-engine-hands-over-to-the-next-allowed-one) | A failed CLI engine hands over to the next allowed one |
 | [ADR-A31](https://github.com/discmitter/verdict-agent/blob/main/docs/ARCHITECTURE.md#adr-a31-an-api-model-with-a-malformed-reply-is-asked-once-more) | An API model with a malformed reply is asked once more |
+| [ADR-A32](https://github.com/discmitter/verdict-agent/blob/main/docs/ARCHITECTURE.md#adr-a32-a-cli-engine-never-asks-verdict-agent-again) | A CLI engine never asks verdict-agent again |
