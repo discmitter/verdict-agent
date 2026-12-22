@@ -73,6 +73,7 @@ The answer. `decision` is the field to branch on.
 | `language` | string \| null |  | The language the answer was asked in: the request's `language`, else the server's DEFAULT_RESPONSE_LANGUAGE; null when neither is set. |
 | `options` | list of string |  | The request's options (PII-redacted), in request order. |
 | `feedback` | [RecordedFeedback](#recordedfeedback) \| null |  | The latest human feedback on this verdict (agree / override). |
+| `source` | [SourceRef](#sourceref) |  | The request's `source` (agent, repo, PR, task, URL), PII-redacted. Empty on verdicts stored before it was recorded. |
 | `context_truncated_at` | integer \| null |  | Set when the (redacted) context was longer than PROMPT_CONTEXT_CHARS: the model saw only this many leading characters. None: the whole context reached the model. |
 | `excluded_sources` | list of string |  | Knowledge-base documents the request's `exclude_sources` matched (globs resolved), sorted, at most 50. They were kept out of retrieval: never cited and never shown to the model as a rule or as background. (at most 50 items) |
 | `warnings` | list of string |  | Problems with the request that did not stop the verdict, e.g. a `context_scopes` entry with no documents (no background from it), or a `scopes` entry with no documents: the verdict is decided from the other scopes, and escalates only when none of the requested scopes exist. |

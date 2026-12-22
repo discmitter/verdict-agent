@@ -12,9 +12,9 @@ the generated [API reference](/verdict-agent/reference/api/); a running instance
 | Method and path | Does |
 | --- | --- |
 | `POST /api/v1/verdicts` | Ask for a verdict (`Idempotency-Key` supported) |
-| `GET /api/v1/verdicts` | List stored verdicts; `?escalated_only=true` for escalations |
+| `GET /api/v1/verdicts` | List stored verdicts; `?escalated_only=true` for escalations; filters `agent`, `scope`, `mode`, `provider`, `since`, `until` |
 | `GET /api/v1/verdicts/{id}` | One verdict |
-| `GET /api/v1/verdicts/stats` | Agreement statistics from feedback |
+| `GET /api/v1/verdicts/stats` | Agreement statistics from feedback; the same filters as the list |
 | `POST /api/v1/verdicts/{id}/resolve` | Record a human ruling on an ESCALATED verdict (and write it back as an ADR) |
 | `POST /api/v1/verdicts/{id}/feedback` | Record whether the human agreed |
 | `POST /api/v1/knowledge` | Upload Markdown files (optional `scope` form field) |

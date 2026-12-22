@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import unicodedata
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app.api.deps import (
     EngineDep,
@@ -28,8 +29,10 @@ from app.schemas import (
     EscalationResolution,
     FeedbackStats,
     IngestReport,
+    Mode,
     ScopeInfo,
     VerdictFeedback,
+    VerdictFilter,
     VerdictResult,
     WorkItemContext,
     scope_counts,
@@ -99,19 +102,54 @@ async def create_verdict(
     return result
 
 
+def verdict_filter(
+    agent: Annotated[str | None, Query(max_length=100, description="`source.agent` of the request.")] = None,
+    scope: Annotated[str | None, Query(max_length=200, description="A knowledge scope searched.")] = None,
+    mode: Mode | None = None,
+    provider: Annotated[str | None, Query(max_length=50, description="`usage.provider`.")] = None,
+    since: Annotated[
+        datetime | None, Query(description="Created at or after (ISO 8601; naive = UTC).")
+    ] = None,
+    until: Annotated[datetime | None, Query(description="Created before (ISO 8601; naive = UTC).")] = None,
+) -> VerdictFilter:
+    """Query parameters shared by the verdict list and the stats: all given ones must match."""
+    try:
+        return VerdictFilter(
+            agent=agent or None,
+            scope=scope or None,
+            mode=mode,
+            provider=provider or None,
+            since=since,
+            until=until,
+        )
+    except ValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.errors()[0]["msg"]) from None
+
+
+FilterDep = Annotated[VerdictFilter, Depends(verdict_filter)]
+
+
 @router.get("/verdicts", response_model=list[VerdictResult], tags=["verdicts"])
 async def list_verdicts(
     engine: EngineDep,
+    filters: FilterDep,
     escalated_only: bool = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[VerdictResult]:
-    return await run_in_threadpool(engine.list_verdicts, escalated_only=escalated_only, limit=limit)
+    """Stored verdicts, newest first. Filter by agent, scope, mode, provider and time window."""
+    return await run_in_threadpool(
+        engine.list_verdicts, escalated_only=escalated_only, limit=limit, filters=filters
+    )
 
 
 @router.get("/verdicts/stats", response_model=FeedbackStats, tags=["verdicts"])
-async def feedback_stats(engine: EngineDep) -> FeedbackStats:
-    """Agreement with human feedback: overall, per decision and per risk level (declared before `{id}`)."""
-    return await run_in_threadpool(engine.feedback_stats)
+async def feedback_stats(engine: EngineDep, filters: FilterDep) -> FeedbackStats:
+    """Agreement with human feedback: overall, per decision and per risk level (declared before `{id}`).
+
+    The same filters as the list narrow it, e.g. `?agent=backlog-runner&since=2026-12-01` keeps a runner's
+    verdicts apart from manual tests.
+    """
+    return await run_in_threadpool(engine.feedback_stats, filters)
 
 
 @router.get("/verdicts/{verdict_id}", response_model=VerdictResult, tags=["verdicts"])

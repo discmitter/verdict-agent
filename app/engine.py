@@ -12,6 +12,7 @@ from app.schemas import (
     FeedbackStats,
     IngestReport,
     VerdictFeedback,
+    VerdictFilter,
     VerdictResult,
     VerdictSummary,
     WorkItemContext,
@@ -49,7 +50,15 @@ class VerdictEngine(Protocol):
 
     def get_verdict(self, verdict_id: str) -> VerdictResult | None: ...
 
-    def list_verdicts(self, *, escalated_only: bool = False, limit: int = 50) -> list[VerdictResult]: ...
+    def list_verdicts(
+        self, *, escalated_only: bool = False, limit: int = 50, filters: VerdictFilter | None = None
+    ) -> list[VerdictResult]:
+        """Newest first; `filters` narrows by agent, scope, mode, provider and time."""
+        ...
+
+    def verdict_agents(self) -> list[str]:
+        """Distinct `source.agent` values of stored verdicts, most recently seen first."""
+        ...
 
     def resolve_escalation(self, verdict_id: str, resolution: EscalationResolution) -> VerdictResult:
         """Record a human ruling; with ADR_WRITEBACK (default) also write and index it as an ADR."""
@@ -62,11 +71,11 @@ class VerdictEngine(Protocol):
         """
         ...
 
-    def feedback_stats(self) -> FeedbackStats:
+    def feedback_stats(self, filters: VerdictFilter | None = None) -> FeedbackStats:
         """Agreement rate overall, per decision and per risk level, and how many verdicts lack feedback."""
         ...
 
-    def verdict_summary(self, window: int = 1_000) -> VerdictSummary:
+    def verdict_summary(self, window: int = 1_000, filters: VerdictFilter | None = None) -> VerdictSummary:
         """Decisions, latency p50/p95, cost, models and fallbacks over the `window` most recent verdicts."""
         ...
 

@@ -106,6 +106,7 @@
           "verdicts"
         ],
         "summary": "List Verdicts",
+        "description": "Stored verdicts, newest first. Filter by agent, scope, mode, provider and time window.",
         "operationId": "list_verdicts_api_v1_verdicts_get",
         "parameters": [
           {
@@ -129,6 +130,117 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "agent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`source.agent` of the request.",
+              "title": "Agent"
+            },
+            "description": "`source.agent` of the request."
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A knowledge scope searched.",
+              "title": "Scope"
+            },
+            "description": "A knowledge scope searched."
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Mode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "provider",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 50
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`usage.provider`.",
+              "title": "Provider"
+            },
+            "description": "`usage.provider`."
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Created at or after (ISO 8601; naive = UTC).",
+              "title": "Since"
+            },
+            "description": "Created at or after (ISO 8601; naive = UTC)."
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Created before (ISO 8601; naive = UTC).",
+              "title": "Until"
+            },
+            "description": "Created before (ISO 8601; naive = UTC)."
           },
           {
             "name": "X-API-Key",
@@ -181,9 +293,120 @@
           "verdicts"
         ],
         "summary": "Feedback Stats",
-        "description": "Agreement with human feedback: overall, per decision and per risk level (declared before `{id}`).",
+        "description": "Agreement with human feedback: overall, per decision and per risk level (declared before `{id}`).\n\nThe same filters as the list narrow it, e.g. `?agent=backlog-runner&since=2026-12-01` keeps a runner's\nverdicts apart from manual tests.",
         "operationId": "feedback_stats_api_v1_verdicts_stats_get",
         "parameters": [
+          {
+            "name": "agent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`source.agent` of the request.",
+              "title": "Agent"
+            },
+            "description": "`source.agent` of the request."
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A knowledge scope searched.",
+              "title": "Scope"
+            },
+            "description": "A knowledge scope searched."
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Mode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "provider",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 50
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`usage.provider`.",
+              "title": "Provider"
+            },
+            "description": "`usage.provider`."
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Created at or after (ISO 8601; naive = UTC).",
+              "title": "Since"
+            },
+            "description": "Created at or after (ISO 8601; naive = UTC)."
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Created before (ISO 8601; naive = UTC).",
+              "title": "Until"
+            },
+            "description": "Created before (ISO 8601; naive = UTC)."
+          },
           {
             "name": "X-API-Key",
             "in": "header",
@@ -2087,6 +2310,10 @@
               }
             ],
             "description": "The latest human feedback on this verdict (agree / override)."
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceRef",
+            "description": "The request's `source` (agent, repo, PR, task, URL), PII-redacted. Empty on verdicts stored before it was recorded."
           },
           "context_truncated_at": {
             "anyOf": [
