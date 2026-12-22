@@ -92,9 +92,13 @@ Verdicts come from a coding-agent CLI on a subscription (ADR-A14): `usage.provid
   slow (high effort, long prompt, a throttled plan) or hangs on something interactive. Run the same CLI by
   hand in an empty folder with the flags from `app/core/cli_engines.py` to see where it waits. Raise
   `CLI_TIMEOUT_S` / `CLI_DEADLINE_S` (keep the deadline at least twice the timeout, for the retry) and the
-  callers' HTTP timeouts with them, or lower the effort (`CLI_ENGINE_SETTINGS__CLAUDE__EFFORT=low`). The
-  process tree is killed on timeout; if CLI processes pile up anyway, check that `taskkill` (Windows) is on
-  `PATH`.
+  callers' HTTP timeouts with them (`GET /api/v1/config` → `recommended_client_timeout_s` says how high;
+  the `verdict` CLI and remote MCP warn when theirs is lower), or lower the effort
+  (`CLI_ENGINE_SETTINGS__CLAUDE__EFFORT=low`). The process tree is killed on timeout; if CLI processes pile
+  up anyway, check that `taskkill` (Windows) is on `PATH`.
+- **422 "none of the allowed engines (...) is configured"**: a caller's `allowed_engines` names no engine
+  in `CLI_ENGINES`. No verdict is made (a configuration error is not a decision). Fix the caller's list or
+  add the engine; `GET /api/v1/config` shows what the server has.
 - **Exhausted plan** (`cli/<engine>: the subscription's usage limit is reached (resets …)`): expected
   protection, not a bug. The next engine the request allows answers instead (ADR-A27); verdicts escalate
   only when every allowed engine is spent, and the heuristic never answers for an exhausted plan. Each

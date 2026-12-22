@@ -550,6 +550,11 @@ def schemas_page() -> str:
             schemas.EscalationResolution,
             "Body of `POST /api/v1/verdicts/{id}/resolve` (ESCALATED verdicts only).",
         ),
+        (
+            schemas.ServerConfig,
+            "`GET /api/v1/config`: what a client needs to validate itself against the server. Never secrets.",
+        ),
+        (schemas.CliEngineInfo, "One configured CLI engine, in the order engines are tried."),
     ]
     out = [
         _frontmatter(

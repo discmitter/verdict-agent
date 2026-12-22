@@ -22,6 +22,7 @@ the generated [API reference](/verdict-agent/reference/api/); a running instance
 | `GET /api/v1/knowledge` | Documents with scope and authority |
 | `GET /api/v1/knowledge/scopes` | Scopes with document counts |
 | `GET /api/v1/knowledge/search?q=...&scope=...` | What a query retrieves (retrieval inspector) |
+| `GET /api/v1/config` | Provider, CLI engines, deadlines, limits and the client timeout this server needs. Served while the engine starts |
 | `GET /healthz` | Liveness, provider, document count, telemetry status. No key needed |
 
 ## Authentication
@@ -48,7 +49,7 @@ plus a hash of the question.
 ## While the service starts
 
 Right after a start (or a scale-from-zero) the service indexes its knowledge base for about 20-60 s.
-Meanwhile every `/api/v1` call returns `503` at once with a `Retry-After` header and
+Meanwhile every `/api/v1` call except `GET /api/v1/config` returns `503` at once with a `Retry-After` header and
 `{"detail": "Engine is starting ..."}`, and `/healthz` reports `"status": "starting"`. Wait `Retry-After`
 seconds and retry (a `503` never claims an `Idempotency-Key`).
 
@@ -64,7 +65,7 @@ seconds and retry (a `503` never claims an `Idempotency-Key`).
 | `401` | Missing or unknown `X-API-Key` |
 | `404` | Unknown verdict id |
 | `409` | Reindex without a `KNOWLEDGE_DIR`; an idempotent duplicate whose original disconnected |
-| `422` | Invalid body (sizes, types, an option index out of range), or an `Idempotency-Key` reused with a different body |
+| `422` | Invalid body (sizes, types, an option index out of range), an `allowed_engines` that names none of the server's CLI engines, or an `Idempotency-Key` reused with a different body |
 | `429` | Rate limit |
 | `503` | Starting (`Retry-After`), or the engine is unavailable |
 
@@ -75,4 +76,39 @@ A failure inside the verdict graph is not an HTTP error: it is an ESCALATED verd
 
 A verdict can take minutes with a slow provider. Keep your client's timeout above the server's slowest stage
 (`CLI_DEADLINE_S`, 360 s by default, for CLI providers): `curl --max-time 400`,
-`httpx.Timeout(400, connect=10)`.
+`httpx.Timeout(400, connect=10)`. The server says how long exactly in `GET /api/v1/config`
+(`recommended_client_timeout_s`); see below.
+
+## Validate your client against the server
+
+`GET /api/v1/config` returns what a client needs to check itself, read from the server's settings (never
+secrets, behind the API key, and answered while the engine is still starting):
+
+```bash
+curl -s -H "X-API-Key: $VERDICT_API_KEY" $URL/api/v1/config | jq '{provider, cli_engines, cli_deadline_s, recommended_client_timeout_s}'
+```
+
+```json
+{
+  "provider": "cli",
+  "cli_engines": [{"name": "claude", "model": "opus", "timeout_s": 180}, {"name": "copilot", "model": null, "timeout_s": 180}],
+  "cli_deadline_s": 360,
+  "recommended_client_timeout_s": 390
+}
+```
+
+Check it once when your runner starts:
+
+- **Timeout:** your HTTP read timeout should be at least `recommended_client_timeout_s` (the server's worst
+  case, `worst_case_verdict_s`, plus a margin for the network). A shorter one can cut off a verdict the
+  server is still allowed to finish.
+- **Engines:** `allowed_engines` should name at least one engine from `cli_engines`. A request that names
+  none of them is answered with `422` and the reason: it can never be served, and a configuration error is
+  not a decision. An engine that is configured but not installed, or whose plan is spent, is a runtime
+  state and still produces an ESCALATED verdict that says why. API providers ignore `allowed_engines`.
+- **Limits:** `prompt_context_chars` is how much of `context` the model reads; `max_context_chars` the most
+  a request may carry. `min_confidence`, `embedding_min_score` and `max_citations` explain the gates.
+
+The `verdict` CLI (`--url`) and the remote MCP server (`verdict mcp --url`) do this themselves: they warn
+on stderr when their timeout is below the recommended one, and stop before sending a request whose
+`allowed_engines` the server cannot serve. Against an older server without `/config` they skip the checks.

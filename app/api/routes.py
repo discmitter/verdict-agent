@@ -13,12 +13,14 @@ from pydantic import BaseModel
 from app.api.deps import (
     EngineDep,
     Principal,
+    SettingsDep,
     get_idempotency_store,
     require_api_key,
     require_engine_ready,
 )
 from app.api.idempotency import IdempotencyConflictError, IdempotencyStore, IdempotentRunAbortedError
 from app.core.scopes import MAX_SCOPES, is_safe_name, normalize_scopes
+from app.core.server_config import allowed_engines_error
 from app.schemas import (
     Citation,
     Decision,
@@ -64,11 +66,17 @@ async def create_verdict(
     response: Response,
     engine: EngineDep,
     principal: Principal,
+    settings: SettingsDep,
     store: Annotated[IdempotencyStore, Depends(get_idempotency_store)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=200)] = None,
 ) -> VerdictResult:
     """Rule on a decision or incident. Send `Idempotency-Key` to make retries safe (replays never re-run,
-    also across a restart while the data directory persists)."""
+    also across a restart while the data directory persists).
+
+    422 when `allowed_engines` names no engine in the server's `CLI_ENGINES` (see `GET /config`): such a
+    request can never be served, and a configuration error is not a decision."""
+    if problem := allowed_engines_error(settings, ctx.allowed_engines):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, problem)
     if not idempotency_key:
         return await engine.evaluate(ctx)
     try:

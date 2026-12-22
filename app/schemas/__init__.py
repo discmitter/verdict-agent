@@ -474,6 +474,59 @@ class FeedbackStats(BaseModel):
         return stats
 
 
+class CliEngineInfo(BaseModel):
+    name: str = Field(
+        description="Engine name as used in `allowed_engines` (claude, gemini, copilot, codex)."
+    )
+    model: str | None = Field(default=None, description="Model passed to the CLI; null: the CLI's default.")
+    timeout_s: float = Field(description="Cap on one run of this CLI (CLI_TIMEOUT_S).")
+
+
+class ServerConfig(BaseModel):
+    """`GET /api/v1/config`: what a client needs to validate itself against this server. Never secrets."""
+
+    version: str
+    provider: str = Field(description="LLM_PROVIDER: `anthropic`, `google`, `cli` or `heuristic`.")
+    model: str | None = Field(default=None, description="The API model; null for `cli` and `heuristic`.")
+    fallback_models: list[str] = Field(
+        default_factory=list, description="Models tried after the primary on a provider error (same vendor)."
+    )
+    fallback_provider: str = Field(description="FALLBACK_PROVIDER: the offline model behind every provider.")
+    cli_engines: list[CliEngineInfo] = Field(
+        default_factory=list,
+        description="CLI_ENGINES in the order they are tried; empty unless the provider is `cli`.",
+    )
+    cli_deadline_s: float | None = Field(
+        default=None, description="Cap on the decide stage across every CLI engine tried; `cli` only."
+    )
+    llm_deadline_s: float = Field(description="Cap on each API LLM stage, retries and fallbacks included.")
+    llm_max_retries: int
+    max_tool_iterations: int
+    max_context_chars: int = Field(description="Largest `context` a request may carry.")
+    prompt_context_chars: int = Field(description="The part of `context` the model reads; more is cut.")
+    retrieval_mode: str = Field(description="`hybrid` (dense + lexical) or `dense`.")
+    retrieval_k: int
+    snippet_chars: int
+    section_chars: int
+    max_citations: int = Field(
+        description="Citations per verdict (more for CLI engines, which get them upfront)."
+    )
+    max_citations_per_source: int
+    embedding_backend: str
+    embedding_model: str
+    embedding_min_score: float | None = Field(
+        default=None, description="Score a rule passage needs to ground a verdict; null when unknown."
+    )
+    min_confidence: float = Field(description="Below this confidence a verdict escalates.")
+    default_response_language: str | None = None
+    adr_writeback: bool
+    telemetry_backend: str = Field(description="The tracing backend in effect (`none` when switched off).")
+    worst_case_verdict_s: float = Field(description="Longest a verdict can take on the server.")
+    recommended_client_timeout_s: float = Field(
+        description="Set the client's HTTP timeout at least this high, or a slow verdict is cut off."
+    )
+
+
 def _percentile(sorted_values: Sequence[float], q: float) -> float | None:
     """Nearest-rank percentile (q in 0..1) of an ascending list; None when it is empty."""
     if not sorted_values:

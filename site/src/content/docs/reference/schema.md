@@ -175,3 +175,47 @@ Body of `POST /api/v1/verdicts/{id}/resolve` (ESCALATED verdicts only).
 | `note` | string |  | Rationale; becomes part of the ADR. (at most 4,000 characters) |
 | `resolved_by` | string | `"human"` | Who decided. (at most 100 characters) |
 | `resolved_at` | date-time (ISO 8601) | generated | Set by the server. |
+
+## ServerConfig
+
+`GET /api/v1/config`: what a client needs to validate itself against the server. Never secrets.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `version` | string | required |  |
+| `provider` | string | required | LLM_PROVIDER: `anthropic`, `google`, `cli` or `heuristic`. |
+| `model` | string \| null |  | The API model; null for `cli` and `heuristic`. |
+| `fallback_models` | list of string |  | Models tried after the primary on a provider error (same vendor). |
+| `fallback_provider` | string | required | FALLBACK_PROVIDER: the offline model behind every provider. |
+| `cli_engines` | list of [CliEngineInfo](#cliengineinfo) |  | CLI_ENGINES in the order they are tried; empty unless the provider is `cli`. |
+| `cli_deadline_s` | number \| null |  | Cap on the decide stage across every CLI engine tried; `cli` only. |
+| `llm_deadline_s` | number | required | Cap on each API LLM stage, retries and fallbacks included. |
+| `llm_max_retries` | integer | required |  |
+| `max_tool_iterations` | integer | required |  |
+| `max_context_chars` | integer | required | Largest `context` a request may carry. |
+| `prompt_context_chars` | integer | required | The part of `context` the model reads; more is cut. |
+| `retrieval_mode` | string | required | `hybrid` (dense + lexical) or `dense`. |
+| `retrieval_k` | integer | required |  |
+| `snippet_chars` | integer | required |  |
+| `section_chars` | integer | required |  |
+| `max_citations` | integer | required | Citations per verdict (more for CLI engines, which get them upfront). |
+| `max_citations_per_source` | integer | required |  |
+| `embedding_backend` | string | required |  |
+| `embedding_model` | string | required |  |
+| `embedding_min_score` | number \| null |  | Score a rule passage needs to ground a verdict; null when unknown. |
+| `min_confidence` | number | required | Below this confidence a verdict escalates. |
+| `default_response_language` | string \| null |  |  |
+| `adr_writeback` | boolean | required |  |
+| `telemetry_backend` | string | required | The tracing backend in effect (`none` when switched off). |
+| `worst_case_verdict_s` | number | required | Longest a verdict can take on the server. |
+| `recommended_client_timeout_s` | number | required | Set the client's HTTP timeout at least this high, or a slow verdict is cut off. |
+
+## CliEngineInfo
+
+One configured CLI engine, in the order engines are tried.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | required | Engine name as used in `allowed_engines` (claude, gemini, copilot, codex). |
+| `model` | string \| null |  | Model passed to the CLI; null: the CLI's default. |
+| `timeout_s` | number | required | Cap on one run of this CLI (CLI_TIMEOUT_S). |

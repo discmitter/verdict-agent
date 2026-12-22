@@ -67,6 +67,7 @@ def test_evaluate_server_starting_is_error_with_retry_hint(
         return httpx.Response(503, json={"detail": "Engine is starting"}, headers={"Retry-After": "10"})
 
     monkeypatch.setattr(cli.httpx, "post", starting)
+    monkeypatch.setattr(cli.httpx, "get", starting)  # GET /config fails too: the checks are skipped
     item = _work_item(tmp_path, "approve it")
     result = runner.invoke(cli.app, ["evaluate", str(item), "--url", "http://127.0.0.1:7860"])
     assert result.exit_code == 3
@@ -154,8 +155,12 @@ def posted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         calls.append(kwargs)
         raise httpx.ConnectError("offline")
 
+    def fake_get(url: str, **kwargs: Any) -> httpx.Response:  # GET /config: best effort, skipped offline
+        raise httpx.ConnectError("offline")
+
     monkeypatch.delenv("VERDICT_CLIENT_TIMEOUT_S", raising=False)
     monkeypatch.setattr(cli.httpx, "post", fake_post)
+    monkeypatch.setattr(cli.httpx, "get", fake_get)
     return calls
 
 
