@@ -1,0 +1,18 @@
+{
+  "name": "verdict-agent",
+  "version": "0.1.0",
+  "description": "Ask verdict-agent before engineering decisions: the Agent Skill and the verdict-agent MCP server (remote mode, VERDICT_URL and VERDICT_API_KEY from the environment).",
+  "author": { "name": "discmitter", "url": "https://github.com/discmitter" },
+  "homepage": "https://discmitter.github.io/verdict-agent/guides/coding-agents/",
+  "repository": "https://github.com/discmitter/verdict-agent",
+  "license": "MIT",
+  "keywords": ["adr", "decisions", "code-review", "mcp", "skill"],
+  "skills": "./skills/",
+  "mcpServers": {
+    "verdict-agent": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp", "--url", "${VERDICT_URL}"],
+      "env": { "VERDICT_API_KEY": "${VERDICT_API_KEY}" }
+    }
+  }
+}

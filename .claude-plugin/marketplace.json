@@ -1,0 +1,19 @@
+{
+  "name": "verdict-agent",
+  "owner": { "name": "discmitter", "url": "https://github.com/discmitter" },
+  "metadata": {
+    "description": "verdict-agent integrations for Claude Code and GitHub Copilot CLI."
+  },
+  "plugins": [
+    {
+      "name": "verdict-agent",
+      "source": "./",
+      "description": "The Agent Skill and the verdict-agent MCP server. Install this one first."
+    },
+    {
+      "name": "verdict-agent-gate",
+      "source": "./plugins/verdict-agent-gate",
+      "description": "Opt-in: a pre-tool-use hook that asks for a verdict on the branch before every `gh pr create`."
+    }
+  ]
+}

@@ -17,6 +17,7 @@ Examples:
     verdict reindex --prune --url http://127.0.0.1:7860              # sync the server's KNOWLEDGE_DIR
     verdict feedback <verdict-id> override --option 1 --note "kept v1"  # the human decided differently
     verdict calibrate --probes probes.json                           # measure retrieval, suggest a threshold
+    verdict hook < event.json                                        # pre-tool-use gate for `gh pr create`
     verdict mcp                                                     # MCP server (stdio)
     verdict serve
 """
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Annotated, Any
@@ -34,6 +36,16 @@ import httpx
 import typer
 from pydantic import ValidationError
 
+from app.cli.hook import (
+    agent_name,
+    build_context,
+    find_gate,
+    git_snapshot,
+    hook_output,
+    parse_event,
+    permission,
+    reason,
+)
 from app.core.client import retry_hint
 from app.core.client_timeout import (
     CLIENT_TIMEOUT_ENV,
@@ -259,6 +271,93 @@ def evaluate(
             raise _fail(f"local engine failed: {type(exc).__name__}: {exc}") from None
     typer.echo(verdict.model_dump_json(indent=2) if as_json else _summary(verdict))
     raise typer.Exit(EXIT_CODES.get(verdict.decision, EXIT_ERROR))
+
+
+def _hook_verdict(
+    ctx: WorkItemContext, url: str | None, api_key: str | None, timeout_s: float
+) -> VerdictResult:
+    """The verdict from the server at `url`, or (url None) from the local engine. Raises on failure."""
+    if url:
+        return _evaluate_remote(ctx, url, api_key, None, timeout_s)
+    if problem := allowed_engines_error(get_settings(), ctx.allowed_engines):
+        raise RuntimeError(problem)
+    return asyncio.run(get_engine().evaluate(ctx))
+
+
+def _hook_print(payload: dict[str, Any] | None) -> None:
+    if payload:
+        typer.echo(json.dumps(payload))
+
+
+@app.command()
+def hook(
+    url: Annotated[
+        str | None,
+        typer.Option(envvar="VERDICT_URL", help="Base URL of a running verdict-agent (or set VERDICT_URL)."),
+    ] = None,
+    api_key: Annotated[
+        str | None, typer.Option(envvar="VERDICT_API_KEY", help="X-API-Key for --url.")
+    ] = None,
+    local: Annotated[
+        bool, typer.Option("--local", help="Without --url: run the engine in-process on KNOWLEDGE_DIR.")
+    ] = False,
+    scope: Annotated[
+        list[str] | None, typer.Option(help="Knowledge scope to answer from (repeatable).")
+    ] = None,
+    on_push: Annotated[
+        bool, typer.Option("--on-push", help="Gate `git push` too, not only `gh pr create`.")
+    ] = False,
+    fail_closed: Annotated[
+        bool,
+        typer.Option("--fail-closed", help="Deny the call when no verdict could be had (default: allow)."),
+    ] = False,
+    timeout: TimeoutOption = DEFAULT_CLIENT_TIMEOUT_S,
+    language: Annotated[str | None, typer.Option(help="BCP 47 tag for the reasoning's language.")] = None,
+) -> None:
+    """Gate `gh pr create` from a Claude Code or Copilot CLI pre-tool-use hook (event JSON on stdin).
+
+    REJECTED denies the call with the reasoning, ESCALATED asks the user, APPROVED changes nothing.
+    Always exits 0: the decision is the JSON it prints. A failure allows the call with a warning unless
+    --fail-closed.
+    """
+    if inside_engine():  # a verdict's own CLI engine never gates itself (ADR-A32)
+        raise typer.Exit(0)
+    event = parse_event(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
+    gate = find_gate(event.command, on_push) if event else None
+    if event is None or gate is None:
+        raise typer.Exit(0)
+    protocol = event.protocol
+
+    def failed(problem: str) -> None:
+        typer.echo(f"verdict hook: {problem}", err=True)
+        why = f"verdict-agent gave no verdict: {problem}"
+        if fail_closed:
+            _hook_print(hook_output(protocol, "deny", why))
+        else:
+            _hook_print(hook_output(protocol, None, why, message=f"{why}. The command was allowed."))
+
+    snapshot = git_snapshot(event.cwd, gate.base)
+    if snapshot is None:
+        failed("no git repository or base branch to compare with")
+        raise typer.Exit(0)
+    if not snapshot.diff.strip():
+        raise typer.Exit(0)  # nothing to rule on
+    if not url and not local:
+        failed("VERDICT_URL is not set (or pass --local)")
+        raise typer.Exit(0)
+    try:
+        ctx = build_context(gate, snapshot, agent_name(os.environ), _scopes(scope), language)
+        verdict = _hook_verdict(ctx, url, api_key, timeout)
+    except typer.Exit:  # the remote call or a bad --scope already said why on stderr
+        failed("the request failed")
+        raise typer.Exit(0) from None
+    except Exception as exc:
+        failed(f"{type(exc).__name__}: {exc}"[:300])
+        raise typer.Exit(0) from None
+    decision = permission(verdict)
+    note = None if decision else f"verdict-agent APPROVED opening this pull request (id {verdict.id})."
+    _hook_print(hook_output(protocol, decision, reason(verdict), message=note))
+    raise typer.Exit(0)
 
 
 def _collect_markdown(directory: Path) -> dict[str, str]:

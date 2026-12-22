@@ -1,17 +1,21 @@
 ---
 title: Coding agents
-description: Connect Claude Code, Codex, Gemini CLI, Cursor, Antigravity and Copilot through MCP, the Agent Skill, hooks or the CLI.
+description: Connect Claude Code, Codex, Gemini CLI, Cursor, Antigravity and Copilot through MCP, the Agent Skill, the plugins, a PR gate hook or the CLI.
 ---
 
 import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
 
-There are three ways in, and they combine well:
+There are four ways in, and they combine well:
 
 | Way | Gives the agent | Use when |
 | --- | --- | --- |
 | **MCP server** | Native tools: `request_verdict`, `search_knowledge`, `list_scopes`, `record_feedback` | The agent supports MCP (most do) |
 | **Agent Skill** | *When* to ask, how to write the question, what to do with each answer | Always: it costs no context until a decision comes up |
-| **CLI** | `verdict evaluate` with exit codes | Agents without MCP, hooks, CI |
+| **PR gate** (`verdict hook`) | A verdict on the branch before every `gh pr create`, whether the agent asks or not | You want enforcement, not just advice |
+| **CLI** | `verdict evaluate` with exit codes | Agents without MCP, scripts, CI |
+
+The [plugins](#plugins-claude-code-and-copilot-cli) install the skill and the MCP server, and optionally the
+gate, in one step for Claude Code and GitHub Copilot CLI.
 
 ## MCP server
 
@@ -171,19 +175,100 @@ apm install discmitter/verdict-agent#<commit>    # or pin a commit
   never moves the version by itself: `apm outdated` shows a newer commit, `apm update` takes it. Commit
   `apm.yml` and `apm.lock.yaml` so teammates and CI (`apm install --frozen`) get the same files.
 
-## Hooks and instructions
+## Plugins (Claude Code and Copilot CLI)
+
+The repository is a plugin marketplace that both CLIs read (`.claude-plugin/marketplace.json`). It holds
+two plugins:
+
+| Plugin | Installs | Default |
+| --- | --- | --- |
+| `verdict-agent` | The Agent Skill and the `verdict-agent` MCP server (remote mode, same command as above) | Install this one |
+| `verdict-agent-gate` | A `PreToolUse` hook that runs [`verdict hook`](#pr-gate-verdict-hook) before every `gh pr create` | Opt-in: install it only if you want the gate |
+
+<Tabs syncKey="agent">
+<TabItem label="Claude Code">
+```bash
+/plugin marketplace add discmitter/verdict-agent
+/plugin install verdict-agent@verdict-agent
+/plugin install verdict-agent-gate@verdict-agent      # optional: the PR gate
+```
+</TabItem>
+<TabItem label="GitHub Copilot CLI">
+```bash
+copilot plugin marketplace add discmitter/verdict-agent
+copilot plugin install verdict-agent@verdict-agent
+copilot plugin install verdict-agent-gate@verdict-agent   # optional: the PR gate
+```
+</TabItem>
+</Tabs>
+
+Set `VERDICT_URL` and `VERDICT_API_KEY` in the environment the agent starts in; the plugins only reference
+them. The gate is a separate plugin on purpose: a hook runs on every matching command whether the model
+wants it or not, and each gated command costs a verdict.
+
+**Updates.** Marketplace plugins move when you refresh them: `/plugin marketplace update verdict-agent` in
+Claude Code, `copilot plugin update` in Copilot CLI. Claude Code can refresh a marketplace on start when its
+`autoUpdate` is on, but auto-update of third-party marketplaces has had bugs, so do not rely on it for
+anything that must change on a schedule. For pinned, reviewable versions use [APM](#apm) instead.
+
+## PR gate (`verdict hook`)
+
+`verdict hook` is a pre-tool-use hook for Claude Code and Copilot CLI. It reads the pending tool call on
+stdin and acts only when the shell command runs `gh pr create` (add `--on-push` to gate `git push` too).
+Then it asks a `pr_decision` about the branch, `git diff <base>...HEAD` plus the commit subjects (base: the
+command's `--base`, else the remote's default branch), and answers:
+
+| Verdict | What the agent sees |
+| --- | --- |
+| APPROVED | Nothing changes: the command goes through the agent's normal permission rules |
+| REJECTED | The command is blocked; the reason (reasoning, actions, cited ADRs) goes back to the agent, which fixes the change and tries again |
+| ESCALATED | You are asked to confirm the command, with the reason |
+| No verdict (no `VERDICT_URL`, server down, not a repository) | The command goes through with a warning; `--fail-closed` blocks it instead |
+
+It always exits 0 and replies in the event's protocol: Claude Code's `hookSpecificOutput` for `PreToolUse`
+events (Copilot CLI honours it too) and Copilot's top-level `permissionDecision` for its native
+`preToolUse` events. Inside verdict-agent's own CLI engines (`VERDICT_ENGINE_CALL` set) it does nothing.
+
+To wire it by hand instead of installing `verdict-agent-gate`, add the same hook to your settings
+(`.claude/settings.json` in a repository, which Copilot CLI reads too, or `~/.claude/settings.json`):
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|bash|powershell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uvx --from git+https://github.com/discmitter/verdict-agent verdict hook",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Options: `--url` (or `VERDICT_URL`), `--scope`, `--language`, `--on-push`, `--fail-closed`, `--timeout`,
+and `--local` to run the engine in-process instead of calling a server. The full list is in the
+[CLI reference](/verdict-agent/reference/cli/). Give the hook a timeout above the client timeout (400 s by
+default): a verdict over a CLI provider can take minutes, and a hook that times out lets the command run.
+
+## Instructions
 
 - **Claude Code:** add a rule to `CLAUDE.md` or `AGENTS.md`: *"When you face a design choice the ADRs might
-  cover, ask verdict-agent; ESCALATED means stop and ask the user."* For hard enforcement, add a hook (for
-  example `PreToolUse` on `git push` / `gh pr create`, or `Stop`) that runs `verdict evaluate` on the
-  pending decision and blocks on exit 1, 2 or 3.
+  cover, ask verdict-agent; ESCALATED means stop and ask the user."* For enforcement at PR time, add the
+  [PR gate](#pr-gate-verdict-hook).
 - **GitHub Copilot (agent mode, coding agent):** the same rule in `.github/copilot-instructions.md` or
   `AGENTS.md`. For the coding agent, add a CI step that runs the [CI snippet](/verdict-agent/guides/ci/)
   and applies the `needs-human` label.
 - **Antigravity, Cursor and other agentic IDEs:** the rule in the workspace rules file; the agent's terminal
   runs the CLI. Exit codes are the whole integration surface, so it survives tool upgrades.
 
-Set `source.agent` in requests (the MCP server sets `mcp`) to tell callers apart in analytics.
+Set `source.agent` in requests (the MCP server sets `mcp`, the gate `claude-code-hook` or
+`copilot-cli-hook`) to tell callers apart in analytics.
 
 <Aside type="caution" title="These files are agent tooling">
 Adding the rule, the skill or a hook changes agent instructions. When that change is itself the subject of
