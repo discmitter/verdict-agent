@@ -95,16 +95,18 @@ KNOWN_MODELS: dict[str, EmbeddingModel] = {
         # Seed KB: on-topic 0.68-0.91, off-topic 0.52-0.61. bge-small compresses scores into ~0.5-0.9.
         # English only: off-topic Polish queries score 0.64-0.74, so no threshold works for other languages.
         EmbeddingModel("BAAI/bge-small-en-v1.5", 384, 0.65, "English"),
-        # Seed KB: on-topic 0.55-0.78, off-topic 0.11-0.26. Polish KB (tests/evals/multilingual): on-topic
-        # 0.37-0.73, off-topic 0.14-0.35. The eval gate passes from 0.30 to 0.45. fp16, ~800 MB peak app RSS.
+        # Hybrid retrieval (ADR-A25, the default), INT8, all eval sets plus examples/probes.json (43 on-topic,
+        # 15 off-topic questions; ADR-A26): on-topic 0.40-0.83, off-topic at most 0.305. 0.35 sits in the
+        # middle of that gap; 0.30 grounds an off-topic question. With RETRIEVAL_MODE=dense, 0.35 keeps 91% of
+        # the on-topic questions (0.40: 84%) and still grounds no off-topic one. fp16, ~800 MB peak app RSS.
         EmbeddingModel(
-            "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2", 384, 0.40, "~50 languages"
+            "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2", 384, 0.35, "~50 languages"
         ),
-        # Same model, INT8 weights (112 MB instead of 224 MB): scores within ~0.03 of fp16, same gate band.
+        # Same model, INT8 weights (112 MB instead of 224 MB): scores within ~0.03 of fp16, same threshold.
         EmbeddingModel(
             "paraphrase-multilingual-MiniLM-L12-v2-int8",
             384,
-            0.40,
+            0.35,
             "~50 languages",
             hf_repo="Xenova/paraphrase-multilingual-MiniLM-L12-v2",
             model_file="onnx/model_int8.onnx",

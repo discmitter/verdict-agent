@@ -108,6 +108,14 @@ container. Thresholds are model-specific and measured: a model outside the calib
 start without `EMBEDDING_MIN_SCORE`. Changing `EMBEDDING_MODEL` builds a new collection and re-indexes;
 the old one stays, so switching back is instant.
 
+The shipped thresholds are 0.35 for the multilingual models and 0.65 for `BAAI/bge-small-en-v1.5`. The
+multilingual one was measured with hybrid retrieval on 43 on-topic questions (English and Polish, short
+questions, code identifiers) and 15 off-topic ones: the right rule scored 0.40-0.83, off-topic questions
+at most 0.305, and 0.35 sits in the middle of the gap. Your base differs: measure it with
+[`verdict calibrate`](/verdict-agent/guides/calibrate-retrieval/) and set `EMBEDDING_MIN_SCORE` to what it
+suggests. Too high, and real questions escalate with `insufficient grounding`; too low, and off-topic
+questions get grounded in some rule.
+
 The hybrid layout is a new collection too (`knowledge_<model>_<dim>_v2`). On the first start after the
 upgrade, an existing index is copied into it: the dense vectors are reused and the sparse ones computed from
 the stored text, so uploaded documents and human rulings carry over without re-embedding. The old collection

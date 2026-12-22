@@ -334,7 +334,8 @@ flowchart LR
   about logo colours counts as "grounded", so the "no grounding ⇒ escalate" safe failure stops working.
 - **Decision:** the default is `paraphrase-multilingual-MiniLM-L12-v2` (~50 languages) with INT8 weights
   (`EMBEDDING_MODEL=paraphrase-multilingual-MiniLM-L12-v2-int8`, ONNX file from
-  `Xenova/paraphrase-multilingual-MiniLM-L12-v2`, registered as a fastembed custom model). Its threshold is 0.40:
+  `Xenova/paraphrase-multilingual-MiniLM-L12-v2`, registered as a fastembed custom model). Its threshold was 0.40
+  (0.35 since hybrid retrieval, ADR-A26):
   on-topic 0.48-0.77 (English seed KB) and 0.38-0.69 (Polish KB), off-topic at most 0.25 and 0.37. The eval gate
   passes with any threshold from 0.30 to 0.45.
 - **Memory:** the 1 GiB demo container decided between fp16 and INT8. Measured peak app RSS during seeding and
@@ -896,6 +897,38 @@ flowchart LR
   stopword lists only cover English and Polish). The six-letter prefix conflates some words. The bonus is
   the same for every language, so a language with long compounds (German) gets less from it. A user's
   register should be measured with its own probes before relying on one weight.
+
+### ADR-A26: Multilingual threshold 0.35 after hybrid retrieval
+
+- **Context:** the multilingual models' threshold (0.40, ADR-A11) was measured on dense cosine scores.
+  Hybrid retrieval (ADR-A25) adds a bounded lexical bonus, which lifts short questions and code identifiers
+  but leaves off-topic questions where they were (they share no terms with the rules). With the old value,
+  the lowest on-topic question sat 0.003 above the threshold, so a slightly shorter phrasing would have
+  escalated with `insufficient grounding` although the rule exists. `verdict calibrate` (#49) made the
+  measurement repeatable.
+- **Measurements** (INT8 model, hybrid retrieval, every question set the evals use plus
+  `examples/probes.json`: 43 on-topic questions in English and Polish, short ones and code identifiers,
+  15 off-topic ones):
+
+  | Threshold | On-topic grounded | Off-topic grounded | Golden sets (EN 18, PL 12) |
+  | --- | --- | --- | --- |
+  | 0.40 | 43/43 (lowest 0.403) | 0 | pass |
+  | 0.35 | 43/43 | 0 | pass, no decision changed |
+  | 0.30 | 43/43 | 1 (0.305) | the retrieval guard fails |
+  | 0.28 | 43/43 | 2 | the retrieval guard fails |
+
+  With `RETRIEVAL_MODE=dense` the same sets give 84% coverage at 0.40 and 91% at 0.35, with no off-topic
+  question grounded at either.
+- **Decision:** 0.35 for both multilingual models (fp16 and INT8): the middle of the measured gap (0.305 to
+  0.403), a margin of ~0.05 on each side. bge-small keeps 0.65 (English only; hybrid does not change its
+  overlap problem).
+- **Alternatives:** 0.30 or 0.28, as one user's dense measurement suggested (escalates least, but grounds
+  off-topic questions on the eval sets, which turns the "no grounding ⇒ escalate" safe failure into a
+  guess); keeping 0.40 (no measured gain on the golden sets, but no margin for real, shorter questions).
+- **Trade-offs:** a lower threshold lets weaker passages into the prompt as citations. The grounding gate
+  still needs a rule the question matched (ADR-A24), and the model still names its basis. Every base is
+  different, so the docs point operators to `verdict calibrate` with their own probes; the seed base alone
+  suggests 0.29.
 
 ## Quality gate
 
