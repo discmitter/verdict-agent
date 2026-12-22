@@ -531,6 +531,7 @@ class VerdictNodes:
             f"via {usage.provider}/{usage.model}"
             + (f"; fallback to offline model ({usage.fallback_reason})" if usage.fallback_reason else "")
             + _handover_note(usage)
+            + ("; asked again after a malformed reply" if usage.output_retries else "")
             + "".join(f"; {note}" for note in choice.notes),
             **({"_status": "fallback"} if usage.fallback_reason else {}),
         }

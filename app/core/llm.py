@@ -18,13 +18,19 @@ from typing import Any, Protocol
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.config import Settings
-from app.core.llm_retry import failure_label, rate_limit_hit, with_retries
+from app.core.llm_retry import MIN_CALL_S, failure_label, rate_limit_hit, with_retries
 from app.core.logging import get_logger
 from app.core.pricing import cost_usd
 from app.core.telemetry import langfuse_callbacks
 from app.schemas import Basis, Citation, Decision, LimitHit, Mode, RiskLevel, Usage, merge_limits, parse_basis
 
 log = get_logger(__name__)
+
+MALFORMED_RETRIES = 1  # decide calls repeated after a reply with no valid structured verdict (ADR-A31)
+MALFORMED_NOTE = (
+    "Your previous reply was not a valid structured verdict. Answer again with the required structured "
+    "output only, following every field description."
+)
 
 
 class VerdictDraft(BaseModel):
@@ -158,6 +164,7 @@ def add_usage(a: Usage, b: Usage) -> Usage:
         engine=b.engine or a.engine,
         limit_reached=merge_limits(a.limit_reached, b.limit_reached),
         engine_failures=[*a.engine_failures, *b.engine_failures],
+        output_retries=a.output_retries + b.output_retries,
     )
 
 
@@ -319,7 +326,11 @@ class LangChainDecisionModel:
         messages: list[Any] = [SystemMessage(req.system_prompt), HumanMessage(req.decide_prompt)]
         deadline_at = time.monotonic() + self._deadline_s
         try:
-            out = await asyncio.wait_for(self._invoke(runnable, messages, deadline_at), self._deadline_s)
+            return await asyncio.wait_for(
+                self._decide_attempts(runnable, messages, deadline_at), self._deadline_s
+            )
+        except MalformedOutputError:
+            raise
         except Exception as exc:
             offline = self._check_offline_fallback(req, exc)
             log.warning("llm_decide_fallback", error=_failure(exc))
@@ -328,13 +339,39 @@ class LangChainDecisionModel:
             return draft, offline_usage.model_copy(
                 update={"fallback_reason": reason, "limit_reached": self._limits(exc)}
             )
-        usage = _usage_from_message(out.get("raw"), self.provider, self.model)
-        parsed = out.get("parsed")
-        if not isinstance(parsed, VerdictDraft):
+
+    async def _decide_attempts(
+        self, runnable: Any, messages: list[Any], deadline_at: float
+    ) -> tuple[VerdictDraft, Usage]:
+        """The decide call, asked once more when the reply has no valid structured verdict (ADR-A31).
+
+        Transient errors are retried inside `_invoke` (ADR-A23); a malformed reply is not transient, so the
+        two never stack. The second attempt starts only when a call still fits before the stage deadline,
+        and every attempt's tokens count in the returned usage.
+        """
+        from langchain_core.messages import HumanMessage
+
+        usage = Usage(provider=self.provider, model=self.model, billing="api")
+        attempts = 0
+        while True:
+            attempts += 1
+            out = await self._invoke(runnable, messages, deadline_at)
+            usage = add_usage(usage, _usage_from_message(out.get("raw"), self.provider, self.model))
+            parsed = out.get("parsed")
+            if isinstance(parsed, VerdictDraft):
+                return parsed, usage.model_copy(update={"output_retries": attempts - 1})
             # The parsing error can quote model output: it goes to the server log, never into the verdict.
-            log.warning("llm_malformed_output", error=f"{out.get('parsing_error')!s:.300}")
-            raise MalformedOutputError(f"{self.provider}/{self.model} returned no valid structured verdict")
-        return parsed, usage
+            log.warning("llm_malformed_output", attempt=attempts, error=f"{out.get('parsing_error')!s:.300}")
+            if attempts > MALFORMED_RETRIES:
+                break
+            if time.monotonic() + MIN_CALL_S >= deadline_at:
+                log.warning("llm_retry_skipped", reason="stage deadline", error="malformed output")
+                break
+            messages = [*messages, HumanMessage(MALFORMED_NOTE)]
+        tries = f" after {attempts} attempts" if attempts > 1 else ""
+        raise MalformedOutputError(
+            f"{self.provider}/{self.model} returned no valid structured verdict{tries}"
+        )
 
 
 def _chat_model(provider: str, settings: Settings, model: str | None = None) -> Any | None:

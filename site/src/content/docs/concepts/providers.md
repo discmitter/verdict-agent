@@ -24,6 +24,11 @@ timeout, a 429, a 5xx (529 included) or a connection error the chain is:
 2. the fallback model (`ANTHROPIC_FALLBACK_MODEL` for Anthropic);
 3. the fallback provider (`FALLBACK_PROVIDER`, the heuristic by default).
 
+A reply that does not parse into the verdict schema is not an outage: the same model is asked once more,
+inside the same deadline, and `usage.output_retries` is 1 with both calls counted in tokens and cost. If
+the second reply is malformed too, the verdict escalates as `malformed model output`; no fallback model
+answers for it.
+
 The heuristic matches phrases and does not understand code, so by default it may only escalate: an outage
 never turns into an approval. A request with `"allow_fallback": false` escalates instead of using any
 fallback.

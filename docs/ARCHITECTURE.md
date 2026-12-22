@@ -163,10 +163,10 @@ flowchart LR
 ### ADR-A5: Provider-agnostic factory with a fallback chain
 
 - **Decision:** `LLM_PROVIDER` picks `anthropic` (default for quality: Sonnet), `google` (Gemini free tier,
-  good for zero-cost pilots), `cli` (a coding-agent CLI on a subscription, ADR-A14) or `heuristic`. On timeouts, 429/529 or malformed output, the chain is: bounded
+  good for zero-cost pilots), `cli` (a coding-agent CLI on a subscription, ADR-A14) or `heuristic`. On timeouts, 429/529 or connection errors, the chain is: bounded
   retries with backoff, then the cheaper model of the same vendor (Haiku), then `FALLBACK_PROVIDER`
   (heuristic by default, which may only escalate; see ADR-A4). `allow_fallback: false` on a request skips
-  the whole chain after the retries.
+  the whole chain after the retries. Malformed output is asked again once, then escalates (ADR-A31).
 - **Trade-off:** we design for the lowest common denominator of structured output and tool calling, so some
   vendor-specific features (citations API, extended thinking) are not used by default. Each verdict records
   provider and model, so quality per provider is visible.
@@ -1062,6 +1062,36 @@ flowchart LR
   same deadline, so a failing first engine makes the verdict slower; with the defaults (180 s per run,
   360 s deadline) a run timeout leaves the next engine the remaining 180 s. A caller that wants one engine
   only sets `allowed_engines` to it.
+
+### ADR-A31: An API model with a malformed reply is asked once more
+
+- **Context:** with `anthropic` or `google`, a decide reply that did not parse into the verdict schema (a
+  missing field, a value out of range, prose instead of the tool call) raised `MalformedOutputError` at
+  once and the verdict escalated as `malformed model output`. The CLI provider has asked again once since
+  ADR-A14, and since ADR-A30 another engine answers. API models are not deterministic either: the same
+  prompt usually parses on the next call, so the escalation cost the caller a decision for a one-off slip.
+- **Decision:**
+  - `LangChainDecisionModel.decide` asks the same model chain once more when the reply has no valid
+    structured verdict, with the same messages plus a fixed note that the previous reply was invalid. The
+    bad reply is not sent back: it is model output and may quote untrusted content; the parsing error goes
+    to the server log only (`llm_malformed_output`, with the attempt number).
+  - Exactly one extra attempt (`MALFORMED_RETRIES = 1`, a constant, not a setting). It runs inside the
+    same `LLM_DEADLINE_S` and starts only if a call still fits (`MIN_CALL_S`), like the ADR-A23 retries.
+  - A malformed reply is not a transient error, so the ADR-A23 retries never fire for it, and the second
+    attempt's own transient errors are retried as usual: the two never retry the same failure. A transient
+    failure of the second attempt goes to the fallback chain like any other.
+  - `usage.output_retries` says the model was asked again; tokens and cost of both attempts are counted.
+    The `decide` trace step adds `asked again after a malformed reply`.
+  - Two malformed replies still escalate as `malformed model output: … after 2 attempts`; the offline model
+    never answers for malformed output.
+- **Alternatives:** sending the bad reply and the validation error back for the model to fix (more tokens,
+  echoes model output that may carry injected text, and the CLI path shows a plain retry is enough);
+  falling through to the fallback model (a different, weaker model deciding because the stronger one
+  slipped once; the same model with a fresh call is the better answer); a setting for the retry count (one
+  retry covers the slip, more retries only add latency to a model that is consistently wrong).
+- **Trade-offs:** fewer escalations, at the price of one more decide call (tokens, a few seconds) for the
+  rare malformed reply. A model that keeps returning malformed output now costs two calls per verdict
+  before escalating; `usage.output_retries` and the log make that visible.
 
 ## Quality gate
 
