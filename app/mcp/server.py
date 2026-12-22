@@ -77,6 +77,10 @@ class VerdictSummary(BaseModel):
     reasoning: str
     recommended_actions: list[str]
     escalation_reason: str | None
+    basis: str | None = Field(
+        default=None,
+        description="direct | analogy | none: how the rules support the decision (a signal, never a gate)",
+    )
     citations: list[str] = Field(description="Knowledge base rules the verdict relied on")
     context_used: list[str] = Field(
         default_factory=list, description="Background shown to the model (not rules, never a basis)"
@@ -117,6 +121,7 @@ def summarize(v: VerdictResult) -> VerdictSummary:
         reasoning=v.reasoning,
         recommended_actions=v.recommended_actions,
         escalation_reason=v.escalation_reason,
+        basis=v.basis,
         citations=[_section(c) for c in v.citations],
         context_used=[_section(c) for c in v.context_used],
         scopes=v.scopes,

@@ -198,6 +198,8 @@ class HeuristicDecisionModel:
         draft = self._decide(req)
         if draft.chosen_option in req.options:  # picked verbatim from the options: report which one
             draft.chosen_option_index = req.options.index(draft.chosen_option)
+        if draft.basis is None:  # keyword rules: a cited rule matched the question, or there is none
+            draft.basis = "direct" if draft.cited_sources else "none"
         return draft, Usage()
 
     def _decide(self, req: DecisionRequest) -> VerdictDraft:

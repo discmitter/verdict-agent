@@ -190,6 +190,8 @@ def _summary(v: VerdictResult) -> str:
         index = f" [{v.chosen_option_index}]" if v.chosen_option_index is not None else ""
         label = "instead" if v.decision == Decision.REJECTED else "option"
         lines.append(f"{label}{index}: {v.chosen_option}")
+    if v.basis:
+        lines.append(f"basis: {v.basis}")
     if v.escalation_reason:
         lines.append(f"escalation: {v.escalation_reason}")
     if v.injection_detected:

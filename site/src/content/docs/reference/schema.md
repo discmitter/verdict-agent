@@ -79,6 +79,7 @@ The answer. `decision` is the field to branch on.
 | `context_truncated_at` | integer \| null |  | Set when the (redacted) context was longer than PROMPT_CONTEXT_CHARS: the model saw only this many leading characters. None: the whole context reached the model. |
 | `excluded_sources` | list of string |  | Knowledge-base documents the request's `exclude_sources` matched (globs resolved), sorted, at most 50. They were kept out of retrieval: never cited and never shown to the model as a rule or as background. (at most 50 items) |
 | `warnings` | list of string |  | Problems with the request that did not stop the verdict, e.g. a `context_scopes` entry with no documents (no background from it), or a `scopes` entry with no documents: the verdict is decided from the other scopes, and escalates only when none of the requested scopes exist. |
+| `basis` | `direct` \| `analogy` \| `none` \| null |  | How the cited rules support the decision: `direct` (a rule addresses this situation explicitly), `analogy` (a rule is extended to a case it does not name), `none` (no rule supports it). A signal for the caller's own policy: it never changes the decision, confidence or gate. Null when unknown (e.g. an internal error, or verdicts stored before the field). |
 
 ## Citation
 
