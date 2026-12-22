@@ -110,6 +110,7 @@ Tokens, cost and the model that answered.
 | `engine` | string \| null |  | The CLI engine that answered (claude, gemini, …) when provider is cli. |
 | `limit_reached` | list of [LimitHit](#limithit) |  | Every engine or provider that hit a usage, rate or budget limit during this verdict, also when another engine answered. Pause those until `resets_at` instead of parsing `escalation_reason`. |
 | `engine_failures` | list of string |  | CLI engines that failed (crashed, timed out or returned no valid verdict) before `engine` answered or the verdict escalated, as `cli/<engine>: <reason>`. Each one handed the question to the next allowed engine. Usage limits are in `limit_reached`, not here. |
+| `output_retries` | integer | `0` | Times an API model was asked again because its decide reply had no valid structured verdict (at most 1, ADR-A31). Tokens and cost of every attempt are counted above. |
 
 ## LimitHit
 

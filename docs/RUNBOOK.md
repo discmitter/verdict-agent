@@ -113,7 +113,10 @@ engines that failed even when the verdict was answered, so a CLI that keeps fail
   the reply was not one JSON object matching the schema, twice. The reason names the field and the rule.
   A sudden spike usually means a CLI update changed its output envelope or flags: pin or roll back the CLI,
   or override the flags with `CLI_ENGINE_SETTINGS__<ENGINE>__ARGS`. Prose around the JSON is rejected on
-  purpose; do not loosen the parser.
+  purpose; do not loosen the parser. API models (`anthropic`, `google`) are also asked once more
+  (ADR-A31): `usage.output_retries = 1` and `llm_malformed_output` in the log with `attempt=1`. A rising
+  share of verdicts with `output_retries` means the model or its alias changed; escalations as
+  `malformed model output: … after 2 attempts` follow.
 - **CLI not found** (`no CLI engine is available: claude not installed`, `cli_engine_not_found` in the
   `select_model` step and the log, which names the command): the CLI is not on the server's `PATH`. Install
   it or set `CLI_ENGINE_SETTINGS__<ENGINE>__COMMAND` to its full path.

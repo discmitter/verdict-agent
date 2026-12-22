@@ -119,9 +119,10 @@ A CLI provider adds its own reasons, such as an exhausted subscription window; s
 
 ## Fallbacks and `allow_fallback`
 
-When the primary model fails (timeout, rate limit, malformed output), verdict-agent retries with backoff,
+When the primary model fails (timeout, rate limit, server error), verdict-agent retries with backoff,
 then tries the fallback model and the fallback provider. The last resort is the offline heuristic, which
-escalates by default. `usage.provider`, `usage.model` and `usage.fallback_reason` always say who answered.
+escalates by default. A malformed reply is different: the same model is asked once more
+(`usage.output_retries`), and a second malformed reply escalates. `usage.provider`, `usage.model` and `usage.fallback_reason` always say who answered.
 
 A request with `"allow_fallback": false` skips the fallbacks: if the configured model fails or the daily
 budget is spent, the verdict is ESCALATED with the cause in `escalation_reason`.
