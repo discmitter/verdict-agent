@@ -143,8 +143,11 @@ def render_badge(v: VerdictResult, configured_provider: str | None = None) -> st
     notes: list[tuple[str, str]] = []
     if model_note := _model_note(v, configured_provider):
         notes.append(("warn", model_note))
+    if v.rejected_option:
+        notes.append(("", f"<strong>Rejected option:</strong> {html.escape(v.rejected_option)}"))
     if v.chosen_option:
-        notes.append(("", f"<strong>Chosen option:</strong> {html.escape(v.chosen_option)}"))
+        label = "Instead" if v.decision == Decision.REJECTED else "Chosen option"
+        notes.append(("", f"<strong>{label}:</strong> {html.escape(v.chosen_option)}"))
     if v.escalation_reason:
         notes.append(("", f"<strong>Why a human:</strong> {html.escape(gate_summary(v.escalation_reason))}"))
     if v.injection_detected:

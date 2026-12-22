@@ -247,8 +247,18 @@ class VerdictResult(BaseModel):
     chosen_option: str | None = None
     chosen_option_index: int | None = Field(
         default=None,
-        description="0-based index into the request's `options` of the chosen (or, when ESCALATED, "
-        "recommended) option; null when no options were given or none fits.",
+        description="0-based index into the request's `options` of the option to PURSUE: the one approved; "
+        "when ESCALATED, the one recommended; when REJECTED, the alternative to pursue instead (null when "
+        "the verdict recommends none). Null when no options were given or none fits.",
+    )
+    rejected_option_index: int | None = Field(
+        default=None,
+        description="REJECTED only: 0-based index of the option the verdict rejects (null when it rejects "
+        "the proposal as a whole). Never equal to `chosen_option_index`.",
+    )
+    rejected_option: str | None = Field(
+        default=None,
+        description="The rejected option's text (PII-redacted), when `rejected_option_index` is set.",
     )
     confidence: float = Field(ge=0.0, le=1.0)
     risk_level: RiskLevel

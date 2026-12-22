@@ -30,8 +30,13 @@ def pr_comment(
     reasoning: str,
     actions: list[str],
     citations: list[Citation],
+    rejected: str | None = None,
 ) -> str:
-    option = f" · **Option:** {chosen}" if chosen else ""
+    option = ""
+    if rejected:
+        option += f" · **Rejected:** {rejected}"
+    if chosen:
+        option += f" · **{'Instead' if decision == 'REJECTED' else 'Option'}:** {chosen}"
     return (
         f"### verdict-agent: {decision}\n\n"
         f"**Risk:** {risk} · **Confidence:** {confidence:.2f}{option}\n\n"

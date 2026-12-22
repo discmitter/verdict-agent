@@ -39,7 +39,7 @@ Ask for a verdict on an engineering decision or incident before acting on it. An
 | `repo` | string |  | Repository, for the audit trail |
 | `pr` | string |  | Pull request or task id, for the audit trail |
 
-Returns: `id`, `decision`, `next_step`, `chosen_option`, `chosen_option_index`, `confidence`, `risk_level`, `reasoning`, `recommended_actions`, `escalation_reason`, `citations`, `context_used`, `scopes`, `pr_comment_markdown`.
+Returns: `id`, `decision`, `next_step`, `chosen_option`, `chosen_option_index`, `rejected_option_index`, `confidence`, `risk_level`, `reasoning`, `recommended_actions`, `escalation_reason`, `citations`, `context_used`, `scopes`, `pr_comment_markdown`.
 
 ## `search_knowledge`
 

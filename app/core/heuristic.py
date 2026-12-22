@@ -282,9 +282,13 @@ class HeuristicDecisionModel:
         forbidden_names = {str(p["package"]) for p in forbidden}
         reasons = "; ".join(str(p.get("reason", "")) for p in forbidden)
         if forbidden and (not req.options or best is None):
+            named = [
+                i for i, o in enumerate(req.options) if any(n.lower() in o.lower() for n in forbidden_names)
+            ]
             return VerdictDraft(
                 decision=Decision.REJECTED,
                 chosen_option=None,
+                rejected_option_index=named[0] if len(named) == 1 else None,  # the one option it forbids
                 confidence=0.86,
                 risk_level=RiskLevel.MEDIUM,
                 reasoning=f"The knowledge base forbids {', '.join(sorted(forbidden_names))}: {reasons}",

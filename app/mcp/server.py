@@ -43,7 +43,8 @@ log = get_logger(__name__)
 VERDICT_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"  # also keeps the id safe inside a REST path
 NEXT_STEP = {
     Decision.APPROVED: "Proceed with chosen_option.",
-    Decision.REJECTED: "Do not proceed. Change the approach as the reasoning explains.",
+    Decision.REJECTED: "Do not proceed with the rejected option. Pursue chosen_option instead when it is "
+    "set; otherwise change the approach as the reasoning explains.",
     Decision.ESCALATED: "Stop and ask the user. Show escalation_reason, the options and the recommendation "
     "(chosen_option). Do not decide yourself.",
 }
@@ -64,7 +65,13 @@ class VerdictSummary(BaseModel):
     decision: Decision
     next_step: str
     chosen_option: str | None
-    chosen_option_index: int | None = Field(default=None, description="0-based index into options")
+    chosen_option_index: int | None = Field(
+        default=None,
+        description="0-based index into options of the option to pursue (REJECTED: the alternative)",
+    )
+    rejected_option_index: int | None = Field(
+        default=None, description="REJECTED only: 0-based index of the rejected option"
+    )
     confidence: float
     risk_level: str
     reasoning: str
@@ -104,6 +111,7 @@ def summarize(v: VerdictResult) -> VerdictSummary:
         next_step=NEXT_STEP[v.decision],
         chosen_option=v.chosen_option,
         chosen_option_index=v.chosen_option_index,
+        rejected_option_index=v.rejected_option_index,
         confidence=v.confidence,
         risk_level=v.risk_level.value,
         reasoning=v.reasoning,

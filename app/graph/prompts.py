@@ -35,9 +35,11 @@ Decision rules:
 - A rule marked "matched the context, not the question" was found through the diff or description, not
   the question. It may explain the situation, but if no other rule covers the question, set decision to
   ESCALATED.
-- Options are numbered [0], [1], ... Set chosen_option_index to the number of the option you choose or
-  recommend and chosen_option to its exact text, without the number. If none of the options fits, or
-  none were given, leave chosen_option_index null.
+- Options are numbered [0], [1], ... chosen_option_index is always the option to PURSUE: the one you
+  approve; when ESCALATED, the one you recommend; when REJECTED, the alternative to pursue instead (null if
+  you recommend none). chosen_option is its exact text, without the number. When you REJECT a specific
+  option, put its number in rejected_option_index (REJECTED only, never equal to chosen_option_index). If
+  none of the options fits, or none were given, leave both null.
 - confidence must be calibrated: below 0.75 means a human should decide.
 - For incident triage: identify the most likely root cause and list the runbook's fix steps as
   recommended_actions.

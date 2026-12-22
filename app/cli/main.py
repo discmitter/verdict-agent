@@ -184,9 +184,12 @@ def _summary(v: VerdictResult) -> str:
         f"{v.decision.value}  confidence={v.confidence:.2f}  risk={v.risk_level.value}  "
         f"cost={v.usage.cost_label()}  latency={v.latency_ms:.0f}ms  provider={v.usage.provider}  id={v.id}",
     ]
+    if v.rejected_option:
+        lines.append(f"rejected [{v.rejected_option_index}]: {v.rejected_option}")
     if v.chosen_option:
         index = f" [{v.chosen_option_index}]" if v.chosen_option_index is not None else ""
-        lines.append(f"option{index}: {v.chosen_option}")
+        label = "instead" if v.decision == Decision.REJECTED else "option"
+        lines.append(f"{label}{index}: {v.chosen_option}")
     if v.escalation_reason:
         lines.append(f"escalation: {v.escalation_reason}")
     if v.injection_detected:
