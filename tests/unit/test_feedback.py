@@ -245,6 +245,24 @@ def test_stats_and_list_filter_by_agent_and_reject_a_reversed_window(client: Tes
     assert client.get("/api/v1/verdicts", params={"mode": "nope"}, headers=AUTH).status_code == 422
 
 
+def test_stats_and_list_filter_by_basis(client: TestClient) -> None:
+    body = {"title": "approve runner", "question": "Which retry approach?"}
+    assert client.post("/api/v1/verdicts", json=body, headers=AUTH).status_code == 200
+    stats = client.get("/api/v1/verdicts/stats", headers=AUTH).json()
+    assert set(stats["by_basis"]) == {"direct", "analogy", "none", "unknown"}
+    assert sum(group["verdicts"] for group in stats["by_basis"].values()) == 1
+    stored = client.get("/api/v1/verdicts", headers=AUTH).json()[0]
+    group = stored["basis"] or "unknown"
+    assert stats["by_basis"][group]["verdicts"] == 1
+    if stored["basis"]:
+        matching = client.get("/api/v1/verdicts", params={"basis": stored["basis"]}, headers=AUTH).json()
+        assert [v["id"] for v in matching] == [stored["id"]]
+    other = "analogy" if stored["basis"] != "analogy" else "direct"
+    narrowed = client.get("/api/v1/verdicts/stats", params={"basis": other}, headers=AUTH).json()
+    assert narrowed["overall"]["verdicts"] == 0
+    assert client.get("/api/v1/verdicts/stats", params={"basis": "bogus"}, headers=AUTH).status_code == 422
+
+
 async def test_engine_stores_the_redacted_source_and_filters_on_it(
     settings_factory: Callable[..., Settings], tmp_path: Path
 ) -> None:

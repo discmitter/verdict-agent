@@ -46,7 +46,8 @@ _SUMMARY = (
     "json_extract(v.data, '$.usage.fallback_reason') IS NOT NULL FROM verdicts v"
 )
 _FEEDBACK_COUNTS = (
-    "SELECT v.decision, json_extract(v.data, '$.risk_level'), f.outcome, COUNT(*) FROM verdicts v "
+    "SELECT v.decision, json_extract(v.data, '$.risk_level'), json_extract(v.data, '$.basis'), f.outcome, "
+    "COUNT(*) FROM verdicts v "
     "LEFT JOIN verdict_feedback f ON f.verdict_id = v.id"
 )
 MAX_SUMMARY_WINDOW = 5_000
@@ -71,6 +72,9 @@ def _where(filters: VerdictFilter | None, *extra: tuple[str, object]) -> tuple[s
     if f.provider is not None:
         clauses.append("json_extract(v.data, '$.usage.provider') = ?")
         params.append(f.provider)
+    if f.basis is not None:
+        clauses.append("json_extract(v.data, '$.basis') = ?")
+        params.append(f.basis)
     # julianday parses the stored ISO timestamps with their offset, so the comparison is by instant.
     if f.since is not None:
         clauses.append("julianday(v.created_at) >= julianday(?)")
@@ -147,7 +151,7 @@ class VerdictStore:
     def feedback_stats(self, filters: VerdictFilter | None = None) -> FeedbackStats:
         where, params = _where(filters)
         with self._lock:
-            rows = self._conn.execute(f"{_FEEDBACK_COUNTS}{where} GROUP BY 1, 2, 3", params).fetchall()
+            rows = self._conn.execute(f"{_FEEDBACK_COUNTS}{where} GROUP BY 1, 2, 3, 4", params).fetchall()
         return FeedbackStats.from_counts(rows)
 
     def summary(self, window: int = 1_000, filters: VerdictFilter | None = None) -> VerdictSummary:

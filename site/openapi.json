@@ -106,7 +106,7 @@
           "verdicts"
         ],
         "summary": "List Verdicts",
-        "description": "Stored verdicts, newest first. Filter by agent, scope, mode, provider and time window.",
+        "description": "Stored verdicts, newest first. Filter by agent, scope, mode, provider, basis and time window.",
         "operationId": "list_verdicts_api_v1_verdicts_get",
         "parameters": [
           {
@@ -205,6 +205,29 @@
             "description": "`usage.provider`."
           },
           {
+            "name": "basis",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "direct",
+                    "analogy",
+                    "none"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`basis`: direct, analogy or none.",
+              "title": "Basis"
+            },
+            "description": "`basis`: direct, analogy or none."
+          },
+          {
             "name": "since",
             "in": "query",
             "required": false,
@@ -293,7 +316,7 @@
           "verdicts"
         ],
         "summary": "Feedback Stats",
-        "description": "Agreement with human feedback: overall, per decision and per risk level (declared before `{id}`).\n\nThe same filters as the list narrow it, e.g. `?agent=backlog-runner&since=2026-12-01` keeps a runner's\nverdicts apart from manual tests.",
+        "description": "Agreement with human feedback: overall, per decision, per risk level and per basis (declared before\n`{id}`).\n\nThe same filters as the list narrow it, e.g. `?agent=backlog-runner&since=2026-12-01` keeps a runner's\nverdicts apart from manual tests, and `?basis=analogy` counts only rules applied by analogy.",
         "operationId": "feedback_stats_api_v1_verdicts_stats_get",
         "parameters": [
           {
@@ -368,6 +391,29 @@
               "title": "Provider"
             },
             "description": "`usage.provider`."
+          },
+          {
+            "name": "basis",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "direct",
+                    "analogy",
+                    "none"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`basis`: direct, analogy or none.",
+              "title": "Basis"
+            },
+            "description": "`basis`: direct, analogy or none."
           },
           {
             "name": "since",
@@ -1324,6 +1370,14 @@
             },
             "type": "object",
             "title": "By Risk Level"
+          },
+          "by_basis": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AgreementStats"
+            },
+            "type": "object",
+            "title": "By Basis",
+            "description": "Per `basis`: `direct`, `analogy`, `none`, and `unknown` for verdicts without one."
           }
         },
         "type": "object",

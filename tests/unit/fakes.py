@@ -177,6 +177,6 @@ class FakeEngine:
 
     def feedback_stats(self, filters: VerdictFilter | None = None) -> FeedbackStats:
         return FeedbackStats.from_counts(
-            (v.decision, v.risk_level, v.feedback.outcome if v.feedback else None, 1)
+            (v.decision, v.risk_level, v.basis, v.feedback.outcome if v.feedback else None, 1)
             for v in self._matching(filters)
         )

@@ -23,6 +23,7 @@ from app.api.idempotency import IdempotencyConflictError, IdempotencyStore, Idem
 from app.core.scopes import MAX_SCOPES, is_safe_name, normalize_scopes
 from app.core.server_config import allowed_engines_error
 from app.schemas import (
+    Basis,
     Citation,
     Decision,
     DocumentStats,
@@ -107,6 +108,7 @@ def verdict_filter(
     scope: Annotated[str | None, Query(max_length=200, description="A knowledge scope searched.")] = None,
     mode: Mode | None = None,
     provider: Annotated[str | None, Query(max_length=50, description="`usage.provider`.")] = None,
+    basis: Annotated[Basis | None, Query(description="`basis`: direct, analogy or none.")] = None,
     since: Annotated[
         datetime | None, Query(description="Created at or after (ISO 8601; naive = UTC).")
     ] = None,
@@ -119,6 +121,7 @@ def verdict_filter(
             scope=scope or None,
             mode=mode,
             provider=provider or None,
+            basis=basis,
             since=since,
             until=until,
         )
@@ -136,7 +139,7 @@ async def list_verdicts(
     escalated_only: bool = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[VerdictResult]:
-    """Stored verdicts, newest first. Filter by agent, scope, mode, provider and time window."""
+    """Stored verdicts, newest first. Filter by agent, scope, mode, provider, basis and time window."""
     return await run_in_threadpool(
         engine.list_verdicts, escalated_only=escalated_only, limit=limit, filters=filters
     )
@@ -144,10 +147,11 @@ async def list_verdicts(
 
 @router.get("/verdicts/stats", response_model=FeedbackStats, tags=["verdicts"])
 async def feedback_stats(engine: EngineDep, filters: FilterDep) -> FeedbackStats:
-    """Agreement with human feedback: overall, per decision and per risk level (declared before `{id}`).
+    """Agreement with human feedback: overall, per decision, per risk level and per basis (declared before
+    `{id}`).
 
     The same filters as the list narrow it, e.g. `?agent=backlog-runner&since=2026-12-01` keeps a runner's
-    verdicts apart from manual tests.
+    verdicts apart from manual tests, and `?basis=analogy` counts only rules applied by analogy.
     """
     return await run_in_threadpool(engine.feedback_stats, filters)
 
