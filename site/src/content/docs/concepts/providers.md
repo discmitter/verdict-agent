@@ -75,6 +75,9 @@ it still needs, so the contract is:
   `usage.engine_failures` lists each one (`cli/claude: exited with code 2`), also when another engine
   answered, and the `decide` trace step says `handed over to copilot after …`. One crashed CLI no longer
   costs you the decision.
+- **Shown where you look.** The UI's verdict card names the engine that answered (`CLI agent
+  (subscription) · copilot`) and adds an **Answered by copilot after:** note listing each spent plan and
+  failed engine. `verdict evaluate` prints `provider=cli/copilot` and one `engine: …` line per event.
 - **Never a silent fallback** to the offline model for a spent plan or for malformed output, whatever
   `allow_fallback` says. `allow_fallback` decides what happens when every allowed engine crashed or timed
   out; the escalation reason then lists each engine's failure.

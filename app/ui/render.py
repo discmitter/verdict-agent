@@ -18,6 +18,7 @@ from app.schemas import (
     Decision,
     DocumentStats,
     FeedbackStats,
+    Usage,
     VerdictFilter,
     VerdictResult,
     VerdictSummary,
@@ -136,14 +137,31 @@ def _model_note(v: VerdictResult, configured_provider: str | None) -> str | None
     return None
 
 
+def _model_label(usage: Usage) -> str:
+    label = friendly_model(usage.provider, usage.model)
+    return f"{label} · {usage.engine}" if usage.provider == "cli" and usage.engine else label
+
+
+def engine_note(usage: Usage) -> str | None:
+    """Which engines hit a limit or failed (ADR-A27, ADR-A30) and, after a handover, which one answered."""
+    events = usage.engine_events()
+    if not events:
+        return None
+    handed_over = usage.provider == "cli" and usage.engine
+    head = f"Answered by {html.escape(usage.engine or '')} after" if handed_over else "Limits and failures"
+    return f"<strong>{head}:</strong> " + "; ".join(html.escape(e) for e in events)
+
+
 def render_badge(v: VerdictResult, configured_provider: str | None = None) -> str:
     meta = (
         f"confidence {v.confidence:.0%} · risk {v.risk_level.value} · {v.usage.cost_label()} · "
-        f"{format_latency(v.latency_ms)} · {html.escape(friendly_model(v.usage.provider, v.usage.model))}"
+        f"{format_latency(v.latency_ms)} · {html.escape(_model_label(v.usage))}"
     )
     notes: list[tuple[str, str]] = []
     if model_note := _model_note(v, configured_provider):
         notes.append(("warn", model_note))
+    if note := engine_note(v.usage):
+        notes.append(("warn", note))
     if v.rejected_option:
         notes.append(("", f"<strong>Rejected option:</strong> {html.escape(v.rejected_option)}"))
     if v.chosen_option:
