@@ -118,19 +118,19 @@ def test_store_summary_reads_the_json_in_sql_and_honours_the_window() -> None:
 
 
 def test_agreement_empty_state_says_how_to_record_feedback() -> None:
-    html = render_agreement(FeedbackStats.from_counts([("APPROVED", "LOW", None, 3)]))
+    html = render_agreement(FeedbackStats.from_counts([("APPROVED", "LOW", None, None, 3)]))
     assert "No feedback yet" in html
     assert (
         "/api/v1/verdicts/{id}/feedback" in html and "record_feedback" in html and "verdict feedback" in html
     )
 
 
-def test_agreement_shows_rates_per_decision_and_risk() -> None:
+def test_agreement_shows_rates_per_decision_risk_and_basis() -> None:
     stats = FeedbackStats.from_counts(
         [
-            ("APPROVED", "LOW", "agree", 3),
-            ("ESCALATED", "HIGH", "override", 1),
-            ("REJECTED", "MEDIUM", None, 2),
+            ("APPROVED", "LOW", "direct", "agree", 3),
+            ("ESCALATED", "HIGH", "analogy", "override", 1),
+            ("REJECTED", "MEDIUM", None, None, 2),
         ]
     )
     html = render_agreement(stats)
@@ -138,6 +138,19 @@ def test_agreement_shows_rates_per_decision_and_risk() -> None:
     assert "2 without feedback" in html
     assert "<td>APPROVED</td><td>100%</td><td>3 / 3</td>" in html
     assert "<td>HIGH</td><td>0%</td><td>0 / 1</td>" in html
+    assert "<td>direct</td><td>100%</td><td>3 / 3</td>" in html
+    assert "<td>analogy</td><td>0%</td><td>0 / 1</td>" in html
+    assert stats.by_basis["unknown"].verdicts == 2  # no basis: an error, or stored before the field
+
+
+def test_an_unexpected_stored_basis_counts_as_unknown() -> None:
+    stats = FeedbackStats.from_counts([("APPROVED", "LOW", "bogus", None, 1)])
+    assert stats.by_basis["unknown"].verdicts == 1 and set(stats.by_basis) == {
+        "direct",
+        "analogy",
+        "none",
+        "unknown",
+    }
 
 
 def test_user_text_is_escaped_in_html_and_plain_in_the_table() -> None:
@@ -163,7 +176,7 @@ async def test_stats_tab_loads_the_summary_table_and_a_verdicts_trace() -> None:
     with gr.Blocks() as demo:
         load_stats, inputs, view = _stats_tab(lambda: engine)
     _agents, summary, agreement, ids, rows = await load_stats(ALL_AGENTS, "All time")
-    assert len(inputs) == 2 and len(view) == 5 and len(ids) == 2 and len(rows) == 2
+    assert len(inputs) == 3 and len(view) == 5 and len(ids) == 2 and len(rows) == 2
     assert "50% to a human" in summary and "No feedback yet" in agreement
     show = next(f.fn for f in demo.fns.values() if getattr(f.fn, "__name__", "") == "show")
     badge, details, _how, _tools, _trace = await show(approved.id)
@@ -180,10 +193,15 @@ async def test_stats_tab_loads_the_summary_table_and_a_verdicts_trace() -> None:
 
 
 def _tagged(
-    agent: str | None, *, scopes: list[str] | None = None, provider: str = "cli", **kw: object
+    agent: str | None,
+    *,
+    scopes: list[str] | None = None,
+    provider: str = "cli",
+    basis: str | None = None,
+    **kw: object,
 ) -> VerdictResult:
     v = _verdict(Decision.APPROVED, 100, provider=provider, **kw)  # type: ignore[arg-type]
-    return v.model_copy(update={"source": SourceRef(agent=agent), "scopes": scopes or []})
+    return v.model_copy(update={"source": SourceRef(agent=agent), "scopes": scopes or [], "basis": basis})
 
 
 def _store_with(verdicts: list[VerdictResult]) -> VerdictStore:
@@ -193,10 +211,10 @@ def _store_with(verdicts: list[VerdictResult]) -> VerdictStore:
     return store
 
 
-RUNNER = _tagged("backlog-runner", scopes=["team/decisions"], minutes_ago=5)
-OLD_RUNNER = _tagged("backlog-runner", scopes=["team/decisions"], minutes_ago=60 * 24 * 10)
-MANUAL = _tagged("manual", provider="google", minutes_ago=1)
-LEGACY = _tagged(None, minutes_ago=2)  # stored before `source` was recorded: no agent
+RUNNER = _tagged("backlog-runner", scopes=["team/decisions"], basis="direct", minutes_ago=5)
+OLD_RUNNER = _tagged("backlog-runner", scopes=["team/decisions"], basis="analogy", minutes_ago=60 * 24 * 10)
+MANUAL = _tagged("manual", provider="google", basis="analogy", minutes_ago=1)
+LEGACY = _tagged(None, minutes_ago=2)  # stored before `source` and `basis` were recorded
 ALL = [RUNNER, OLD_RUNNER, MANUAL, LEGACY]
 NOW = datetime.now(UTC)
 
@@ -209,6 +227,10 @@ FILTER_CASES = [
     (VerdictFilter(provider="google"), {MANUAL.id}),
     (VerdictFilter(mode=Mode.INCIDENT_TRIAGE), set()),
     (VerdictFilter(agent="nobody"), set()),
+    (VerdictFilter(basis="direct"), {RUNNER.id}),
+    (VerdictFilter(basis="analogy"), {OLD_RUNNER.id, MANUAL.id}),
+    (VerdictFilter(basis="analogy", agent="backlog-runner"), {OLD_RUNNER.id}),
+    (VerdictFilter(basis="none"), set()),  # a verdict without a basis never matches
 ]
 
 
@@ -237,6 +259,15 @@ def test_offset_timestamps_compare_by_instant() -> None:
     assert not store.list(filters=VerdictFilter(since=datetime(2026, 12, 1, 14, 30, tzinfo=cet)))
 
 
+def test_stats_break_agreement_down_by_basis() -> None:
+    store = _store_with(ALL)
+    store.save_feedback(MANUAL.id, RecordedFeedback(outcome="override"))
+    store.save_feedback(OLD_RUNNER.id, RecordedFeedback(outcome="agree"))
+    by_basis = store.feedback_stats().by_basis
+    assert by_basis["direct"].verdicts == 1 and by_basis["unknown"].verdicts == 1
+    assert by_basis["analogy"].agreement_rate == 0.5 and by_basis["none"].verdicts == 0
+
+
 def test_agents_are_distinct_most_recent_first() -> None:
     store = _store_with(ALL)
     assert store.agents() == ["manual", "backlog-runner"]
@@ -248,6 +279,9 @@ def test_stats_filter_from_the_dropdowns() -> None:
     f = stats_filter("backlog-runner", "Last 7 days", now)
     assert f.agent == "backlog-runner" and f.since == now - timedelta(days=7)
     assert stats_filter(None, "bogus", now).is_empty()  # unknown values never raise
+    assert stats_filter(ALL_AGENTS, "All time", now, basis="By analogy to a rule").basis == "analogy"
+    assert stats_filter(ALL_AGENTS, "All time", now, basis="Any basis").is_empty()
+    assert stats_filter(ALL_AGENTS, "All time", now, basis="bogus").is_empty()
 
 
 def test_empty_filtered_summary_says_so() -> None:

@@ -24,6 +24,8 @@ from app.engine import VerdictEngine
 from app.schemas import DocumentStats, EscalationResolution, Mode, WorkItemContext
 from app.ui.render import (
     ALL_AGENTS,
+    ANY_BASIS,
+    BASIS_CHOICES,
     PERIODS,
     agent_choices,
     empty_outputs,
@@ -547,6 +549,7 @@ def _stats_tab(engine_factory: EngineFactory) -> tuple[Callable[..., Any], list[
             agent_choices([]), value=ALL_AGENTS, label="Agent (source.agent)", allow_custom_value=True
         )
         period = gr.Dropdown(list(PERIODS), value="All time", label="Period")
+        basis = gr.Dropdown(list(BASIS_CHOICES), value=ANY_BASIS, label="Basis")
     summary_html = gr.HTML('<div class="va-stats">Loading…</div>')
     gr.Markdown("**Agreement with humans** — from feedback recorded on verdicts")
     agreement_html = gr.HTML()
@@ -582,9 +585,11 @@ def _stats_tab(engine_factory: EngineFactory) -> tuple[Callable[..., Any], list[
         tool_calls = gr.Dataframe(headers=["tool", "args", "result"], label="Tool calls", wrap=True)
         trace = gr.Dataframe(headers=["node", "status", "ms", "detail"], label="Trace", wrap=True)
 
-    async def load_stats(agent_v: str | None, period_v: str | None) -> tuple[Any, ...]:
+    async def load_stats(
+        agent_v: str | None, period_v: str | None, basis_v: str | None = None
+    ) -> tuple[Any, ...]:
         engine = await asyncio.to_thread(engine_factory)
-        filters = stats_filter(agent_v, period_v)
+        filters = stats_filter(agent_v, period_v, basis=basis_v)
 
         def read() -> tuple[Any, ...]:  # four SQLite reads, off the event loop
             verdicts = engine.list_verdicts(limit=RECENT_VERDICTS, filters=filters)
@@ -628,12 +633,13 @@ def _stats_tab(engine_factory: EngineFactory) -> tuple[Callable[..., Any], list[
             trace_rows(verdict),
         )
 
-    stats_inputs = [agent, period]
+    stats_inputs = [agent, period, basis]
     stats_view = [agent, summary_html, agreement_html, ids, table]
     detail = [badge, details, how, tool_calls, trace]
     refresh.click(load_stats, inputs=stats_inputs, outputs=stats_view, **PRIVATE)
     agent.input(load_stats, inputs=stats_inputs, outputs=stats_view, **PRIVATE)
     period.input(load_stats, inputs=stats_inputs, outputs=stats_view, **PRIVATE)
+    basis.input(load_stats, inputs=stats_inputs, outputs=stats_view, **PRIVATE)
     table.select(on_row, inputs=ids, outputs=lookup, **PRIVATE).then(
         show, inputs=lookup, outputs=detail, **PRIVATE
     )

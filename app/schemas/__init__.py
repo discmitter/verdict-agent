@@ -58,6 +58,7 @@ class RiskLevel(StrEnum):
 Basis = Literal["direct", "analogy", "none"]
 BASIS_VALUES: tuple[str, ...] = ("direct", "analogy", "none")
 BASIS_LABELS = {"direct": "a rule applies directly", "analogy": "by analogy to a rule", "none": "no rule"}
+BASIS_UNKNOWN = "unknown"  # the stats group for verdicts without a basis (errors, stored before the field)
 
 
 def parse_basis(value: object) -> str | None:
@@ -515,15 +516,21 @@ class FeedbackStats(BaseModel):
     by_risk_level: dict[RiskLevel, AgreementStats] = Field(
         default_factory=lambda: {r: AgreementStats() for r in RiskLevel}
     )
+    by_basis: dict[str, AgreementStats] = Field(
+        default_factory=lambda: {b: AgreementStats() for b in (*BASIS_VALUES, BASIS_UNKNOWN)},
+        description="Per `basis`: `direct`, `analogy`, `none`, and `unknown` for verdicts without one.",
+    )
 
     @classmethod
-    def from_counts(cls, counts: Iterable[tuple[str, str, str | None, int]]) -> FeedbackStats:
-        """Build from (decision, risk_level, feedback outcome or None, number of verdicts) rows."""
+    def from_counts(cls, counts: Iterable[tuple[str, str, str | None, str | None, int]]) -> FeedbackStats:
+        """Build from (decision, risk_level, basis, feedback outcome, number of verdicts) rows; basis and
+        outcome may be None."""
         stats = cls()
-        for decision, risk, outcome, count in counts:
+        for decision, risk, basis, outcome, count in counts:
             stats.overall.add(outcome, count)
             stats.by_decision[Decision(decision)].add(outcome, count)
             stats.by_risk_level[RiskLevel(risk)].add(outcome, count)
+            stats.by_basis[basis if basis in BASIS_VALUES else BASIS_UNKNOWN].add(outcome, count)
         return stats
 
 
@@ -611,6 +618,9 @@ class VerdictFilter(BaseModel):
     provider: str | None = Field(
         default=None, min_length=1, max_length=50, description="`usage.provider`, e.g. `cli` or `google`."
     )
+    basis: Basis | None = Field(
+        default=None, description="`basis`: `direct`, `analogy` or `none`; verdicts without one never match."
+    )
     since: datetime | None = Field(default=None, description="Created at or after (naive = UTC).")
     until: datetime | None = Field(default=None, description="Created before (naive = UTC).")
 
@@ -636,6 +646,7 @@ class VerdictFilter(BaseModel):
             and (self.scope is None or self.scope in verdict.scopes)
             and (self.mode is None or verdict.mode == self.mode)
             and (self.provider is None or verdict.usage.provider == self.provider)
+            and (self.basis is None or verdict.basis == self.basis)
             and (self.since is None or (created is not None and created >= self.since))
             and (self.until is None or (created is not None and created < self.until))
         )

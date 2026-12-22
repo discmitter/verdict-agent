@@ -93,7 +93,8 @@ else:
 ```
 
 `basis` is the model's own report, like `confidence`. Record [feedback](/verdict-agent/concepts/feedback/)
-and compare agreement on `direct` and `analogy` verdicts before you rely on it.
+and compare agreement on `direct` and `analogy` verdicts before you rely on it: the stats break agreement down
+`by_basis`, and `?basis=analogy` narrows the stats and the verdict list to one value.
 
 ## Why a verdict escalates
 

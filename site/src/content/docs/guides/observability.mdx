@@ -16,8 +16,8 @@ and latency, and it is stored:
 - **How it decided** in the **Try it** tab: the current verdict's trace and tool calls.
 - **API** (in `/docs`): `GET /api/v1/verdicts` (newest first; `escalated_only`, `limit`),
   `GET /api/v1/verdicts/{id}` (one verdict with usage, latency and trace) and `GET /api/v1/verdicts/stats`
-  (agreement). The list and the stats take the same [filters](/verdict-agent/concepts/feedback/#filter-by-agent-scope-and-time):
-  `agent`, `scope`, `mode`, `provider`, `since`, `until`.
+  (agreement). The list and the stats take the same [filters](/verdict-agent/concepts/feedback/#filter-by-agent-scope-basis-and-time):
+  `agent`, `scope`, `mode`, `provider`, `basis`, `since`, `until`.
 
 A tracing backend adds dashboards over time, search across verdicts and a view of every model call.
 

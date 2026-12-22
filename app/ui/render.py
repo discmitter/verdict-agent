@@ -14,6 +14,7 @@ from app.core.scopes import scope_tree
 from app.schemas import (
     BASIS_LABELS,
     AgreementStats,
+    Basis,
     Citation,
     Decision,
     DocumentStats,
@@ -398,16 +399,31 @@ PERIODS: dict[str, timedelta | None] = {
 }
 
 
+ANY_BASIS = "Any basis"
+BASIS_CHOICES: dict[str, Basis | None] = {
+    ANY_BASIS: None,
+    "Rule applies directly": "direct",
+    "By analogy to a rule": "analogy",
+    "No rule": "none",
+}
+
+
 def agent_choices(agents: list[str]) -> list[str]:
     """The Stats tab's agent dropdown: everything first, then each stored `source.agent`."""
     return [ALL_AGENTS, *agents]
 
 
-def stats_filter(agent: str | None, period: str | None, now: datetime | None = None) -> VerdictFilter:
-    """The Stats tab's two dropdowns as a filter; unknown values mean no filter (never an error)."""
+def stats_filter(
+    agent: str | None, period: str | None, now: datetime | None = None, basis: str | None = None
+) -> VerdictFilter:
+    """The Stats tab's dropdowns as a filter; unknown values mean no filter (never an error)."""
     window = PERIODS.get(period or "")
     since = (now or datetime.now(UTC)) - window if window else None
-    return VerdictFilter(agent=agent if agent and agent != ALL_AGENTS else None, since=since)
+    return VerdictFilter(
+        agent=agent if agent and agent != ALL_AGENTS else None,
+        since=since,
+        basis=BASIS_CHOICES.get(basis or ""),
+    )
 
 
 def render_stats_summary(summary: VerdictSummary, *, filtered: bool = False) -> str:
@@ -456,7 +472,8 @@ def _agreement_table(title: str, groups: list[tuple[str, AgreementStats]]) -> st
 
 
 def render_agreement(stats: FeedbackStats) -> str:
-    """Agreement rate overall, per decision and per risk level; an empty state explains how to record it."""
+    """Agreement rate overall, per decision, per risk level and per basis; an empty state explains how to
+    record it."""
     overall = stats.overall
     rated = overall.agree + overall.override
     if not rated:
@@ -468,9 +485,11 @@ def render_agreement(stats: FeedbackStats) -> str:
     ]
     by_decision = [(d.value, a) for d, a in stats.by_decision.items()]
     by_risk = [(r.value, a) for r, a in stats.by_risk_level.items()]
+    by_basis = list(stats.by_basis.items())
     return (
         f'<div class="va-cards">{"".join(cards)}</div><div class="va-agree-grid">'
-        f"{_agreement_table('decision', by_decision)}{_agreement_table('risk', by_risk)}</div>"
+        f"{_agreement_table('decision', by_decision)}{_agreement_table('risk', by_risk)}"
+        f"{_agreement_table('basis', by_basis)}</div>"
     )
 
 

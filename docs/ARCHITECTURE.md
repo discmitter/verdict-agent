@@ -531,7 +531,7 @@ flowchart LR
   `verdict_feedback` table next to `verdicts` in the same SQLite file, one row per verdict: the latest
   feedback replaces the previous one, so a retry is harmless. Reads join it onto the verdict
   (`VerdictResult.feedback`). `GET /verdicts/stats` is one GROUP BY over both tables: agreement overall, per
-  decision and per risk level, and the count without feedback. Verdicts now also store the request's
+  decision, per risk level and per basis (ADR-A29), and the count without feedback. Verdicts now also store the request's
   (redacted) `options`, so the index can be checked (422 outside them) and shown as text. The MCP server
   (`record_feedback`) and the CLI (`verdict feedback`) call the same engine method.
 - **Alternatives:** a `feedback` field inside the verdict's JSON (like `resolution`): `resolve` rewrites that
@@ -1020,7 +1020,9 @@ flowchart LR
   informational and must not change the decision or confidence. Parsing is lenient: any other value, or
   none, is `null`, so a sloppy field never makes the output malformed. The heuristic reports `direct` when
   it cites a rule and `none` otherwise. It is shown in the PR and escalation comments, the UI badge and Stats
-  table, the CLI summary and the MCP summary.
+  table, the CLI summary and the MCP summary. The verdict list and `GET /verdicts/stats` filter on it
+  (`?basis=`), and the stats break agreement down `by_basis` (`unknown` for verdicts without one), so the
+  agreement on `direct` and `analogy` verdicts can be compared.
 - **Signal only:** the confidence gate never reads `basis`. A test runs every value through approved and
   escalated cases and checks that decision, confidence, escalation reason and chosen option are unchanged.
   The caller applies its own policy, e.g. a runner acting alone only on `APPROVED` + `direct` + LOW risk and

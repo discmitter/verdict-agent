@@ -41,18 +41,24 @@ tells agents to call it when the user decides.
 
 ## Measure agreement
 
-The UI's **Stats** tab shows the agreement rate overall, per decision and per risk level (with how to record
-feedback while there is none). Over the API, `GET /api/v1/verdicts/stats` returns the same numbers:
+The UI's **Stats** tab shows the agreement rate overall, per decision, per risk level and per
+[`basis`](/verdict-agent/concepts/verdicts/) (with how to record feedback while there is none). Over the API,
+`GET /api/v1/verdicts/stats` returns the same numbers:
 
 ```json
 {
   "overall": {"verdicts": 120, "agree": 70, "override": 10, "without_feedback": 40, "agreement_rate": 0.875},
   "by_decision": {"APPROVED": {"verdicts": 60, "agree": 45, "...": "..."}, "REJECTED": {}, "ESCALATED": {}},
-  "by_risk_level": {"LOW": {}, "MEDIUM": {}, "HIGH": {}}
+  "by_risk_level": {"LOW": {}, "MEDIUM": {}, "HIGH": {}},
+  "by_basis": {"direct": {}, "analogy": {}, "none": {}, "unknown": {}}
 }
 ```
 
-### Filter by agent, scope and time
+`by_basis` groups verdicts by how their rules support the decision: `direct`, `analogy` or `none`.
+`unknown` holds verdicts without a basis (an internal error, or stored before the field existed). Compare
+agreement on `direct` and `analogy` before you let an integration act alone on either.
+
+### Filter by agent, scope, basis and time
 
 Manual tests and a runner's real questions land in the same database, so measure them apart. The stats and
 the verdict list take the same filters, and every given one must match:
@@ -63,6 +69,7 @@ the verdict list take the same filters, and every given one must match:
 | `scope` | a knowledge scope the verdict searched |
 | `mode` | `pr_decision` or `incident_triage` |
 | `provider` | `usage.provider`, e.g. `cli`, `google`, `heuristic` |
+| `basis` | `direct`, `analogy` or `none`; verdicts without a basis never match |
 | `since`, `until` | created at or after / before (ISO 8601; a time without an offset is UTC) |
 
 ```bash
@@ -71,8 +78,12 @@ curl -s -H "X-API-Key: $KEY"   "http://127.0.0.1:7860/api/v1/verdicts/stats?agen
 
 Set `source.agent` on every request your integration sends, or its verdicts cannot be told apart.
 Verdicts stored before `source` was recorded have no agent: they match only when `agent` is not given.
-The **Stats** tab has the same filter as two dropdowns: the agents seen so far and a period (last 24 hours,
-7 days, 30 days).
+```bash
+curl -s -H "X-API-Key: $KEY"   "http://127.0.0.1:7860/api/v1/verdicts/stats?agent=backlog-runner&basis=analogy"
+```
+
+The **Stats** tab has the same filter as three dropdowns: the agents seen so far, a period (last 24 hours,
+7 days, 30 days) and the basis.
 
 `agreement_rate` is `agree / (agree + override)`, and `null` while a group has no feedback. Look hardest at
 overrides of APPROVED verdicts: those are false approvals. Add each disagreement to the golden dataset so the
