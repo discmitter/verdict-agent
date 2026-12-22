@@ -1,0 +1,27 @@
+# APM package manifest (https://microsoft.github.io/apm/): `apm install discmitter/verdict-agent` deploys
+# the Agent Skill in skills/verdict-agent and registers the MCP server for each harness the project targets.
+# The Python service itself is packaged by pyproject.toml; this file only describes the agent integration.
+name: verdict-agent
+version: 0.1.0
+description: Ask verdict-agent before engineering decisions (skill + MCP server)
+author: discmitter
+license: MIT
+dependencies:
+  mcp:
+    # Forwards to a deployed verdict-agent. VERDICT_URL and VERDICT_API_KEY come from the environment the
+    # agent starts in; APM writes the references, never their values.
+    - name: verdict-agent
+      registry: false
+      transport: stdio
+      command: uvx
+      args:
+        - --from
+        - git+https://github.com/discmitter/verdict-agent
+        - verdict
+        - mcp
+        - --url
+        - ${VERDICT_URL}
+      env:
+        VERDICT_API_KEY: ${VERDICT_API_KEY}
+      # Codex cannot expand a variable inside args; configure it by hand (see the Codex tab of the guide).
+      targets: [claude, copilot, cursor, gemini, opencode]

@@ -150,6 +150,27 @@ keeps it in sync with the MCP tool names, the CLI flags, the request schema and 
 Install it for the agents that ask for verdicts, never for the account verdict-agent's own CLI engines run
 under.
 
+## APM
+
+The repository is also an [APM](https://microsoft.github.io/apm/) package (`apm.yml`): one install gives a
+project both the skill and the MCP server, pinned in a lockfile.
+
+```bash
+apm install discmitter/verdict-agent             # the skill and the MCP server, for the project's targets
+apm install discmitter/verdict-agent#<commit>    # or pin a commit
+```
+
+- The skill lands in `.claude/skills/verdict-agent/` for Claude Code and `.agents/skills/verdict-agent/` for
+  Copilot and the other harnesses.
+- The MCP server is registered as `verdict-agent` in remote mode: `.mcp.json` (shared by Claude Code and
+  Copilot CLI), Cursor, Gemini CLI and OpenCode. Codex cannot expand a variable inside `args`, so APM skips
+  it there; use the Codex tab above.
+- Set `VERDICT_URL` and `VERDICT_API_KEY` in the environment the agent starts in. APM writes references to
+  them, never their values.
+- `apm.lock.yaml` records the commit and a hash of every file it wrote. `apm install` replays the lock and
+  never moves the version by itself: `apm outdated` shows a newer commit, `apm update` takes it. Commit
+  `apm.yml` and `apm.lock.yaml` so teammates and CI (`apm install --frozen`) get the same files.
+
 ## Hooks and instructions
 
 - **Claude Code:** add a rule to `CLAUDE.md` or `AGENTS.md`: *"When you face a design choice the ADRs might
