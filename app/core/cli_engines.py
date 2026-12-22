@@ -18,10 +18,13 @@ import signal
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Protocol
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.config import CliEngineSettings, Settings
+from app.core.llm_retry import retry_hint_in_text
+from app.schemas import LimitHit
 
 # verdict-agent's own secrets never reach a CLI process.
 SERVICE_SECRETS = (
@@ -126,6 +129,75 @@ def reset_hint(message: str) -> str:
     if m := _RESET_TEXT.search(message):
         return f"resets {m.group(1) or ''}{m.group(2).strip()}"
     return ""
+
+
+_DURATION = re.compile(r"(\d+)\s*(d|days?|h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)\b", re.IGNORECASE)
+_CLOCK = re.compile(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:\(([A-Za-z_]+(?:/[A-Za-z_+-]+)*)\))?", re.I)
+_UNIT_S = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+
+
+def reset_time(message: str, now: datetime | None = None) -> datetime | None:
+    """When the CLI says its limit resets, in UTC; None when it does not say or the time is ambiguous.
+
+    Understands Claude Code's epoch suffix (`…|1767225600`), ISO times (`resets at 2026-01-01T00:00Z`),
+    durations (`resets in 2h 30m`) and a clock time with an IANA zone (`resets 3pm (Europe/Warsaw)`). A clock
+    time without a zone is ambiguous (the CLI's machine, not ours, decides it), so it gives None.
+    """
+    now = now or datetime.now(UTC)
+    if m := _RESET_EPOCH.search(message):
+        return datetime.fromtimestamp(int(m.group(1)), UTC)
+    m = _RESET_TEXT.search(message)
+    if m is None:
+        return None
+    prep, text = (m.group(1) or "").strip().lower(), m.group(2).strip()
+    if prep == "in":
+        seconds = sum(int(n) * _UNIT_S[u[0].lower()] for n, u in _DURATION.findall(text))
+        return now + timedelta(seconds=seconds) if seconds else None
+    with contextlib.suppress(ValueError):
+        when = datetime.fromisoformat(text.split()[0].replace("Z", "+00:00"))
+        return (when if when.tzinfo else when.replace(tzinfo=UTC)).astimezone(UTC)
+    return _clock_time(text, now)
+
+
+def _clock_time(text: str, now: datetime) -> datetime | None:
+    m = _CLOCK.match(text)
+    if m is None or not m.group(4):
+        return None
+    hour, minute, ampm = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower()
+    if ampm:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if ampm == "pm" else 0)
+    if hour > 23 or minute > 59:
+        return None
+    try:
+        zone = ZoneInfo(m.group(4))
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+    local_now = now.astimezone(zone)
+    when = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if when <= local_now:  # "resets 3pm" said after 3pm means tomorrow
+        when += timedelta(days=1)
+    return when.astimezone(UTC)
+
+
+def limit_hit(engine: str, model: str | None, message: str, now: datetime | None = None) -> LimitHit:
+    """An exhausted plan as data. `message` is ours: the CLI's own text never leaves the server log."""
+    now = now or datetime.now(UTC)
+    hint = retry_hint_in_text(message)
+    when = reset_time(message, now)
+    if when is None and hint is not None:
+        when = now + timedelta(seconds=hint)
+    suffix = f" ({reset_hint(message)})" if reset_hint(message) else ""
+    return LimitHit(
+        provider="cli",
+        engine=engine,
+        model=model,
+        kind="usage_limit",
+        resets_at=when,
+        retry_after_s=round(hint) if hint is not None else None,
+        message=f"cli/{engine}: the subscription's usage limit is reached{suffix}",
+    )
 
 
 def _json_object(text: str) -> dict[str, Any] | None:

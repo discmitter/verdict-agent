@@ -30,6 +30,9 @@ QUESTION_QUERIES: frozenset[str] = frozenset({"question", "options", "tool"})
 IngestStatus = Literal["added", "updated", "unchanged"]
 # api: metered per-token spend; subscription: a CLI on the user's plan; none: offline model, nothing billed.
 Billing = Literal["api", "subscription", "none"]
+# usage_limit: a subscription window is spent (a CLI engine's plan); rate_limit: the provider answered 429 /
+# RESOURCE_EXHAUSTED and the call failed; budget: DAILY_BUDGET_USD is spent, metered models are not used.
+LimitKind = Literal["usage_limit", "rate_limit", "budget"]
 # agree: the human decided as the verdict (for ESCALATED: its recommendation) said. override: differently.
 FeedbackOutcome = Literal["agree", "override"]
 MAX_OPTIONS = 6
@@ -168,6 +171,38 @@ class TraceStep(BaseModel):
     detail: str = ""
 
 
+class LimitHit(BaseModel):
+    """A usage, rate or budget limit that kept a model from answering this verdict (ADR-A27)."""
+
+    provider: str = Field(description="`cli`, `anthropic`, `google`, …: whose limit was hit.")
+    engine: str | None = Field(default=None, description="The CLI engine (claude, gemini, …) for `cli`.")
+    model: str | None = Field(default=None, description="The model, when known.")
+    kind: LimitKind = Field(description="`usage_limit`, `rate_limit` or `budget`.")
+    resets_at: datetime | None = Field(
+        default=None,
+        description="When the limit resets (UTC), if the engine or provider said so; null when unknown.",
+    )
+    retry_after_s: int | None = Field(
+        default=None, description="The provider's retry hint in seconds, if it gave one."
+    )
+    message: str = Field(description="Our own short label; never raw CLI or provider output.")
+
+    def key(self) -> tuple[str, str | None, str]:
+        return (self.provider, self.engine, self.kind)
+
+
+def merge_limits(*groups: Iterable[LimitHit]) -> list[LimitHit]:
+    """One entry per (provider, engine, kind), first seen first; a later hit fills an unknown reset time."""
+    merged: dict[tuple[str, str | None, str], LimitHit] = {}
+    for hit in (h for group in groups for h in group):
+        old = merged.get(hit.key())
+        if old is None:
+            merged[hit.key()] = hit
+        elif old.resets_at is None and hit.resets_at is not None:
+            merged[hit.key()] = old.model_copy(update={"resets_at": hit.resets_at})
+    return list(merged.values())
+
+
 class Usage(BaseModel):
     provider: str = "heuristic"
     model: str = "heuristic"
@@ -186,6 +221,12 @@ class Usage(BaseModel):
     )
     engine: str | None = Field(
         default=None, description="The CLI engine that answered (claude, gemini, …) when provider is cli."
+    )
+    limit_reached: list[LimitHit] = Field(
+        default_factory=list,
+        description="Every engine or provider that hit a usage, rate or budget limit during this verdict, "
+        "also when another engine answered. Pause those until `resets_at` instead of parsing "
+        "`escalation_reason`.",
     )
 
     def cost_label(self) -> str:

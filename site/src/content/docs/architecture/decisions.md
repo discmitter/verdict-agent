@@ -35,3 +35,4 @@ The ADRs live in one place, [`docs/ARCHITECTURE.md`](https://github.com/discmitt
 | [ADR-A24](https://github.com/discmitter/verdict-agent/blob/main/docs/ARCHITECTURE.md#adr-a24-grounding-comes-from-what-the-question-matched) | Grounding comes from what the question matched |
 | [ADR-A25](https://github.com/discmitter/verdict-agent/blob/main/docs/ARCHITECTURE.md#adr-a25-hybrid-retrieval---dense-meaning-plus-exact-words-and-identifiers) | Hybrid retrieval - dense meaning plus exact words and identifiers |
 | [ADR-A26](https://github.com/discmitter/verdict-agent/blob/main/docs/ARCHITECTURE.md#adr-a26-multilingual-threshold-035-after-hybrid-retrieval) | Multilingual threshold 0.35 after hybrid retrieval |
+| [ADR-A27](https://github.com/discmitter/verdict-agent/blob/main/docs/ARCHITECTURE.md#adr-a27-limits-as-data-and-an-exhausted-engine-hands-over-to-the-next-allowed-one) | Limits as data, and an exhausted engine hands over to the next allowed one |

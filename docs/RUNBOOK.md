@@ -96,9 +96,11 @@ Verdicts come from a coding-agent CLI on a subscription (ADR-A14): `usage.provid
   process tree is killed on timeout; if CLI processes pile up anyway, check that `taskkill` (Windows) is on
   `PATH`.
 - **Exhausted plan** (`cli/<engine>: the subscription's usage limit is reached (resets …)`): expected
-  protection, not a bug. Verdicts escalate until the window resets; nothing falls back to another model.
-  Spread load by listing a second engine in `CLI_ENGINES` and letting callers pick with `allowed_engines`,
-  or move heavy callers to an API provider. Check whether a looping agent burns the shared window.
+  protection, not a bug. The next engine the request allows answers instead (ADR-A27); verdicts escalate
+  only when every allowed engine is spent, and the heuristic never answers for an exhausted plan. Each
+  spent engine is in `usage.limit_reached` with `resets_at` when the CLI said: callers should pause it
+  until then rather than parse the reason. Spread load by listing a second engine in `CLI_ENGINES`, or move
+  heavy callers to an API provider. Check whether a looping agent burns the shared window.
 - **Malformed output** (`malformed model output: <engine> returned no valid verdict after one retry: …`):
   the reply was not one JSON object matching the schema, twice. The reason names the field and the rule.
   A sudden spike usually means a CLI update changed its output envelope or flags: pin or roll back the CLI,

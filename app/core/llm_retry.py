@@ -19,9 +19,11 @@ import random
 import re
 import time
 from collections.abc import Awaitable, Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.core.logging import get_logger
+from app.schemas import LimitHit
 
 log = get_logger(__name__)
 
@@ -37,6 +39,7 @@ TRANSIENT_TYPES = (
     "ResourceExhausted",
 )
 TRANSIENT_MARKERS = ("RESOURCE_EXHAUSTED", "UNAVAILABLE", "overloaded_error", "high demand", "rate limit")
+RATE_LIMIT_MARKERS = ("resource_exhausted", "rate limit", "quota", "too many requests")
 
 BACKOFF_BASE_S = 2.0  # first retry after 1-2 s, then 2-4 s, 4-8 s ... (full jitter on the upper half)
 MIN_CALL_S = 1.0  # time a retried call needs at least; a retry that cannot get it is not started
@@ -102,16 +105,53 @@ def _header_hint(e: BaseException) -> float | None:
     return None
 
 
+def retry_hint_in_text(text: str) -> float | None:
+    """A retry hint written in an error message ("Please retry in 17.8s."), in seconds."""
+    for pattern in _HINTS:
+        if match := pattern.search(text):
+            return float(match.group(1))
+    return None
+
+
 def retry_after_s(exc: BaseException) -> float | None:
     """The provider's own hint for when to retry, in seconds, if it gave one."""
     for e in _chain(exc):
         if (hint := _header_hint(e)) is not None:
             return max(0.0, hint)
-        text = str(e)
-        for pattern in _HINTS:
-            if match := pattern.search(text):
-                return float(match.group(1))
+        if (hint := retry_hint_in_text(str(e))) is not None:
+            return hint
     return None
+
+
+def is_rate_limit(exc: BaseException) -> bool:
+    """A 429 / RESOURCE_EXHAUSTED: the caller's quota, not an outage (503 and 529 are not limits)."""
+    code = status_code(exc)
+    if code is not None:
+        return code == 429
+    for e in _chain(exc):
+        if any(t in type(e).__name__ for t in ("RateLimit", "ResourceExhausted")):
+            return True
+        if any(m in str(e).lower() for m in RATE_LIMIT_MARKERS):
+            return True
+    return False
+
+
+def rate_limit_hit(
+    exc: BaseException, provider: str, model: str, now: datetime | None = None
+) -> LimitHit | None:
+    """The limit behind a failed call as data (ADR-A27), or None when the failure was not a rate limit."""
+    if not is_rate_limit(exc):
+        return None
+    hint = retry_after_s(exc)
+    when = (now or datetime.now(UTC)) + timedelta(seconds=hint) if hint is not None else None
+    return LimitHit(
+        provider=provider,
+        model=model,
+        kind="rate_limit",
+        resets_at=when,
+        retry_after_s=round(hint) if hint is not None else None,
+        message=f"{provider}/{model}: rate limited ({failure_label(exc)})",
+    )
 
 
 def failure_label(exc: BaseException) -> str:
