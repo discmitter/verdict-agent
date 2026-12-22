@@ -22,6 +22,7 @@ from app.core.client import retry_hint
 from app.core.client_timeout import DEFAULT_CLIENT_TIMEOUT_S, client_timeout
 from app.core.config import get_settings
 from app.core.logging import get_logger
+from app.core.recursion import REFUSAL, inside_engine
 from app.core.server_config import CONFIG_TIMEOUT_S, allowed_engines_error, check_client
 from app.engine import VerdictEngine
 from app.schemas import (
@@ -261,6 +262,16 @@ Scopes = Annotated[
 ]
 
 
+def _refuse_inside_engine() -> None:
+    """A verdict's own CLI engine must not start another verdict or record feedback (ADR-A32).
+
+    Read-only lookups (`search_knowledge`, `list_scopes`) stay available: they run no model, so they cannot
+    loop, and they only show the knowledge base the engine already answers from.
+    """
+    if inside_engine():
+        raise ToolError(REFUSAL)
+
+
 def build_server(backend: Backend) -> MCPServer:
     server = MCPServer(name="verdict-agent", instructions=INSTRUCTIONS)
 
@@ -312,6 +323,7 @@ def build_server(backend: Backend) -> MCPServer:
         Answers from the team's ADRs, runbooks and standards. Returns APPROVED (proceed), REJECTED (do not)
         or ESCALATED (stop and ask the user). Follow `next_step`.
         """
+        _refuse_inside_engine()
         try:
             ctx = WorkItemContext(
                 mode=mode,
@@ -383,6 +395,7 @@ def build_server(backend: Backend) -> MCPServer:
 
         Latest feedback wins. It does not change the verdict or the knowledge base.
         """
+        _refuse_inside_engine()
         try:
             feedback = VerdictFeedback(
                 outcome=outcome, chosen_option_index=chosen_option_index, note=note, given_by="mcp"

@@ -43,6 +43,7 @@ from app.core.client_timeout import (
     client_timeout,
 )
 from app.core.config import get_settings
+from app.core.recursion import REFUSAL, inside_engine
 from app.core.scopes import normalize_scopes
 from app.core.server_config import CONFIG_PATH, CONFIG_TIMEOUT_S, allowed_engines_error, check_client
 from app.engine import get_engine
@@ -92,6 +93,12 @@ app = _VerdictTyper(
 def _fail(message: str) -> typer.Exit:
     typer.echo(f"error: {message}", err=True)
     return typer.Exit(EXIT_ERROR)
+
+
+def _refuse_inside_engine() -> None:
+    """A verdict's own CLI engine must not start another verdict or record feedback (ADR-A32)."""
+    if inside_engine():
+        raise _fail(REFUSAL)
 
 
 def _scopes(raw: list[str] | None) -> list[str]:
@@ -233,6 +240,7 @@ def evaluate(
     ] = None,
 ) -> None:
     """Ask for a verdict. Exit code: 0=APPROVED 1=REJECTED 2=ESCALATED 3=error."""
+    _refuse_inside_engine()
     ctx = _load_context(file)
     if language:
         ctx = _with_language(ctx, language)
@@ -437,6 +445,7 @@ def feedback(
     timeout: TimeoutOption = DEFAULT_CLIENT_TIMEOUT_S,
 ) -> None:
     """Record human feedback on a verdict (latest wins). Never writes to the knowledge base."""
+    _refuse_inside_engine()
     try:
         body = VerdictFeedback.model_validate(
             {"outcome": outcome, "chosen_option_index": option, "note": note, "given_by": by}

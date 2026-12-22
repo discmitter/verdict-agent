@@ -24,17 +24,22 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.config import CliEngineSettings, Settings
 from app.core.llm_retry import retry_hint_in_text
+from app.core.recursion import ENGINE_CALL_ENV
 from app.schemas import LimitHit
 
 # verdict-agent's own secrets never reach a CLI process.
 SERVICE_SECRETS = (
     "VERDICT_API_KEYS",
+    "VERDICT_API_KEY",
     "QDRANT_API_KEY",
     "LANGFUSE_PUBLIC_KEY",
     "LANGFUSE_SECRET_KEY",
     "ANTHROPIC_API_KEY",
     "GOOGLE_API_KEY",
 )
+# MCP server names verdict-agent is registered under (docs: `verdict-agent`; `verdict` in earlier docs);
+# engines that can disable one by name do.
+MCP_SERVER_NAMES = ("verdict", "verdict-agent")
 # Short, fixed and free of shell metacharacters: on Windows the npm shims run through cmd.exe.
 INSTRUCTION = "Answer the request on standard input with the JSON object only."
 _LIMIT = re.compile(
@@ -252,7 +257,21 @@ class CliEngine:
         return shutil.which(self.command)
 
     def argv(self, executable: str, schema: dict[str, Any]) -> list[str]:
-        return [executable, *self.args, *self.model_args(), *self.schema_args(schema), *self.trailing_args()]
+        return [
+            executable,
+            *self.args,
+            *self.guard_args(),
+            *self.model_args(),
+            *self.schema_args(schema),
+            *self.trailing_args(),
+        ]
+
+    def guard_args(self) -> list[str]:
+        """Flags that keep the user's hooks and verdict-agent's MCP server out (ADR-A32).
+
+        Added even when `args` (CLI_ENGINE_SETTINGS__<NAME>__ARGS) replaces the defaults: a safety rule.
+        """
+        return []
 
     def model_args(self) -> list[str]:
         return ["--model", self.model] if self.model else []
@@ -265,8 +284,9 @@ class CliEngine:
         return []
 
     def env(self, base: Mapping[str, str]) -> dict[str, str]:
+        """The parent's environment without secrets, plus the recursion marker its children inherit."""
         hidden = {*SERVICE_SECRETS, *self.drop_env}
-        return {k: v for k, v in base.items() if k.upper() not in hidden}
+        return {**{k: v for k, v in base.items() if k.upper() not in hidden}, ENGINE_CALL_ENV: "1"}
 
     def parse(self, result: ProcessResult) -> EngineReply:
         """Plain-text engines: stdout is the answer; a non-zero exit is a failure."""
@@ -295,6 +315,10 @@ class ClaudeCodeEngine(CliEngine):
         "--system-prompt", INSTRUCTION,  # replaces the coding-agent prompt; our rules come over stdin
     )  # fmt: skip
     drop_env = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDECODE")
+
+    def guard_args(self) -> list[str]:
+        # Tools, MCP servers and skills are already off above; this turns off user and plugin hooks.
+        return ["--settings", json.dumps({"disableAllHooks": True}, separators=(",", ":"))]
 
     def model_args(self) -> list[str]:
         return [*super().model_args(), *(["--effort", self.effort] if self.effort else [])]
@@ -364,6 +388,11 @@ class CopilotCliEngine(CliEngine):
         "--deny-tool=shell",
         "--deny-tool=write",  # prompt mode denies anything else that would ask for approval
     )  # fmt: skip
+
+    def guard_args(self) -> list[str]:
+        # The user's own MCP servers still load (there is no flag against that); verdict-agent's is turned
+        # off by name. Copilot has no flag against user hooks either: the recursion marker covers those.
+        return [arg for name in MCP_SERVER_NAMES for arg in ("--disable-mcp-server", name)]
 
     def model_args(self) -> list[str]:
         return [*super().model_args(), *(["--reasoning-effort", self.effort] if self.effort else [])]
