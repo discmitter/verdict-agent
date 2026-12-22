@@ -9,7 +9,7 @@ import typer
 
 from app.cli import main as cli
 from app.mcp.server import LocalBackend, build_server
-from app.schemas import WorkItemContext
+from app.schemas import LimitHit, Usage, VerdictResult, WorkItemContext
 from tests.unit.fakes import FakeEngine
 
 SKILL = Path(__file__).resolve().parents[2] / "skills" / "verdict-agent" / "SKILL.md"
@@ -41,7 +41,17 @@ def test_cli_usage_and_example_match_the_code() -> None:
     # Read the options from the Click command, not from --help: rich styles the help text (ANSI codes in CI).
     evaluate = typer.main.get_command(cli.app).commands["evaluate"]  # type: ignore[attr-defined]
     options = {opt for param in evaluate.params for opt in param.opts}
-    assert {"--json", "--url", "--scope"} <= options
+    assert {"--json", "--url", "--scope", "--timeout"} <= options
     example = re.search(r"```json\n(.*?)```", text, re.DOTALL)
     assert example is not None
     WorkItemContext.model_validate_json(example.group(1))
+
+
+def test_result_fields_the_skill_names_exist() -> None:
+    text = SKILL.read_text(encoding="utf-8")
+    result = {"basis", "warnings", "excluded_sources", "chosen_option_index", "rejected_option_index"}
+    usage = {"limit_reached", "engine_failures"}
+    assert all(f"`{name}`" in text or f"`usage.{name}`" in text for name in result | usage)
+    assert result <= VerdictResult.model_fields.keys()
+    assert usage <= Usage.model_fields.keys()
+    assert "resets_at" in LimitHit.model_fields
