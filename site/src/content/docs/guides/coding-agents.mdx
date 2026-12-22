@@ -129,17 +129,26 @@ start a verdict from inside a verdict. See [Recursion guard](/verdict-agent/conc
 
 [`skills/verdict-agent`](https://github.com/discmitter/verdict-agent/blob/main/skills/verdict-agent/SKILL.md)
 packages the integration rules as an [Agent Skill](https://agentskills.io): when to ask, how to write a good
-question, how to pick a scope, what to do with APPROVED, REJECTED, ESCALATED and errors, and when to record
+question, how to pick a scope, what to do with APPROVED, REJECTED, ESCALATED and errors, how to read the
+signals in the result (`basis`, `warnings`, `excluded_sources`, `usage.limit_reached`) and when to record
 feedback. It forbids rephrasing a question after ESCALATED and editing context to dodge injection detection.
 The agent loads it only when a decision comes up.
 
 ```bash
 npx skills add discmitter/verdict-agent        # Claude Code, Codex, Cursor, Copilot and others
-cp -r skills/verdict-agent .claude/skills/     # or copy it by hand (Claude Code shown)
 ```
 
+Or copy the folder by hand:
+
+| Agent | For one project | For you, in every project |
+| --- | --- | --- |
+| Claude Code | `.claude/skills/verdict-agent/` | `~/.claude/skills/verdict-agent/` |
+| GitHub Copilot CLI | `.github/skills/verdict-agent/` (also reads `.claude/skills/`) | `~/.copilot/skills/verdict-agent/`, or `copilot skill add <folder>` |
+
 The skill calls `request_verdict` when the MCP server is configured and the CLI otherwise. A unit test
-keeps it in sync with the MCP tool names, the CLI flags and the request schema.
+keeps it in sync with the MCP tool names, the CLI flags, the request schema and the result fields it names.
+Install it for the agents that ask for verdicts, never for the account verdict-agent's own CLI engines run
+under.
 
 ## Hooks and instructions
 
