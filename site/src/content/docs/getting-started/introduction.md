@@ -87,6 +87,22 @@ Branch on `decision`:
 Every verdict also carries a ready-to-post PR comment, an ADR draft, the per-step trace, token usage, cost
 and latency. The full field list is in the [schema reference](/verdict-agent/reference/schema/).
 
+A verdict also tells the caller how far to trust it, so the caller's own policy can decide instead of
+verdict-agent escalating on every doubt:
+
+- `basis`: whether a cited rule addresses the situation `direct`ly or is applied by `analogy`;
+- `citations[].matched_by`: which part of the request found each rule (the question, the options, the
+  context);
+- `warnings`: problems that did not stop the verdict, such as an unknown scope that was ignored;
+- `excluded_sources`: the documents your `exclude_sources` kept out of the decision;
+- `rejected_option_index`: on a rejection, the option rejected, next to `chosen_option_index`, the one to
+  pursue instead;
+- `usage.limit_reached` and `usage.engine_failures`: which engine's plan is spent (and when it resets) and
+  which engines failed before another one answered.
+
+See [Verdicts and escalation](/verdict-agent/concepts/verdicts/) and
+[Retrieval and citations](/verdict-agent/concepts/retrieval/).
+
 ## The safe failure mode
 
 Escalation is the designed outcome whenever an autonomous answer could be wrong. A verdict is
@@ -94,8 +110,9 @@ Escalation is the designed outcome whenever an autonomous answer could be wrong.
 
 - the risk is `HIGH` (auth, PII, payments, breaking API changes, destructive migrations, new infrastructure);
 - confidence is below `MIN_CONFIDENCE` (0.75 by default);
-- no rule document in the knowledge base grounds the answer;
-- the model output is malformed, or the model and its fallbacks fail;
+- no rule document in the knowledge base grounds the answer, or rules were found only through the context
+  (the diff, a PR description) and none through the question;
+- the model output is still malformed after one retry, or every allowed model, engine and fallback fails;
 - prompt-injection markers are found, or the diff changes agent instructions or tooling;
 - anything inside the engine errors. The API never returns a half-made decision as a 500.
 

@@ -34,21 +34,22 @@ flowchart LR
 ```
 
 - **Two modes, one engine:** `pr_decision` (implementation dilemmas) and `incident_triage` (logs → root cause + runbook steps).
-- **Grounded:** every verdict cites the knowledge-base sections it relied on; no grounding ⇒ no autonomous decision.
-- **Safe failure mode:** high risk, low confidence, malformed model output, injection attempts and internal errors all end in `ESCALATED`, never in a guess.
+- **Grounded:** every verdict cites the knowledge-base sections it relied on; no grounding ⇒ no autonomous decision. Retrieval is hybrid (meaning plus exact words and code identifiers, `RETRIEVAL_MODE`), and each citation says which part of the request found it (`matched_by`): an approval or rejection needs a rule the *question* matched, not one only the diff led to ([Retrieval](https://discmitter.github.io/verdict-agent/concepts/retrieval/)).
+- **Safe failure mode:** high risk, low confidence, malformed model output, injection attempts and internal errors all end in `ESCALATED`, never in a guess. Before that, a malformed reply is asked for once more and a failed or spent CLI engine hands the question to the next allowed one, so one failing model does not escalate while another allowed one can answer.
+- **Decides, and says how sure:** instead of escalating on every doubt, a verdict carries signals the caller can act on: `basis` (a rule applies `direct`ly or by `analogy`), `warnings` (e.g. an unknown scope it ignored), `excluded_sources` (what `exclude_sources` kept out), `usage.limit_reached` (which engine's plan is spent and when it resets) and, for a rejection, `rejected_option_index` next to the option to pursue instead ([Verdicts](https://discmitter.github.io/verdict-agent/concepts/verdicts/)).
 - **Learning loop:** human rulings on escalations become ADRs in the knowledge base, so the same question is not escalated twice. The ADR format is a template you can replace (`ADR_TEMPLATE_PATH`), and `ADR_WRITEBACK=false` keeps rulings out of the knowledge base for projects with their own decision register.
-- **Agreement metrics:** `POST /api/v1/verdicts/{id}/feedback` records whether the human agreed with a verdict of any decision (shadow mode included) without touching the knowledge base; `GET /api/v1/verdicts/stats` gives the agreement rate per decision and risk level.
-- **Knowledge scopes (optional):** one service for the whole company, with the knowledge base split by folder per team, domain or project (`payments/`, `payments/checkout/`). A request with `"scopes": ["payments"]` answers from that folder, its sub-folders and the shared documents above it. Without `scopes` it searches everything. An unknown scope escalates instead of answering from someone else's rules.
+- **Agreement metrics:** `POST /api/v1/verdicts/{id}/feedback` records whether the human agreed with a verdict of any decision (shadow mode included) without touching the knowledge base; `GET /api/v1/verdicts/stats` gives the agreement rate per decision, risk level and `basis`, filtered by agent, scope, `basis` and time.
+- **Knowledge scopes (optional):** one service for the whole company, with the knowledge base split by folder per team, domain or project (`payments/`, `payments/checkout/`). A request with `"scopes": ["payments"]` answers from that folder, its sub-folders and the shared documents above it. Without `scopes` it searches everything. An unknown scope is dropped with a warning, and a request whose scopes are all unknown escalates instead of answering from someone else's rules.
 - **Rules vs. background:** documents are `rule` (ADRs, standards, decision registers) or `context` (PR descriptions, reviews, tasks), set in front matter or per folder. Only rules are cited and ground a verdict. Background from `context_scopes` reaches the model in a separate, labelled block, so an answer found only in a PR description escalates.
 - **Incremental knowledge base:** restarts and `verdict reindex --prune` (or `POST /api/v1/knowledge/reindex`) embed only new or changed documents and drop the ones whose file is gone, so a pipeline can rebuild the knowledge base after every merge.
-- **Provider-agnostic:** Anthropic Claude (default), Google Gemini, coding-agent CLIs on your subscription (Claude Code, Gemini CLI, GitHub Copilot CLI, Codex CLI), or an offline deterministic heuristic model, with retry → fallback model → fallback provider.
+- **Provider-agnostic:** Anthropic Claude (default), Google Gemini, coding-agent CLIs on your subscription (Claude Code, Gemini CLI, GitHub Copilot CLI, Codex CLI), or an offline deterministic heuristic model, with retry → fallback model → fallback provider. `GET /api/v1/config` tells a client the server's engines, limits and timeouts, and an `allowed_engines` list naming none of the server's engines is rejected with `422` instead of escalating.
 
 ## Engineering, not a prompt wrapper
 
 | Concern | Implementation |
 | --- | --- |
 | Security | PII/secret redaction before any LLM, vector store or log · untrusted input fenced as data · injection ⇒ escalate · constant-time API-key auth · upload validation |
-| Reliability | timeouts on every call · bounded retries + fallback chain · `Idempotency-Key` (replays never re-run the agent, also after a restart; stored in SQLite) · bounded tool loop · rate limiting |
+| Reliability | timeouts on every call · bounded retries + fallback chain · one retry for a malformed reply · CLI engine handover · `Idempotency-Key` (replays never re-run the agent, also after a restart; stored in SQLite) · bounded tool loop · rate limiting |
 | Quality gate | 18-case golden dataset (+12 asked in Polish) in CI: safety escalation recall 100 %, zero false approvals, accuracy and grounding ≥ 85 % ([tests/evals](tests/evals)) |
 | Observability | per-node trace, latency and **cost per verdict** in every response · **Stats** tab in the UI (decisions, escalation rate, p50/p95 latency, cost, models, agreement with humans, recent verdicts) · structured JSON logs · tracing to Langfuse, Phoenix, MLflow or any OTLP collector, self-hosted via `docker compose --profile` ([observability guide](https://discmitter.github.io/verdict-agent/guides/observability/)) |
 | Economics | daily USD budget guard that degrades to the $0 offline model · cheap fallback model · free hosting |
@@ -76,6 +77,8 @@ logged-in coding-agent CLI (`CLI_ENGINES=claude`), billed to the plan instead of
 ([ADR-A14](docs/ARCHITECTURE.md#adr-a14-cli-agents-on-a-subscription-as-providers)).
 The knowledge base and questions can be in any of ~50 languages: the default embedding model is multilingual
 (`EMBEDDING_MODEL`, see [ADR-A11](docs/ARCHITECTURE.md#adr-a11-multilingual-embeddings-int8-one-collection-per-model)).
+On your own knowledge base, `verdict calibrate --probes probes.json` measures retrieval and suggests a score
+threshold ([guide](https://discmitter.github.io/verdict-agent/guides/calibrate-retrieval/)).
 
 ## Plug it into a coding loop
 
