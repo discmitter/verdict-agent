@@ -103,6 +103,17 @@ with each answer. It uses the MCP tool when present and the CLI otherwise.
 npx skills add discmitter/verdict-agent     # or copy skills/verdict-agent into .claude/skills/
 ```
 
+**Plugins** (Claude Code and GitHub Copilot CLI): the repository is a plugin marketplace. `verdict-agent`
+installs the skill and the MCP server; the opt-in `verdict-agent-gate` adds a hook that asks for a verdict on
+the branch before every `gh pr create` (`verdict hook`: REJECTED blocks the command, ESCALATED asks you).
+
+```bash
+/plugin marketplace add discmitter/verdict-agent          # Claude Code
+/plugin install verdict-agent@verdict-agent
+copilot plugin marketplace add discmitter/verdict-agent   # GitHub Copilot CLI
+copilot plugin install verdict-agent@verdict-agent
+```
+
 **CLI** (any agent with a terminal, CI scripts):
 
 ```bash

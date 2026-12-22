@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|bash|powershell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uvx --from git+https://github.com/discmitter/verdict-agent verdict hook",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
+}

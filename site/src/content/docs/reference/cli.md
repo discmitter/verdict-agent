@@ -29,6 +29,27 @@ verdict evaluate FILE [OPTIONS]
 | `--timeout` | `400` | Seconds to wait for the server's response (--url only). Connecting still fails after 10 s. Env: `VERDICT_CLIENT_TIMEOUT_S`. |
 | `--language` |  | BCP 47 tag for the reasoning's language, e.g. pl; overrides `language`. |
 
+## `verdict hook`
+
+Gate `gh pr create` from a Claude Code or Copilot CLI pre-tool-use hook (event JSON on stdin).
+
+REJECTED denies the call with the reasoning, ESCALATED asks the user, APPROVED changes nothing. Always exits 0: the decision is the JSON it prints. A failure allows the call with a warning unless --fail-closed.
+
+```bash
+verdict hook [OPTIONS]
+```
+
+| Argument / option | Default | Description |
+| --- | --- | --- |
+| `--url` |  | Base URL of a running verdict-agent (or set VERDICT_URL). Env: `VERDICT_URL`. |
+| `--api-key` |  | X-API-Key for --url. Env: `VERDICT_API_KEY`. |
+| `--local` |  | Without --url: run the engine in-process on KNOWLEDGE_DIR. |
+| `--scope` |  | Knowledge scope to answer from (repeatable). |
+| `--on-push` |  | Gate `git push` too, not only `gh pr create`. |
+| `--fail-closed` |  | Deny the call when no verdict could be had (default: allow). |
+| `--timeout` | `400` | Seconds to wait for the server's response (--url only). Connecting still fails after 10 s. Env: `VERDICT_CLIENT_TIMEOUT_S`. |
+| `--language` |  | BCP 47 tag for the reasoning's language. |
+
 ## `verdict ingest`
 
 Index a folder of Markdown (ADRs, runbooks, Obsidian vault). Sub-folders are knowledge scopes.

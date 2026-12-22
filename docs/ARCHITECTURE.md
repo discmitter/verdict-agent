@@ -1114,8 +1114,8 @@ flowchart LR
     (`app/core/recursion.py`). Child processes inherit it: hook commands, stdio MCP servers (Copilot
     documents that they inherit its environment) and shell commands. `verdict evaluate` (local or
     `--url`), `verdict feedback` and the MCP tools `request_verdict` and `record_feedback` refuse at once
-    when it is set: exit 3, or a tool error, with no network call. A future `verdict hook` checks the same
-    marker. `search_knowledge` and `list_scopes` stay available: they run no model, so they cannot loop,
+    when it is set: exit 3, or a tool error, with no network call. `verdict hook` (ADR-A33) checks the
+    same marker and does nothing. `search_knowledge` and `list_scopes` stay available: they run no model, so they cannot loop,
     and they only show the knowledge base the engine already answers from.
   - Engine processes no longer see `VERDICT_API_KEY` either, so a nested client could not authenticate to
     a remote server even if the marker were lost on the way.
@@ -1129,6 +1129,50 @@ flowchart LR
   `request_verdict` then refuses through the marker, which relies on Copilot passing its environment on.
   A user who runs the CLI with `VERDICT_ENGINE_CALL` set by hand gets refusals; the error names the
   variable.
+
+### ADR-A33: One plugin marketplace for Claude Code and Copilot CLI; the PR gate is a separate opt-in plugin
+
+- **Context:** the skill, the MCP server and the CLI were separate installs, and "add a hook" was advice:
+  every team had to write the script that turns a pending `gh pr create` into a question and the answer
+  into the agent's hook protocol. Claude Code and Copilot CLI both install plugins from a marketplace in a
+  git repository, and Copilot also reads `.claude-plugin/marketplace.json` and `.claude-plugin/plugin.json`
+  (checked on Copilot CLI 1.0.129 with `--plugin-dir`: both plugins load).
+- **Decision:**
+  - **The repository is the marketplace** (`.claude-plugin/marketplace.json`) with two plugins.
+    `verdict-agent` (source: the repository root) ships the Agent Skill and the `verdict-agent` MCP server,
+    with the same command and environment references as `apm.yml`. `verdict-agent-gate`
+    (`plugins/verdict-agent-gate`) ships only a `PreToolUse` hook on the shell tools (`Bash`, `PowerShell`
+    in Claude Code; `bash`, `powershell` in Copilot) that runs `verdict hook`.
+  - **The gate is opt-in by being its own plugin.** A hook runs on every matching call whether the model
+    wants it or not, and each gated call costs a verdict (minutes over a CLI provider), so installing the
+    skill and the MCP server must not switch it on. One install command per plugin works the same way in
+    both CLIs; a switch inside one plugin would need each CLI's own configuration mechanism.
+  - **`verdict hook`** reads the event on stdin and acts only on `gh pr create` (and `git push` with
+    `--on-push`). It asks a `pr_decision` about `git diff <base>...HEAD` (the command's `--base`, else
+    `origin/HEAD`, `origin/main` …; the diff truncated to the context limit) and answers: REJECTED denies
+    the call with the reasoning, actions and citations, so the agent fixes the change itself; ESCALATED
+    asks the user; APPROVED prints no decision and leaves the call to the agent's own permission rules (an
+    `allow` would also skip the user's permission prompt). With no verdict (no `VERDICT_URL`, server down,
+    not a repository) it lets the call through with a warning; `--fail-closed` denies instead. It always
+    exits 0, because Copilot denies the call when a hook fails and Claude Code does not, and a crash must
+    not mean different things in the two CLIs. It does nothing when `VERDICT_ENGINE_CALL` is set (ADR-A32).
+  - **The event's shape picks the reply format.** Under a Claude Code event name Copilot sends Claude
+    Code's fields (`tool_name`, `tool_input`) and honours `hookSpecificOutput.permissionDecision` (checked
+    on 1.0.129: a deny from a probe hook blocked the call), so the shipped hook answers both CLIs the same
+    way. A native Copilot event (`preToolUse`, camelCase `toolArgs`) gets Copilot's top-level
+    `permissionDecision`. There is no `--client` flag to get wrong.
+  - **Updates:** both CLIs refresh marketplace plugins on request (`/plugin marketplace update`,
+    `copilot plugin update`); Claude Code can also auto-update a marketplace (`autoUpdate`). The docs say
+    plainly that auto-update of third-party marketplaces has had bugs, and that APM pins instead.
+- **Alternatives:** the hook inside the main plugin behind an environment variable (on by install, off by
+  configuration: the wrong default for a gate); a hook that runs `verdict evaluate` on a question the agent
+  writes (the hook does not know the question; the diff is what it can ask about); both output formats in
+  one JSON (the extra keys belong to neither protocol); a separate repository for the plugins (a second
+  place to keep the MCP command in sync).
+- **Trade-offs:** the `verdict-agent` plugin's source is the whole repository, so the plugin cache holds the
+  service's code too (small, and it keeps one copy of the skill). The hook starts through `uvx`, so the
+  first gated call after an update waits for the install. The gate judges the branch's diff and commit
+  subjects against the knowledge base; it cannot see the reasons behind the change beyond them.
 
 ## Quality gate
 
