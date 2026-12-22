@@ -471,8 +471,9 @@ flowchart LR
 - **Timeouts in minutes:** a CLI run starts a process and a session (13 s for one verdict in the end-to-end
   check, longer with high effort or a busy plan) where an API call takes a few seconds. `CLI_TIMEOUT_S` (180)
   bounds one run, `CLI_DEADLINE_S` (360) the whole decide stage including the retry. A timeout kills the
-  process tree (`taskkill /T` on Windows, the process group elsewhere) and is handled like an API timeout:
-  the heuristic fallback (escalate-only by default), or with `allow_fallback: false` an escalation.
+  process tree (`taskkill /T` on Windows, the process group elsewhere). The next allowed engine then gets
+  the question (ADR-A30); when none is left, it is handled like an API timeout: the heuristic fallback
+  (escalate-only by default), or with `allow_fallback: false` an escalation.
 - **Billing:** `usage.billing` is `api`, `subscription` or `none`, and `usage.engine` names the CLI engine.
   `cost_usd` stays a float meaning metered API spend, so subscription calls report `0.0` with
   `billing: "subscription"` and the UI and CLI show "subscription" instead of `$0.0000`. Making `cost_usd`
@@ -972,8 +973,8 @@ flowchart LR
   acceptable, so a decision it could have had is lost).
 - **Trade-offs:** reset times are only as good as the CLIs' messages, which change between versions; an
   unparsed format leaves `resets_at` null but the limit is still listed. A handover costs one extra CLI run
-  inside the same deadline. An engine that crashes or times out (not a limit) does not hand over: that is
-  still the timeout path of ADR-A14.
+  inside the same deadline. An engine that crashes, times out or returns no valid verdict now hands over the
+  same way (ADR-A30).
 ### ADR-A28: Clients validate themselves against `GET /api/v1/config`; impossible engines are a 422
 
 - **Context:** a client could not see the server's limits. `/healthz` shows the provider, not
@@ -1030,6 +1031,37 @@ flowchart LR
 - **Trade-offs:** `basis` is the model's self-report, as good as its reading of the rules. It is advisory,
   like `confidence`, and earns trust through feedback: compare agreement for `direct` and `analogy`
   verdicts once enough are recorded. Verdicts stored before this field read back as `null`.
+
+### ADR-A30: A failed CLI engine hands over to the next allowed one
+
+- **Context:** ADR-A27 let an engine with an exhausted plan hand the question to the next engine the request
+  allows. An engine that crashed (non-zero exit), hit `CLI_TIMEOUT_S` or returned no valid verdict after its
+  one retry still ended the decide step: the heuristic fallback, which by default may only escalate, or an
+  escalation. With `CLI_ENGINES=claude,copilot` a one-off crash of the first CLI cost the caller a decision
+  the second one could have made. Those escalations say nothing about the question, only about one process.
+- **Decision:**
+  - Any failure of one engine (a crash, a run timeout, a reply with no valid verdict after the engine's own
+    retry, a process that cannot start) hands over to the next allowed engine in `CLI_ENGINES` order, inside
+    the same `CLI_DEADLINE_S`. The caller accepted every engine on that list and `usage.engine` names the
+    one that answered, so this is not a silent fallback, and `allow_fallback: false` does not stop it:
+    `allow_fallback` is about the offline model.
+  - `usage.engine_failures` lists each engine that failed, as `cli/<engine>: <reason>`, also when another
+    engine answered, and the `decide` trace step says `handed over to <engine> after …`. The reasons are
+    our own messages; the CLI's output stays in the server log, redacted. Usage limits stay in
+    `usage.limit_reached` only.
+  - When no allowed engine answers, the reason lists every engine: limits first, then failures. If any of
+    them returned no valid verdict, or all of them were limits, the verdict escalates (the heuristic never
+    papers over malformed output or a spent plan, ADR-A14). If they only crashed or timed out, the
+    ADR-A14 timeout path applies: the heuristic fallback, or an escalation with `allow_fallback: false`.
+    Malformed output from every engine keeps the `malformed model output: …` reason.
+- **Alternatives:** handing over only on crashes and timeouts (a reply that does not parse is just as much a
+  property of one CLI run, and the next engine may parse fine); retrying the same engine (a crash or a
+  hang tends to repeat within seconds, and ADR-A23 already retries transient API errors); a separate
+  `allow_handover` request flag (the caller already says which engines it accepts with `allowed_engines`).
+- **Trade-offs:** fewer escalations for the same requests, at the price of up to one more CLI run inside the
+  same deadline, so a failing first engine makes the verdict slower; with the defaults (180 s per run,
+  360 s deadline) a run timeout leaves the next engine the remaining 180 s. A caller that wants one engine
+  only sets `allowed_engines` to it.
 
 ## Quality gate
 

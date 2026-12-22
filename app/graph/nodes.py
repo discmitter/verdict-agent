@@ -84,6 +84,13 @@ class GraphState(TypedDict, total=False):
 NodeFn = Callable[[GraphState], Awaitable[dict[str, Any]]]
 
 
+def _handover_note(usage: Usage) -> str:
+    """`; handed over to copilot after cli/claude: exited with code 1` when an engine failed (ADR-A30)."""
+    if not usage.engine_failures or usage.fallback_reason:  # a fallback reason already names each failure
+        return ""
+    return f"; handed over to {usage.engine} after {'; '.join(usage.engine_failures)}"
+
+
 def traced(name: str, fn: NodeFn, redactor: PIIRedactor) -> NodeFn:
     """Time the node, append a TraceStep, and turn any exception into an `error` that routes to escalate."""
 
@@ -523,6 +530,7 @@ class VerdictNodes:
             "_detail": f"{draft.decision.value} risk={draft.risk_level.value} conf={draft.confidence:.2f} "
             f"via {usage.provider}/{usage.model}"
             + (f"; fallback to offline model ({usage.fallback_reason})" if usage.fallback_reason else "")
+            + _handover_note(usage)
             + "".join(f"; {note}" for note in choice.notes),
             **({"_status": "fallback"} if usage.fallback_reason else {}),
         }

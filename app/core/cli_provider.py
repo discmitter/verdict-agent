@@ -3,7 +3,8 @@
 A CLI gives text, not a validated object. So the prompt asks for ONLY a JSON object matching `VerdictDraft`
 (schema included), the reply is unwrapped from the engine's envelope, the object is located and validated,
 and an invalid reply is retried once with the validation error. A second failure raises
-`MalformedOutputError`, which ends in ESCALATED: we never guess a verdict from free text.
+`MalformedOutputError`: the next allowed engine gets the question (ADR-A30), and when none answers the
+verdict is ESCALATED. We never guess a verdict from free text.
 
 The CLI runs in its own process, so it cannot call verdict-agent's tools: `supports_tools` is False and the
 graph retrieves the evidence upfront instead of running `investigate`.
@@ -17,6 +18,7 @@ import os
 import shutil
 import tempfile
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from pydantic import ValidationError
 
@@ -128,6 +130,18 @@ def _failure(exc: BaseException, deadline_s: float) -> str:
     return type(exc).__name__
 
 
+@dataclass(frozen=True)
+class EngineFailure:
+    """Why one engine did not answer. `reason` is our own message, never the CLI's output."""
+
+    engine: str
+    reason: str
+    malformed: bool = False
+
+    def label(self) -> str:
+        return f"cli/{self.engine}: {self.reason}"
+
+
 class CliDecisionModel:
     """Runs the decide step on the first configured CLI engine that is installed."""
 
@@ -183,17 +197,19 @@ class CliDecisionModel:
         raise ModelUnavailableError(f"no {which}CLI engine is available: {missing} not installed")
 
     async def decide(self, req: DecisionRequest) -> tuple[VerdictDraft, Usage]:
-        """Ask the first allowed engine; one with an exhausted plan hands over to the next allowed one.
+        """Ask the first allowed engine; one that cannot answer hands over to the next allowed one.
 
         Every allowed engine is one the caller accepted, and `usage.engine` names the one that answered, so
-        moving on is not a silent fallback (ADR-A27). Each engine that hit its limit is listed in
-        `usage.limit_reached` either way. Only when all of them are exhausted does the verdict escalate.
+        moving on is not a silent fallback. An exhausted plan (ADR-A27) is listed in `usage.limit_reached`;
+        a crash, a timeout or a reply with no valid verdict (ADR-A30) in `usage.engine_failures`. Only when
+        every allowed engine failed, or `CLI_DEADLINE_S` is spent, does the verdict escalate or fall back.
         """
         candidates = await asyncio.to_thread(self._candidates, req)  # PATH lookups hit the disk
         limits: list[LimitHit] = []
+        failures: list[EngineFailure] = []
         current = candidates[0][0]
 
-        async def first_with_room() -> tuple[VerdictDraft, Usage]:
+        async def first_that_answers() -> tuple[VerdictDraft, Usage] | None:
             nonlocal current
             for engine, executable in candidates:
                 current = engine
@@ -203,24 +219,59 @@ class CliDecisionModel:
                     limits.extend(exc.limits)
                     log.info("cli_engine_limit_reached", engine=engine.name)
                     continue
-                return draft, usage.model_copy(update={"limit_reached": merge_limits(limits)})
-            raise PlanLimitError("; ".join(hit.message for hit in limits), merge_limits(limits))
+                except MalformedOutputError as exc:
+                    failures.append(EngineFailure(engine.name, str(exc), malformed=True))
+                    log.info("cli_engine_handover", engine=engine.name, error="malformed_output")
+                    continue
+                except Exception as exc:
+                    failures.append(EngineFailure(engine.name, _failure(exc, self._deadline_s)))
+                    log.info("cli_engine_handover", engine=engine.name, error=type(exc).__name__)
+                    continue
+                return draft, usage.model_copy(
+                    update={
+                        "limit_reached": merge_limits(limits),
+                        "engine_failures": [f.label() for f in failures],
+                    }
+                )
+            return None
 
         try:
-            return await asyncio.wait_for(first_with_room(), self._deadline_s)
-        except (MalformedOutputError, ModelUnavailableError):
-            raise  # malformed output and exhausted plans escalate; a fallback must not paper over them
-        except Exception as exc:
-            reason = f"cli/{current.name}: {_failure(exc, self._deadline_s)}"
-            if not req.allow_fallback:
-                raise ModelUnavailableError(f"{reason}; the request disallows fallback", limits) from exc
-            if self._offline is None:
-                raise ModelUnavailableError(f"{reason}; no fallback provider is configured", limits) from exc
-            log.warning("cli_decide_fallback", engine=current.name, error=type(exc).__name__)
-            draft, usage = await self._offline.decide(req)
-            return draft, usage.model_copy(
-                update={"fallback_reason": reason, "limit_reached": merge_limits(limits)}
-            )
+            answer = await asyncio.wait_for(first_that_answers(), self._deadline_s)
+        except TimeoutError:
+            answer = None
+            failures.append(EngineFailure(current.name, _failure(TimeoutError(), self._deadline_s)))
+        if answer is not None:
+            return answer
+        return await self._when_all_failed(req, failures, merge_limits(limits))
+
+    async def _when_all_failed(
+        self, req: DecisionRequest, failures: list[EngineFailure], limits: list[LimitHit]
+    ) -> tuple[VerdictDraft, Usage]:
+        """No engine answered: limits and malformed output escalate, crashes and timeouts may fall back.
+
+        The heuristic never answers for an exhausted plan or a reply with no valid verdict: a fallback must
+        not paper over them. The reason lists every engine, so the caller sees why each one did not answer.
+        """
+        if not failures:
+            raise PlanLimitError("; ".join(hit.message for hit in limits), limits)
+        if all(f.malformed for f in failures) and not limits:
+            raise MalformedOutputError("; ".join(f.reason for f in failures))
+        reason = "; ".join([*(hit.message for hit in limits), *(f.label() for f in failures)])
+        if any(f.malformed for f in failures):
+            raise ModelUnavailableError(f"{reason}; no allowed engine returned a valid verdict", limits)
+        if not req.allow_fallback:
+            raise ModelUnavailableError(f"{reason}; the request disallows fallback", limits)
+        if self._offline is None:
+            raise ModelUnavailableError(f"{reason}; no fallback provider is configured", limits)
+        log.warning("cli_decide_fallback", engines=[f.engine for f in failures])
+        draft, usage = await self._offline.decide(req)
+        return draft, usage.model_copy(
+            update={
+                "fallback_reason": reason,
+                "limit_reached": limits,
+                "engine_failures": [f.label() for f in failures],
+            }
+        )
 
     async def _decide_with(
         self, engine: CliEngine, executable: str, req: DecisionRequest

@@ -240,6 +240,12 @@ class Usage(BaseModel):
         "also when another engine answered. Pause those until `resets_at` instead of parsing "
         "`escalation_reason`.",
     )
+    engine_failures: list[str] = Field(
+        default_factory=list,
+        description="CLI engines that failed (crashed, timed out or returned no valid verdict) before "
+        "`engine` answered or the verdict escalated, as `cli/<engine>: <reason>`. Each one handed the "
+        "question to the next allowed engine. Usage limits are in `limit_reached`, not here.",
+    )
 
     def cost_label(self) -> str:
         """`$0.0123`, or `subscription` when nothing was metered and a plan paid for the call."""

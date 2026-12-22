@@ -70,8 +70,14 @@ it still needs, so the contract is:
 - **An exhausted engine hands over to the next allowed one**, in `CLI_ENGINES` order and inside the same
   `CLI_DEADLINE_S`. Only when every allowed engine is spent, or none is installed, is the verdict ESCALATED,
   with a reason such as `cli/claude: the subscription's usage limit is reached (resets at 2026-01-01T00:00Z)`.
-- **Never a silent fallback** to the offline model for a spent plan, whatever `allow_fallback` says.
-  `allow_fallback` still decides what happens when the CLI times out or crashes.
+- **A failed engine hands over too.** An engine that crashes, times out or returns no valid verdict after
+  its one retry passes the question to the next allowed engine, inside the same deadline (ADR-A30).
+  `usage.engine_failures` lists each one (`cli/claude: exited with code 2`), also when another engine
+  answered, and the `decide` trace step says `handed over to copilot after …`. One crashed CLI no longer
+  costs you the decision.
+- **Never a silent fallback** to the offline model for a spent plan or for malformed output, whatever
+  `allow_fallback` says. `allow_fallback` decides what happens when every allowed engine crashed or timed
+  out; the escalation reason then lists each engine's failure.
 
 ### Limits as data: `usage.limit_reached`
 

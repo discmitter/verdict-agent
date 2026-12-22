@@ -88,7 +88,9 @@ Symptoms: all verdicts come from `provider=heuristic` (or `provider=none` for re
 ### CLI provider (`LLM_PROVIDER=cli`)
 Verdicts come from a coding-agent CLI on a subscription (ADR-A14): `usage.provider = cli`,
 `usage.billing = subscription`, `usage.engine` names the CLI. The `decide` trace step and the server log
-(`cli_engine_failed`, `cli_output_retry`, `cli_decide_fallback`) say what went wrong.
+(`cli_engine_failed`, `cli_output_retry`, `cli_engine_handover`, `cli_decide_fallback`) say what went
+wrong. A failed engine hands over to the next allowed one (ADR-A30): `usage.engine_failures` lists the
+engines that failed even when the verdict was answered, so a CLI that keeps failing shows up there first.
 
 - **Timeouts** (`timed out after 180s; the process was killed` or `deadline of 360s exceeded`): the CLI is
   slow (high effort, long prompt, a throttled plan) or hangs on something interactive. Run the same CLI by
