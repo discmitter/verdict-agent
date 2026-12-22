@@ -70,7 +70,9 @@ CLI (verdict ...)          ─┘        redact_pii → retrieve_context → inv
 ### Economics & observability
 9. Every verdict carries `usage` (tokens, `cost_usd`, provider, model) and `latency_ms`; the trace lists each graph node.
 10. A daily USD budget guard downgrades to the offline `heuristic` provider when exceeded (public demo protection).
-11. Structured JSON logs with `verdict_id` correlation. Langfuse tracing is enabled only when its keys are present.
+11. Structured JSON logs with `verdict_id` correlation. Traces go only where `TRACING_BACKEND` says (ADR-A22): with the
+    default `auto`, to Langfuse only when its keys are present. Traces carry redacted text only, never the raw request;
+    `TELEMETRY_ALLOWED=false` turns every exporter off.
 
 ### Code quality
 12. Small single-purpose functions; no global mutable state except explicit, lock-protected singletons.

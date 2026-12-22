@@ -45,10 +45,12 @@ injection, retrieve, investigate with bounded tool calls, decide with structured
 gate that either finalizes or escalates. See [Verdicts and escalation](/verdict-agent/concepts/verdicts/)
 for the steps and the gate.
 
-- **Retrieval:** embedded Qdrant with fastembed (multilingual, INT8). No managed vector database is needed;
-  `QDRANT_URL` points at Qdrant Cloud for persistence.
-- **Models:** a provider factory with retries, a fallback model and a fallback provider; the offline
-  heuristic is the last resort and only escalates.
+- **Retrieval:** embedded Qdrant with fastembed (multilingual, INT8), hybrid by default: dense vectors plus
+  a lexical match on words and code identifiers. No managed vector database is needed; `QDRANT_URL` points
+  at Qdrant Cloud for persistence.
+- **Models:** a provider factory with retries, a fallback model and a fallback provider. A malformed reply
+  is asked for once more, and a CLI engine that fails or has a spent plan hands over to the next allowed
+  one. The offline heuristic is the last resort and only escalates by default.
 - **Storage:** SQLite for verdicts, idempotency keys and feedback; a file ledger for the daily budget.
 - **Everything has a bound:** timeouts on every call, deadlines per stage, a bounded tool loop, size limits
   on every field.
