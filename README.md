@@ -42,7 +42,7 @@ flowchart LR
 - **Knowledge scopes (optional):** one service for the whole company, with the knowledge base split by folder per team, domain or project (`payments/`, `payments/checkout/`). A request with `"scopes": ["payments"]` answers from that folder, its sub-folders and the shared documents above it. Without `scopes` it searches everything. An unknown scope is dropped with a warning, and a request whose scopes are all unknown escalates instead of answering from someone else's rules.
 - **Rules vs. background:** documents are `rule` (ADRs, standards, decision registers) or `context` (PR descriptions, reviews, tasks), set in front matter or per folder. Only rules are cited and ground a verdict. Background from `context_scopes` reaches the model in a separate, labelled block, so an answer found only in a PR description escalates.
 - **Incremental knowledge base:** restarts and `verdict reindex --prune` (or `POST /api/v1/knowledge/reindex`) embed only new or changed documents and drop the ones whose file is gone, so a pipeline can rebuild the knowledge base after every merge.
-- **Provider-agnostic:** Anthropic Claude (default), Google Gemini, coding-agent CLIs on your subscription (Claude Code, Gemini CLI, GitHub Copilot CLI, Codex CLI), or an offline deterministic heuristic model, with retry → fallback model → fallback provider. `GET /api/v1/config` tells a client the server's engines, limits and timeouts, and an `allowed_engines` list naming none of the server's engines is rejected with `422` instead of escalating.
+- **Provider-agnostic:** Anthropic Claude, Google Gemini, coding-agent CLIs on your subscription (Claude Code, Gemini CLI, GitHub Copilot CLI, Codex CLI), or an offline deterministic heuristic model, with retry → fallback model → fallback provider. `GET /api/v1/config` tells a client the server's engines, limits and timeouts, and an `allowed_engines` list naming none of the server's engines is rejected with `422` instead of escalating.
 
 ## Engineering, not a prompt wrapper
 
@@ -69,8 +69,10 @@ uv run pytest tests/unit && uv run pytest tests/evals
 Use `http://127.0.0.1:7860`, not `localhost`: the server listens on IPv4 only, and on Windows `localhost`
 resolves to `::1` first, so every connection waits about 2 s before it falls back to IPv4.
 
-Works keyless out of the box: the offline heuristic provider runs the whole pipeline but may only escalate
-(`HEURISTIC_MAY_RESOLVE=true` lets it approve and reject, e.g. for a keyless demo). For real model verdicts copy `.env.example` to `.env`
+Works keyless out of the box: the offline heuristic provider runs the whole pipeline but may only escalate.
+It matches phrases and does not understand code, so it is for CI and a first look, not for decisions
+([why](https://discmitter.github.io/verdict-agent/concepts/providers/#the-offline-heuristic-is-not-a-decision-model);
+`HEURISTIC_MAY_RESOLVE=true` lets it approve and reject, for evals and keyless demos only). For real verdicts copy `.env.example` to `.env`
 and set `LLM_PROVIDER=anthropic` + `ANTHROPIC_API_KEY` (or `LLM_PROVIDER=google` + `GOOGLE_API_KEY` for the free tier).
 No API key but a Claude, Copilot, Gemini or ChatGPT subscription? `LLM_PROVIDER=cli` runs the decision through your
 logged-in coding-agent CLI (`CLI_ENGINES=claude`), billed to the plan instead of per token

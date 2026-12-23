@@ -16,7 +16,9 @@ import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
    ```
 
    Without any other setting it runs keyless on the offline heuristic model, which runs the whole pipeline
-   but may only escalate. For real verdicts add a model to `.env`:
+   but may only escalate: it matches phrases and does not understand code
+   ([why](/verdict-agent/concepts/providers/#the-offline-heuristic-is-not-a-decision-model)). For real
+   verdicts add a model to `.env`:
 
    <Tabs syncKey="provider">
    <TabItem label="Anthropic">
@@ -42,7 +44,8 @@ import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
    </TabItem>
    <TabItem label="Offline demo">
    ```dotenv
-   # Lets the offline heuristic approve and reject too: for demos and evals, not for real decisions.
+   # Lets the offline heuristic approve and reject too. It can approve a diff that breaks a rule,
+   # so this is for demos and evals only, never where a verdict is acted on.
    HEURISTIC_MAY_RESOLVE=true
    ```
    </TabItem>
