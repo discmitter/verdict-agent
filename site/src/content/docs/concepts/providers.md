@@ -33,6 +33,32 @@ The heuristic matches phrases and does not understand code, so by default it may
 never turns into an approval. A request with `"allow_fallback": false` escalates instead of using any
 fallback.
 
+## The offline heuristic is not a decision model
+
+`heuristic` is the default so that verdict-agent starts without a key, but it is a stand-in with the
+model interface, not a model. It looks for keywords that signal injection or high risk, checks that
+retrieval found rules with a high enough score, and recommends the option whose words overlap most with
+the retrieved rules. It does not read the diff as code and does not understand negation, so it gets
+decisions wrong in ways a model would not:
+
+- a diff that adds a library a rule **forbids** can come out as "go ahead", with that very rule cited,
+  because the library's name appears both in the diff and in the rule;
+- with yes/no options, or options that share most of their words, the overlap barely tells them apart;
+- in a language other than English it recognises fewer of the phrases it relies on.
+
+That is why its APPROVED or REJECTED draft is turned into ESCALATED by default
+(`HEURISTIC_MAY_RESOLVE=false`), with its recommendation kept for the human, and why
+`usage.provider: "heuristic"` on a verdict means "no model looked at this". What it is for:
+
+| Use | Why it fits |
+| --- | --- |
+| CI and the offline eval gate | Deterministic, free, no keys: it tests redaction, injection handling, escalation routing, grounding and the contract, not decision quality |
+| A first run without a key | The whole pipeline works; every decision escalates |
+| The last fallback (outage, spent budget) | An outage escalates instead of failing or approving |
+
+For real verdicts configure a model (`anthropic`, `google` or `cli`). Turn on `HEURISTIC_MAY_RESOLVE` only
+for evals and keyless demos, never where a verdict is acted on.
+
 ## The daily budget
 
 `DAILY_BUDGET_USD` (default 2) caps metered API spend per UTC day. When it is reached, verdicts are

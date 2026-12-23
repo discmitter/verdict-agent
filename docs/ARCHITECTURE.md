@@ -146,7 +146,8 @@ flowchart LR
   (2) **keyless demo**: anyone can clone and run it; (3) **budget fallback**: when the daily budget is spent or
   every provider is down, the service degrades to conservative behaviour instead of failing.
 - **Limits (be honest):** it does not understand code. It matches phrases, so its approvals are shallow and its
-  escalations are over-eager. **Offline evals gate the pipeline and the guardrails** (redaction, injection
+  escalations are over-eager. It does not understand negation either: a diff that adds a library a rule
+  forbids can be recommended "go ahead" with that rule cited, because the name appears in both. **Offline evals gate the pipeline and the guardrails** (redaction, injection
   handling, escalation routing, grounding, contract and cost accounting). They do **not** measure model
   quality. **Live evals** (`live-evals.yml`, before every deploy and weekly, real provider) measure the
   model's decision accuracy, grounding and cost on the same golden set, and a failing gate blocks the deploy.

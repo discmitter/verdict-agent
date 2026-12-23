@@ -116,9 +116,11 @@ Escalation is the designed outcome whenever an autonomous answer could be wrong.
 - prompt-injection markers are found, or the diff changes agent instructions or tooling;
 - anything inside the engine errors. The API never returns a half-made decision as a 500.
 
-The offline heuristic model, used without an API key or when the daily budget is spent, may only escalate
-unless the operator allows otherwise. A keyless run, an outage or a spent budget therefore never approves
-anything. See [Verdicts and escalation](/verdict-agent/concepts/verdicts/).
+The offline heuristic model, used without an API key or when the daily budget is spent, matches phrases
+and does not understand code, so it may only escalate unless the operator allows otherwise. A keyless run,
+an outage or a spent budget therefore never approves anything. See
+[Verdicts and escalation](/verdict-agent/concepts/verdicts/) and
+[why the heuristic is not a decision model](/verdict-agent/concepts/providers/#the-offline-heuristic-is-not-a-decision-model).
 
 ## Next
 
