@@ -36,6 +36,7 @@ class FakeSettings:
     llm_provider: str = "heuristic"
     trusted_proxy_hops: int = 0
     telemetry_allowed: bool = True
+    update_check: str = "off"  # never reaches GitHub from a test
     langfuse_public_key: str | None = None
     langfuse_secret_key: str | None = None
     tracing_backend: str = "auto"

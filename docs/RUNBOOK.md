@@ -55,6 +55,12 @@ coverage. An escalation rate near 0% is a safety smell: check the live eval repo
   stats filter by `agent`, `scope`, `mode`, `provider`, `since` and `until`: measure a runner with
   `?agent=<its source.agent>` so manual tests do not skew its agreement rate.
 - **GitHub Actions**: CI eval summary per PR; the `live-evals` artifact gives model quality per deploy and per week.
+- **Version check** (ADR-A34): `curl -s $URL/healthz | jq '{version, latest_version, update_available}'`. An
+  `update_available` log event (once a day, at most) names the newer release and its notes. Both stay null
+  while `UPDATE_CHECK=off` or `TELEMETRY_ALLOWED=false`, or until GitHub has answered once.
+  `verdict version --url $URL` prints the client's, the server's and the latest version; clients warn with
+  `this client is verdict-agent X and the server is Y` (MCP: `client_server_version_mismatch`) when the two
+  releases may not match: upgrade the older side.
 - **Logs:** structured JSON on stderr (`az containerapp logs show -n verdict-agent -g verdict-agent-rg --follow`; stdout is reserved for CLI output), correlated by `verdict_id`.
 
 ## Alerts and responses

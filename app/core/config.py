@@ -121,6 +121,9 @@ class Settings(BaseSettings):
     # Hard switch for every exporter that ships traces (questions, context, diffs) off the host. False: no
     # tracing callbacks are created and LangSmith env tracing is off, whatever keys the environment has.
     telemetry_allowed: bool = True
+    # Look for a newer release on GitHub once a day and show it in /healthz, /api/v1/config and the UI
+    # (ADR-A34). auto: only while TELEMETRY_ALLOWED is true; it sends a GET with the version, nothing else.
+    update_check: Literal["auto", "off"] = "auto"
     # Where traces go (ADR-A22). auto: Langfuse when both keys are set, otherwise nothing. An
     # explicit value means only that channel: none, langfuse (cloud or self-hosted, by LANGFUSE_HOST) or
     # otlp (app-emitted OpenTelemetry spans to OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, read by the OTel SDK).

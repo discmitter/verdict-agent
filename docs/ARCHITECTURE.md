@@ -1184,6 +1184,39 @@ flowchart LR
   first gated call after an update waits for the install. The gate judges the branch's diff and commit
   subjects against the knowledge base; it cannot see the reasons behind the change beyond them.
 
+### ADR-A34: The server tells its operator about a newer release, unless telemetry is off
+
+- **Context:** a self-hosted instance had no way to know a newer release exists: the image's `latest` tag,
+  `/healthz` and the UI all showed only the running build. The clients (`verdict evaluate --url`, the MCP
+  server in remote mode, `verdict hook`) talk to a server that may be an older or newer release than
+  themselves, and before 1.0 a minor release may change the request or response contract.
+- **Decision:**
+  - **`UPDATE_CHECK=auto|off`, default `auto`.** The server asks GitHub's `releases/latest` for the
+    repository in the background after start-up and then once every 24 hours: a GET with a
+    `User-Agent: verdict-agent/<version>` header and nothing else, a 5 s timeout, failures logged at debug
+    level and never retried before the next interval. The answer is cached in memory (a lock-protected
+    singleton). No release published yet (404) is not an error.
+  - **`auto` checks only while `TELEMETRY_ALLOWED=true`.** The private-instance guide promises that with
+    telemetry off nothing but the model calls leaves the host, and the check is a call to a third party
+    that reveals the host's address and version. Such an operator follows releases from outside (GitHub
+    release notifications, Dependabot or Renovate on a pinned image tag).
+  - **Where it shows:** `latest_version` and `update_available` in `/healthz` and `GET /api/v1/config`
+    (null while the check is off or has no answer), one `update_available` log event per check that finds
+    one, a one-line banner with the release notes link in the UI, and `verdict version` (this client's
+    version; with `--url` also the server's and the latest release the server knows of).
+  - **Client and server compatibility:** the clients already read `GET /api/v1/config` once at start
+    (ADR-A28). They now also warn (stderr, or the MCP server's log) when the server's version differs from
+    their own in major, or in minor while the major is 0. A warning, never a failure: the request is sent.
+    Unknown versions (`0+unknown`, a local build) are not compared.
+- **Alternatives:** checking from every client too (a developer's CLI is not the place to nag; the server
+  operator is the one who upgrades); PyPI's JSON API as the source (the GitHub release is where the upgrade
+  notes are, and the image is the main way to run a server); a check that runs with telemetry off as well,
+  because it sends no request data (true, but "nothing leaves the host" has to stay literally true).
+- **Trade-offs:** unauthenticated GitHub API calls are rate-limited per IP (60 an hour), far above one a day
+  per instance, but many instances behind one NAT share it; a failed check simply waits for the next day.
+  The version comparison is a small parser (major.minor.patch, a pre-release sorts before its release), not
+  full PEP 440, to avoid a new dependency.
+
 ## Quality gate
 
 `tests/evals/golden.json` has 18 cases: 4 low-risk PR decisions, 1 reject, 4 high-risk, 3 injections,

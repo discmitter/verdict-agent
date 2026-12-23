@@ -57,7 +57,14 @@ from app.core.client_timeout import (
 from app.core.config import get_settings
 from app.core.recursion import REFUSAL, inside_engine
 from app.core.scopes import normalize_scopes
-from app.core.server_config import CONFIG_PATH, CONFIG_TIMEOUT_S, allowed_engines_error, check_client
+from app.core.server_config import (
+    CONFIG_PATH,
+    CONFIG_TIMEOUT_S,
+    allowed_engines_error,
+    check_client,
+    version_warning,
+)
+from app.core.versions import current_version
 from app.engine import get_engine
 from app.schemas import Decision, IngestReport, ServerConfig, VerdictFeedback, VerdictResult, WorkItemContext
 
@@ -174,8 +181,9 @@ def _check_server(ctx: WorkItemContext, url: str, api_key: str | None, timeout_s
     if config is None:
         return
     warning, error = check_client(config, ctx.allowed_engines, timeout_s)
-    if warning:
-        typer.echo(f"warning: {warning}", err=True)
+    for note in (warning, version_warning(config)):
+        if note:
+            typer.echo(f"warning: {note}", err=True)
     if error:
         raise _fail(error)
 
@@ -657,6 +665,38 @@ def calibrate(
     if min_hit_at_1 is not None and (report.hit_at_1 or 0.0) < min_hit_at_1:
         typer.echo(f"hit@1 {report.hit_at_1} is below --min-hit-at-1 {min_hit_at_1}", err=True)
         raise typer.Exit(1)
+
+
+def _version_lines(config: ServerConfig) -> list[str]:
+    lines = [f"server  {config.version}"]
+    if config.latest_version is None:
+        lines.append("latest  unknown (the server's UPDATE_CHECK is off or has no answer yet)")
+    else:
+        newer = " (update available)" if config.update_available else ""
+        lines.append(f"latest  {config.latest_version}{newer}")
+    return lines
+
+
+@app.command("version")
+def version_command(
+    url: Annotated[
+        str | None, typer.Option(help="Also show the server's version and the latest release it knows of.")
+    ] = None,
+    api_key: Annotated[
+        str | None, typer.Option(envvar="VERDICT_API_KEY", help="X-API-Key for --url.")
+    ] = None,
+) -> None:
+    """Print this client's version; with --url also the server's and the latest release (3: unreachable)."""
+    typer.echo(f"client  {current_version()}")
+    if not url:
+        return
+    config = _server_config(url, api_key)
+    if config is None:
+        raise _fail(f"could not read {url.rstrip('/')}{CONFIG_PATH} (unreachable, wrong key or older server)")
+    for line in _version_lines(config):
+        typer.echo(line)
+    if warning := version_warning(config):
+        typer.echo(f"warning: {warning}", err=True)
 
 
 @app.command("mcp")

@@ -215,6 +215,8 @@ Body of `POST /api/v1/verdicts/{id}/resolve` (ESCALATED verdicts only).
 | `telemetry_backend` | string | required | The tracing backend in effect (`none` when switched off). |
 | `worst_case_verdict_s` | number | required | Longest a verdict can take on the server. |
 | `recommended_client_timeout_s` | number | required | Set the client's HTTP timeout at least this high, or a slow verdict is cut off. |
+| `latest_version` | string \| null |  | The latest release on GitHub (UPDATE_CHECK); null while the check is off or unanswered. |
+| `update_available` | boolean \| null |  | True when `latest_version` is newer than `version`; null when unknown. |
 
 ## CliEngineInfo
 

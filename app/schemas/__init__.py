@@ -585,6 +585,13 @@ class ServerConfig(BaseModel):
     recommended_client_timeout_s: float = Field(
         description="Set the client's HTTP timeout at least this high, or a slow verdict is cut off."
     )
+    latest_version: str | None = Field(
+        default=None,
+        description="The latest release on GitHub (UPDATE_CHECK); null while the check is off or unanswered.",
+    )
+    update_available: bool | None = Field(
+        default=None, description="True when `latest_version` is newer than `version`; null when unknown."
+    )
 
 
 def _percentile(sorted_values: Sequence[float], q: float) -> float | None:

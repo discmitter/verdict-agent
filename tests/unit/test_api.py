@@ -198,6 +198,8 @@ def test_healthz_is_public(client: TestClient) -> None:
         "documents": 1,
         "version": None,
         "telemetry": {"allowed": True, "backend": "auto", "active": [], "blocked": []},
+        "latest_version": None,  # UPDATE_CHECK is off in tests
+        "update_available": None,
     }
 
 

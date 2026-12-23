@@ -25,6 +25,22 @@ tag). Mount your knowledge base and set `KNOWLEDGE_DIR`, or bake it into your ow
 
 **Memory:** about 750 MB peak with the default INT8 embedding model, so 1 GiB is enough.
 
+### Knowing about a new release
+
+With `UPDATE_CHECK=auto` (the default) the server asks GitHub for the latest release once a day and shows
+a newer one in three places: a banner in the UI, `latest_version` and `update_available` in `/healthz` and
+`GET /api/v1/config`, and an `update_available` log event. The check sends a GET with the version and
+nothing else, and it never runs while `TELEMETRY_ALLOWED=false`: on such hosts, watch the repository's
+releases on GitHub or let Dependabot or Renovate bump a pinned image tag.
+
+```bash
+curl -s http://127.0.0.1:7860/healthz | jq '{version, latest_version, update_available}'
+verdict version --url http://127.0.0.1:7860   # client, server and latest release
+```
+
+Clients (`verdict evaluate --url`, the MCP server, `verdict hook`) warn when the server is a release that
+may not match theirs (another major version, or another minor before 1.0). Upgrade the older side.
+
 ## Azure Container Apps (free grant)
 
 The public demo runs this way: GitHub Actions builds the image, pushes it to GHCR, and deploys blue/green

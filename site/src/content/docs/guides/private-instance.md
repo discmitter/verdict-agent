@@ -41,6 +41,7 @@ DEFAULT_RESPONSE_LANGUAGE=pl
 | LangSmith env tracing | Always off | It would trace the unredacted request |
 | Gradio analytics, Hugging Face Hub telemetry | Always off | |
 | Embedding model download | Once, on first start (Hugging Face) | Bake it into the image, as the published Dockerfile does |
+| Newer-release check | Once a day to GitHub (`releases/latest`), a GET with the version only | `UPDATE_CHECK=off`; never runs while `TELEMETRY_ALLOWED=false` |
 
 Check it at any time:
 
