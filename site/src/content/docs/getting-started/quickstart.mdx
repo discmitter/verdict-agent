@@ -63,9 +63,15 @@ import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
    ```
    </TabItem>
    <TabItem label="Docker (published image)">
+   {/* x-release-please-start-version */}
    ```bash
-   docker run --rm -p 127.0.0.1:7860:7860 --env-file .env ghcr.io/discmitter/verdict-agent:latest
+   IMAGE=ghcr.io/discmitter/verdict-agent:0.1.0
    ```
+   {/* x-release-please-end */}
+   ```bash
+   docker run --rm -p 127.0.0.1:7860:7860 --env-file .env "$IMAGE"
+   ```
+   The tag is the release; `:latest` follows the newest one. See [Releases and upgrades](/verdict-agent/guides/releases/).
    </TabItem>
    </Tabs>
 
@@ -111,10 +117,12 @@ import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
    Exit codes: `0` APPROVED, `1` REJECTED, `2` ESCALATED, `3` error.
    </TabItem>
    <TabItem label="MCP (Claude Code)">
+   {/* x-release-please-start-version */}
    ```bash
    claude mcp add verdict-agent -e VERDICT_API_KEY="$VERDICT_API_KEY" \
-     -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url http://127.0.0.1:7860
+     -- uvx --from git+https://github.com/discmitter/verdict-agent@v0.1.0 verdict mcp --url http://127.0.0.1:7860
    ```
+   {/* x-release-please-end */}
    Then ask Claude Code something like *"Should the webhook client use tenacity for retries? Ask
    verdict-agent."* Other clients: [Coding agents](/verdict-agent/guides/coding-agents/).
    </TabItem>

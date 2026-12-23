@@ -1,0 +1,81 @@
+---
+title: Releases and upgrades
+description: How verdict-agent is versioned, what each release publishes, and how to notice and install a new one for the server, the plugins, APM and the CLI.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+verdict-agent has one version number for everything a release ships: the container image, the Python
+package, the Claude Code and Copilot CLI plugins, the APM package and the commands in these docs. Versions
+follow [semantic versioning](https://semver.org/); before 1.0 a minor bump (0.2 → 0.3) may change
+configuration or behaviour, and the release notes say how.
+
+## Where the version lives
+
+The single source is `.release-please-manifest.json`. The other files carry copies, because every tool reads
+its own file:
+
+| File | Read by |
+| --- | --- |
+| `pyproject.toml`, `uv.lock` | Python packaging, `/healthz`, the UI and `GET /api/v1/config` (from the installed package) |
+| `.claude-plugin/plugin.json`, `plugins/verdict-agent-gate/.claude-plugin/plugin.json` | Claude Code and Copilot CLI, to decide whether a plugin changed |
+| the `uvx --from …@v<version>` pins in the plugins, the hook and `apm.yml` | the MCP server and `verdict hook` the plugins start |
+| `apm.yml` | APM |
+| the docs (`README.md`, these pages, the generated CLI reference and `openapi.json`) | people |
+
+Nobody edits them by hand. [release-please](https://github.com/googleapis/release-please) rewrites them in
+the release pull request, and a CI check (`scripts/check_versions.py`) fails any pull request where a copy
+differs from the manifest, or where a file pins verdict-agent on a line the release tooling would not
+rewrite.
+
+## How a release happens
+
+1. Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`,
+   `docs:`, …; a check enforces it). Squash merging makes the title the commit on `main`.
+2. After every merge, release-please keeps one pull request open, `chore(main): release <version>`. It bumps
+   the version in every file above and adds the merged `feat:` and `fix:` titles to `CHANGELOG.md`. A
+   follow-up step in the same workflow refreshes `uv.lock` and the generated reference pages, then starts CI
+   on that branch.
+3. A maintainer merges that pull request when the release should go out.
+4. The merge creates the tag `v<version>` and a GitHub Release with the changelog, then publishes the image,
+   the Python package (wheel and sdist, attached to the release and uploaded to PyPI) after checking that the
+   tag and every copy of the version agree.
+
+Merges to `main` that are not a release publish the image as `:edge` and `:sha-<commit>` only.
+
+## Notice a new release
+
+- **GitHub:** Watch → Custom → Releases on the repository, or subscribe to the feed
+  `https://github.com/discmitter/verdict-agent/releases.atom`.
+- **Your own compose file or Kubernetes manifests:** pin the image version and let Dependabot (ecosystem
+  `docker-compose` or `docker`) or Renovate open the upgrade pull request.
+- **Container hosts:** tools such as Diun or Watchtower watch the registry for a new tag.
+
+## Upgrade
+
+Read the release notes first: a section *Upgrade notes* lists configuration changes and anything that runs
+once on the first start, such as a re-index.
+
+{/* x-release-please-start-version */}
+```bash
+# Published image: change the tag in your compose file (or deployment), then
+docker compose pull && docker compose up -d     # e.g. ghcr.io/discmitter/verdict-agent:0.1.0
+# From source: check out the release tag and rebuild
+git fetch --tags && git checkout v0.1.0 && docker compose up -d --build
+# The CLI (MCP server, hook, verdict evaluate) on a developer machine or in CI
+uv tool install --force git+https://github.com/discmitter/verdict-agent@v0.1.0
+```
+{/* x-release-please-end */}
+
+- **Plugins:** `/plugin marketplace update verdict-agent` in Claude Code, `copilot plugin update` in
+  Copilot CLI. The plugin's version and the `verdict` command it starts move together.
+- **APM:** `apm outdated`, then `apm update`; commit the new `apm.lock.yaml`.
+- **Agent Skill installed with `npx skills`:** `npx skills update`.
+
+`/healthz` reports the running version, so a deploy can be checked from the outside.
+
+<Aside type="note" title="The marker comments">
+Lines that carry the version in these docs sit inside `x-release-please-start-version` /
+`x-release-please-end` markers, or end with `# x-release-please-version`: they tell release-please which
+lines to rewrite. Keep them when you edit those snippets.
+</Aside>

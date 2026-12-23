@@ -1,0 +1,26 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "python",
+  "bump-minor-pre-major": true,
+  "include-component-in-tag": false,
+  "packages": {
+    ".": {
+      "package-name": "verdict-agent",
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [
+        {"type": "json", "path": ".claude-plugin/plugin.json", "jsonpath": "$.version"},
+        {"type": "json", "path": ".claude-plugin/plugin.json", "jsonpath": "$.mcpServers['verdict-agent'].args[1]"},
+        {"type": "json", "path": "plugins/verdict-agent-gate/.claude-plugin/plugin.json", "jsonpath": "$.version"},
+        {"type": "json", "path": "plugins/verdict-agent-gate/hooks/hooks.json", "jsonpath": "$.hooks.PreToolUse[0].hooks[0].command"},
+        {"type": "generic", "path": "apm.yml"},
+        {"type": "generic", "path": "README.md"},
+        {"type": "generic", "path": "skills/verdict-agent/SKILL.md"},
+        {"type": "generic", "path": "site/src/content/docs/getting-started/quickstart.mdx"},
+        {"type": "generic", "path": "site/src/content/docs/guides/ci.mdx"},
+        {"type": "generic", "path": "site/src/content/docs/guides/coding-agents.mdx"},
+        {"type": "generic", "path": "site/src/content/docs/guides/deploy.mdx"},
+        {"type": "generic", "path": "site/src/content/docs/guides/releases.mdx"}
+      ]
+    }
+  }
+}

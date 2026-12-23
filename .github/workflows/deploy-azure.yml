@@ -1,7 +1,8 @@
 name: Deploy to Azure Container Apps
 
 # GitHub is the source of truth. After CI is green on main:
-#   1. build the image and push it to GHCR, tagged with the commit SHA (free for public repos);
+#   1. build the image and push it to GHCR as :sha-<commit> and :edge (free for public repos; :latest and the
+#      version tags come only from a release, release.yml);
 #      in parallel, run the live evals (live-evals.yml) on the same commit with the real model: a failing
 #      gate stops here, so a change that makes the model approve what it should escalate never deploys.
 #      With the repository variable LIVE_EVALS_ON_MERGE=false a merge only builds the image: no live evals,
@@ -65,9 +66,9 @@ jobs:
           TAG="sha-$(git rev-parse --short=12 HEAD)"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker build --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            -t "$IMAGE:$TAG" -t "$IMAGE:latest" .
+            -t "$IMAGE:$TAG" -t "$IMAGE:edge" .
           docker push "$IMAGE:$TAG"
-          docker push "$IMAGE:latest"
+          docker push "$IMAGE:edge"
           echo "ref=$IMAGE:$TAG" >> "$GITHUB_OUTPUT"
           echo "### Image pushed: \`$IMAGE:$TAG\`" >> "$GITHUB_STEP_SUMMARY"
 

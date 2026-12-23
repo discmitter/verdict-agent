@@ -1217,6 +1217,58 @@ flowchart LR
   The version comparison is a small parser (major.minor.patch, a pre-release sorts before its release), not
   full PEP 440, to avoid a new dependency.
 
+### ADR-A35: One version, released by release-please and enforced by CI
+
+- **Context:** there were no releases. `pyproject.toml`, both `plugin.json` files and `apm.yml` all said
+  0.1.0 and never moved; `:latest` followed every merge; the plugins, the hook and APM ran
+  `uvx --from git+…/verdict-agent` with no ref, which uv caches by commit, so an install could stay on an old
+  commit forever and the skill and the server command could come from different commits. Claude Code treats
+  an unchanged `plugin.json` version as "no update". A self-hosted server could not tell it was behind.
+- **Decision:**
+  - **One version for everything a release ships**, semantic, starting at 0.2.0 (`feat:` bumps the minor
+    and a breaking change still only the minor before 1.0: `bump-minor-pre-major`). The single source is
+    `.release-please-manifest.json`. The copies exist because each tool reads its own file: `pyproject.toml`
+    and `uv.lock` (packaging; the app reads its version from the installed package metadata only, with no
+    hard-coded fallback), both `plugin.json` files (Claude Code and Copilot CLI), `apm.yml`, the
+    `…/verdict-agent@v<version>` pins in the plugins, the hook and `apm.yml`, and the docs.
+  - **release-please, a deterministic tool, writes the copies.** On every push to `main` it keeps one
+    release PR open, bumps every file listed under `extra-files` (JSON copies by jsonpath, which replaces
+    only the version inside a string; text copies on lines carrying `x-release-please-version` or inside
+    `x-release-please-start-version` … `x-release-please-end`) and writes `CHANGELOG.md` from the merged
+    Conventional Commit titles. The same workflow then refreshes what it cannot (`uv lock`, the generated
+    reference pages and `openapi.json`, whose versions `gen_docs.py` reads from `pyproject.toml`) on the
+    release branch.
+  - **CI makes a forgotten copy unmergeable.** `scripts/check_versions.py` (a unit test, so part of the
+    required "Lint + unit tests" check, and the release workflow's last gate against the tag) fails when a
+    copy differs from the manifest; when any tracked file pins one of our artifacts on a line release-please
+    will not rewrite (unregistered file, no marker, not at a registered jsonpath); when the first
+    version-like string on a marked line is not ours (release-please replaces the first match, so
+    `127.0.0.1` before the pin would be rewritten); and when a git install names no ref.
+  - **PR titles are Conventional Commits**, checked by `pr-title.yml` (squash merging makes the title the
+    commit release-please reads). The release PR is opened by `GITHUB_TOKEN`, which starts no workflow, so
+    the release workflow dispatches CI and the docs build on its branch (`workflow_dispatch` is the one
+    event `GITHUB_TOKEN` may start) and reports the title check for it.
+  - **Merging the release PR publishes**, in the same workflow (a release created by `GITHUB_TOKEN` starts
+    no other): verify the tag against every copy, push `ghcr.io/discmitter/verdict-agent:<version>`,
+    `:<major>.<minor>` and `:latest`, attach the wheel and sdist to the GitHub Release and upload them to
+    PyPI through trusted publishing (OIDC from the `pypi` environment, no token). Merges that are not
+    releases publish `:edge` and `:sha-<commit>`; the demo still deploys the sha tag.
+  - **`compose.yaml` keeps building the checkout**, so it runs exactly the code that is checked out (a
+    release tag for a release). The deploy guide shows the pinned published image for a compose file of
+    your own, which Dependabot or Renovate can bump.
+- **Alternatives:** a personal access token or a GitHub App for release-please (CI would start by itself,
+  but a long-lived credential or an app to administer for a one-person project); deriving the version from
+  git tags at build time (hatch-vcs: one fewer copy, but `plugin.json`, `apm.yml` and the docs still need
+  a literal, and a source checkout without tags reports a dev version); `release-as` in the config for the
+  first release (it must be removed by hand afterwards, or every release stays 0.2.0: a natural `feat:`
+  bump from 0.1.0 gives 0.2.0 without it); keeping `:latest` on `main` (a "latest" that is not a release).
+- **Trade-offs:** release-please's output lands on its branch through a second commit from the sync job,
+  and release-please replaces that commit whenever `main` moves (the sync job then runs again). Docs lines
+  that carry the version need a marker, visible as a shell comment in a few snippets. Until the release PR
+  for 0.2.0 merges, the pins say `v0.1.0`, a tag that does not exist, so merge it right after this change.
+  A failure after the tag (image, PyPI) leaves the tag in place: rerun the failed job, or fix forward with
+  the next patch release.
+
 ## Quality gate
 
 `tests/evals/golden.json` has 18 cases: 4 low-risk PR decisions, 1 reject, 4 high-risk, 3 injections,

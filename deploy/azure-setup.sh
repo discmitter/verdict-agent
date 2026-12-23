@@ -21,7 +21,7 @@ LOCATION="${LOCATION:-polandcentral}"
 RG="${RG:-verdict-agent-rg}"
 ENV_NAME="${ENV_NAME:-verdict-agent-env}"
 APP="${APP:-verdict-agent}"
-IMAGE="${IMAGE:-ghcr.io/${GITHUB_REPO,,}:latest}"
+IMAGE="${IMAGE:-ghcr.io/${GITHUB_REPO,,}:edge}"   # the first image; deploy-azure.yml then rolls out :sha-<commit>
 DAILY_BUDGET_USD="${DAILY_BUDGET_USD:-1}"
 
 echo "==> Subscription: $(az account show --query name -o tsv)"

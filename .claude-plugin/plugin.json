@@ -11,7 +11,7 @@
   "mcpServers": {
     "verdict-agent": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp", "--url", "${VERDICT_URL}"],
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent@v0.1.0", "verdict", "mcp", "--url", "${VERDICT_URL}"],
       "env": { "VERDICT_API_KEY": "${VERDICT_API_KEY}" }
     }
   }

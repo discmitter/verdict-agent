@@ -6,7 +6,6 @@ settings, so a client can validate itself while the engine is still seeding.
 
 from __future__ import annotations
 
-from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -14,18 +13,11 @@ from fastapi import APIRouter, Depends
 from app.api.deps import SettingsDep, require_api_key
 from app.core.server_config import recommended_client_timeout_s, worst_case_verdict_s
 from app.core.telemetry import telemetry_status
-from app.core.versions import update_status
+from app.core.versions import current_version, update_status
 from app.rag.embeddings import KNOWN_MODELS, HashingEmbedder
 from app.schemas import MAX_CONTEXT_CHARS, CliEngineInfo, ServerConfig
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_key)])
-
-
-def _version() -> str:
-    try:
-        return version("verdict-agent")
-    except PackageNotFoundError:  # pragma: no cover - running from a source tree without install
-        return "0.1.0"
 
 
 def _min_score(settings: Any) -> float | None:
@@ -61,7 +53,7 @@ def build_server_config(settings: Any) -> ServerConfig:
     active = telemetry_status(settings)["active"]
     update = update_status(settings)
     return ServerConfig(
-        version=_version(),
+        version=current_version(),
         provider=provider,
         model=(settings.anthropic_model if provider == "anthropic" else settings.google_model)
         if api

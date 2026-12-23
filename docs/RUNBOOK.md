@@ -218,6 +218,33 @@ Feedback is stored in the `verdict_feedback` table of `DATA_DIR/verdicts.sqlite3
 verdicts. Verdicts recorded before this feature have no stored `options`, so feedback on them takes no
 `chosen_option_index` (422).
 
+## Cutting a release
+
+Versions are released by `release.yml` (ADR-A35); nobody edits a version by hand.
+1. **Merge the open release PR**, `chore(main): release <version>`, when the release should go out. Its
+   checks were started by the release workflow (CI and the docs build run as `workflow_dispatch` on the
+   release branch; the PR title check is reported by the workflow). If they are missing, run
+   **Actions → Release → Run workflow** on `main`: it refreshes the branch and starts them again.
+2. **What runs on merge:** release-please tags `v<version>` and creates the GitHub Release with the
+   changelog; then `verify` (`scripts/check_versions.py --expect <tag>`), `image` (`:<version>`,
+   `:<major>.<minor>`, `:latest`), `dist` (wheel and sdist attached to the release) and `pypi` (trusted
+   publishing from the `pypi` environment).
+3. **A job after the tag fails:** rerun that job (Actions → the Release run → Re-run failed jobs); every
+   publishing job is idempotent for one version except PyPI, which refuses a file it already has, so a
+   rerun after a partial upload needs `skip-existing` or the next patch release. **PyPI says the publisher
+   is not trusted:** the trusted publisher on pypi.org must name owner `discmitter`, repository
+   `verdict-agent`, workflow `release.yml` and environment `pypi` exactly. The `pypi` environment allows
+   deployments from the branch `main` only: the publishing jobs run in the workflow started by the merge to
+   `main`, so their ref is `main`, not the tag (a `v*` tag rule would block them).
+4. **The release PR is not opened or updated:** the workflow log shows why; the usual cause is the
+   setting "Allow GitHub Actions to create and approve pull requests" being off. It exists for the
+   organization (Settings → Actions → General, needs an org admin) and for the repository; the repository
+   one can be turned on only after the organization allows it
+   (`gh api -X PUT repos/discmitter/verdict-agent/actions/permissions/workflow -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true`).
+5. **A PR fails `test_version_sync.py`:** a version copy differs from `.release-please-manifest.json`, or a file
+   pins verdict-agent where release-please will not rewrite it. The message names the line; register the
+   file under `extra-files` in `release-please-config.json` and add a marker, never bump it by hand.
+
 ## Rollback
 
 GitHub is the source of truth; every deploy is an immutable `ghcr.io/<owner>/verdict-agent:sha-<commit>` image.

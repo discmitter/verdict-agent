@@ -16,12 +16,29 @@ docker compose up -d            # verdict-agent on 127.0.0.1:7860, data in a nam
 docker compose --profile phoenix up -d   # optionally with a tracing backend next to it
 ```
 
-`compose.yaml` builds the image from the repository, keeps `DATA_DIR` (verdicts, idempotency keys, written
-ADRs, the index) in a volume and binds every port to `127.0.0.1`. To serve other machines, put a reverse
-proxy with TLS in front and set `TRUSTED_PROXY_HOPS=1`, so rate limiting sees the real client address.
+`compose.yaml` builds the image from the checkout, so it runs exactly the code you checked out (check out a
+release tag, e.g. `git checkout v<version>`, to run a release). It keeps `DATA_DIR` (verdicts, idempotency
+keys, written ADRs, the index) in a volume and binds every port to `127.0.0.1`. To serve other machines, put
+a reverse proxy with TLS in front and set `TRUSTED_PROXY_HOPS=1`, so rate limiting sees the real client
+address.
 
-The published image works the same way: `ghcr.io/discmitter/verdict-agent:latest` (or a `sha-<commit>`
-tag). Mount your knowledge base and set `KNOWLEDGE_DIR`, or bake it into your own image on top.
+### The published image
+
+Each release publishes `ghcr.io/discmitter/verdict-agent:<version>`, `:<major>.<minor>` and `:latest`
+(the newest release). Every merge to `main` publishes `:edge` and `:sha-<commit>`, which are not releases.
+Pin the version in your own compose file so an upgrade is a reviewed one-line change (Dependabot and
+Renovate open that PR for you):
+
+{/* x-release-please-start-version */}
+```yaml
+services:
+  verdict-agent:
+    image: ghcr.io/discmitter/verdict-agent:0.1.0
+```
+{/* x-release-please-end */}
+
+Bind the port to `127.0.0.1` as `compose.yaml` does, mount your knowledge base and set `KNOWLEDGE_DIR`, or
+bake it into your own image on top. Upgrading: [Releases and upgrades](/verdict-agent/guides/releases/).
 
 **Memory:** about 750 MB peak with the default INT8 embedding model, so 1 GiB is enough.
 
@@ -50,7 +67,8 @@ Azure's monthly free grant (about 100 active hours at 0.5 vCPU / 1 GiB, with sca
 <Steps>
 
 1. **Push to GitHub.** CI runs; when it is green, the deploy workflow builds and pushes
-   `ghcr.io/<owner>/verdict-agent:latest` and `sha-<commit>`. The Azure part skips with a notice until it is
+   `ghcr.io/<owner>/verdict-agent:edge` and `sha-<commit>` (releases add the version tags and `:latest`,
+   see [Releases and upgrades](/verdict-agent/guides/releases/)). The Azure part skips with a notice until it is
    configured. Make the package public once (Packages → `verdict-agent` → Package settings → Change
    visibility), so Azure can pull it without credentials.
 
