@@ -86,14 +86,16 @@ threshold ([guide](https://discmitter.github.io/verdict-agent/guides/calibrate-r
 `request_verdict`, `search_knowledge`, `list_scopes` and `record_feedback` as native tools. Setup for each client:
 [Coding agents](https://discmitter.github.io/verdict-agent/guides/coding-agents/).
 
+<!-- x-release-please-start-version -->
 ```bash
 # a verdict-agent server; the key comes from your environment, never from a file in the repo
 claude mcp add verdict-agent -e VERDICT_API_KEY="$VERDICT_API_KEY" \
-  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url "$VERDICT_URL"
+  -- uvx --from git+https://github.com/discmitter/verdict-agent@v0.1.0 verdict mcp --url "$VERDICT_URL"
 # or fully local: the engine runs inside the MCP server on the repo's own docs
 claude mcp add verdict-agent -e KNOWLEDGE_DIR=docs/adr -e DATA_DIR=:memory: -e QDRANT_PATH=:memory: \
-  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp
+  -- uvx --from git+https://github.com/discmitter/verdict-agent@v0.1.0 verdict mcp
 ```
+<!-- x-release-please-end -->
 
 **Agent Skill** ([`skills/verdict-agent`](skills/verdict-agent/SKILL.md)): teaches the agent *when* to ask
 (dependencies, API and schema changes, security, retries, incidents), how to write the question and what to do

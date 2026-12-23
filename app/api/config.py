@@ -25,7 +25,7 @@ def _version() -> str:
     try:
         return version("verdict-agent")
     except PackageNotFoundError:  # pragma: no cover - running from a source tree without install
-        return "0.1.0"
+        return "0+unknown"
 
 
 def _min_score(settings: Any) -> float | None:

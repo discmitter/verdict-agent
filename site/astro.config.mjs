@@ -77,6 +77,7 @@ export default defineConfig({
             'guides/escalations',
             'guides/observability',
             'guides/deploy',
+            'guides/releases',
             'guides/private-instance',
           ],
         },

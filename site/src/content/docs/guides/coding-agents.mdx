@@ -31,6 +31,7 @@ no key is written into a project file. `uvx` comes with [uv](https://docs.astral
 installs verdict-agent (about 20 s), later starts use the cache. Replace `http://127.0.0.1:7860` with your
 server's URL.
 
+{/* x-release-please-start-version */}
 <Tabs syncKey="agent">
 <TabItem label="Claude Code">
 The shell fills in the key once; Claude Code stores it in your user config (`~/.claude.json`), not in the
@@ -38,14 +39,14 @@ repository.
 
 ```bash
 claude mcp add verdict-agent -e VERDICT_API_KEY="$VERDICT_API_KEY" \
-  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp --url http://127.0.0.1:7860
+  -- uvx --from git+https://github.com/discmitter/verdict-agent@v0.1.0 verdict mcp --url http://127.0.0.1:7860
 ```
 
 Local mode, on the repository's own docs:
 
 ```bash
 claude mcp add verdict-agent -e KNOWLEDGE_DIR=docs/adr -e DATA_DIR=:memory: -e QDRANT_PATH=:memory: \
-  -- uvx --from git+https://github.com/discmitter/verdict-agent verdict mcp
+  -- uvx --from git+https://github.com/discmitter/verdict-agent@v0.1.0 verdict mcp
 ```
 </TabItem>
 <TabItem label="Codex">
@@ -55,8 +56,7 @@ your shell.
 ```toml
 [mcp_servers.verdict-agent]
 command = "uvx"
-args = ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
-        "--url", "http://127.0.0.1:7860"]
+args = ["--from", "git+https://github.com/discmitter/verdict-agent@v0.1.0", "verdict", "mcp", "--url", "http://127.0.0.1:7860"]
 env_vars = ["VERDICT_API_KEY"]
 ```
 </TabItem>
@@ -68,8 +68,7 @@ env_vars = ["VERDICT_API_KEY"]
   "mcpServers": {
     "verdict-agent": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
-               "--url", "http://127.0.0.1:7860"],
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent@v0.1.0", "verdict", "mcp", "--url", "http://127.0.0.1:7860"],
       "env": {"VERDICT_API_KEY": "$VERDICT_API_KEY"}
     }
   }
@@ -85,8 +84,7 @@ env_vars = ["VERDICT_API_KEY"]
   "mcpServers": {
     "verdict-agent": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
-               "--url", "http://127.0.0.1:7860"],
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent@v0.1.0", "verdict", "mcp", "--url", "http://127.0.0.1:7860"],
       "env": {"VERDICT_API_KEY": "${env:VERDICT_API_KEY}"}
     }
   }
@@ -103,8 +101,7 @@ here, and only in this file in your home directory, never in a workspace config 
   "mcpServers": {
     "verdict-agent": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/discmitter/verdict-agent", "verdict", "mcp",
-               "--url", "http://127.0.0.1:7860"],
+      "args": ["--from", "git+https://github.com/discmitter/verdict-agent@v0.1.0", "verdict", "mcp", "--url", "http://127.0.0.1:7860"],
       "env": {"VERDICT_API_KEY": "<paste your key here>"}
     }
   }
@@ -112,6 +109,7 @@ here, and only in this file in your home directory, never in a workspace config 
 ```
 </TabItem>
 </Tabs>
+{/* x-release-please-end */}
 
 Other MCP clients take the same `command` and `args`. The tools and their parameters are listed in the
 [MCP reference](/verdict-agent/reference/mcp/).
@@ -159,10 +157,12 @@ under.
 The repository is also an [APM](https://microsoft.github.io/apm/) package (`apm.yml`): one install gives a
 project both the skill and the MCP server, pinned in a lockfile.
 
+{/* x-release-please-start-version */}
 ```bash
-apm install discmitter/verdict-agent             # the skill and the MCP server, for the project's targets
-apm install discmitter/verdict-agent#<commit>    # or pin a commit
+apm install discmitter/verdict-agent#v0.1.0      # the skill and the MCP server of one release
+apm install discmitter/verdict-agent             # or follow the default branch, pinned by the lockfile
 ```
+{/* x-release-please-end */}
 
 - The skill lands in `.claude/skills/verdict-agent/` for Claude Code and `.agents/skills/verdict-agent/` for
   Copilot and the other harnesses.
@@ -206,10 +206,12 @@ Set `VERDICT_URL` and `VERDICT_API_KEY` in the environment the agent starts in; 
 them. The gate is a separate plugin on purpose: a hook runs on every matching command whether the model
 wants it or not, and each gated command costs a verdict.
 
-**Updates.** Marketplace plugins move when you refresh them: `/plugin marketplace update verdict-agent` in
-Claude Code, `copilot plugin update` in Copilot CLI. Claude Code can refresh a marketplace on start when its
-`autoUpdate` is on, but auto-update of third-party marketplaces has had bugs, so do not rely on it for
-anything that must change on a schedule. For pinned, reviewable versions use [APM](#apm) instead.
+**Updates.** Each plugin carries the release version in its `plugin.json`, and its MCP server and hook run
+the `verdict` command of that same release (`uvx --from …@v<version>`), so the skill, the server command and
+the hook always match. A plugin changes only when a release does: `/plugin marketplace update verdict-agent`
+in Claude Code, `copilot plugin update` in Copilot CLI. Claude Code can refresh a marketplace on start when
+its `autoUpdate` is on, but auto-update of third-party marketplaces has had bugs, so do not rely on it for
+anything that must change on a schedule. See [Releases and upgrades](/verdict-agent/guides/releases/).
 
 ## PR gate (`verdict hook`)
 
@@ -232,6 +234,7 @@ events (Copilot CLI honours it too) and Copilot's top-level `permissionDecision`
 To wire it by hand instead of installing `verdict-agent-gate`, add the same hook to your settings
 (`.claude/settings.json` in a repository, which Copilot CLI reads too, or `~/.claude/settings.json`):
 
+{/* x-release-please-start-version */}
 ```json
 {
   "hooks": {
@@ -241,7 +244,7 @@ To wire it by hand instead of installing `verdict-agent-gate`, add the same hook
         "hooks": [
           {
             "type": "command",
-            "command": "uvx --from git+https://github.com/discmitter/verdict-agent verdict hook",
+            "command": "uvx --from git+https://github.com/discmitter/verdict-agent@v0.1.0 verdict hook",
             "timeout": 600
           }
         ]
@@ -250,6 +253,8 @@ To wire it by hand instead of installing `verdict-agent-gate`, add the same hook
   }
 }
 ```
+{/* x-release-please-end */}
+
 
 Options: `--url` (or `VERDICT_URL`), `--scope`, `--language`, `--on-push`, `--fail-closed`, `--timeout`,
 and `--local` to run the engine in-process instead of calling a server. The full list is in the

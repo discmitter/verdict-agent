@@ -24,7 +24,7 @@ logger = logging.getLogger("verdict.main")
 try:
     __version__ = version("verdict-agent")
 except PackageNotFoundError:  # pragma: no cover - running from a source tree without install
-    __version__ = "0.1.0"
+    __version__ = "0+unknown"  # the version lives only in the package metadata (pyproject.toml)
 
 
 async def _warm_engine(app: FastAPI) -> None:
