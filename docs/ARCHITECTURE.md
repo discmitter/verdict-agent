@@ -1231,7 +1231,7 @@ flowchart LR
     `.release-please-manifest.json`. The copies exist because each tool reads its own file: `pyproject.toml`
     and `uv.lock` (packaging; the app reads its version from the installed package metadata only, with no
     hard-coded fallback), both `plugin.json` files (Claude Code and Copilot CLI), `apm.yml`, the
-    `…/verdict-agent@v<version>` pins in the plugins, the hook and `apm.yml`, and the docs.
+    `uvx --from verdict-agent==<version>` pins in the plugins, the hook and `apm.yml`, and the docs.
   - **release-please, a deterministic tool, writes the copies.** On every push to `main` it keeps one
     release PR open, bumps every file listed under `extra-files` (JSON copies by jsonpath, which replaces
     only the version inside a string; text copies on lines carrying `x-release-please-version` or inside
@@ -1270,6 +1270,11 @@ flowchart LR
   for 0.2.0 merges, the pins say `v0.1.0`, a tag that does not exist, so merge it right after this change.
   A failure after the tag (image, PyPI) leaves the tag in place: rerun the failed job, or fix forward with
   the next patch release.
+- **Amendment (after 0.2.0 reached PyPI):** the pins name the PyPI release (`verdict-agent==<version>`)
+  instead of `git+https://github.com/discmitter/verdict-agent@v<version>`. uv downloads a built wheel
+  instead of cloning the repository and building it, so the first start of the MCP server or the hook is
+  faster, needs no git on the machine and installs exactly the files the release published. The git form
+  stays valid for a commit that is not released (`…@main`, or a branch).
 
 ## Quality gate
 

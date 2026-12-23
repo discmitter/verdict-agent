@@ -19,7 +19,7 @@ its own file:
 | --- | --- |
 | `pyproject.toml`, `uv.lock` | Python packaging, `/healthz`, the UI and `GET /api/v1/config` (from the installed package) |
 | `.claude-plugin/plugin.json`, `plugins/verdict-agent-gate/.claude-plugin/plugin.json` | Claude Code and Copilot CLI, to decide whether a plugin changed |
-| the `uvx --from …@v<version>` pins in the plugins, the hook and `apm.yml` | the MCP server and `verdict hook` the plugins start |
+| the `uvx --from verdict-agent==<version>` pins in the plugins, the hook and `apm.yml` | the MCP server and `verdict hook` the plugins start |
 | `apm.yml` | APM |
 | the docs (`README.md`, these pages, the generated CLI reference and `openapi.json`) | people |
 
@@ -34,14 +34,34 @@ rewrite.
    `docs:`, …; a check enforces it). Squash merging makes the title the commit on `main`.
 2. After every merge, release-please keeps one pull request open, `chore(main): release <version>`. It bumps
    the version in every file above and adds the merged `feat:` and `fix:` titles to `CHANGELOG.md`. A
-   follow-up step in the same workflow refreshes `uv.lock` and the generated reference pages, then starts CI
-   on that branch.
+   follow-up step in the same workflow refreshes `uv.lock` and the generated reference pages, then approves
+   the pull request's checks, which GitHub holds for a pull request opened by a workflow.
 3. A maintainer merges that pull request when the release should go out.
 4. The merge creates the tag `v<version>` and a GitHub Release with the changelog, then publishes the image,
    the Python package (wheel and sdist, attached to the release and uploaded to PyPI) after checking that the
    tag and every copy of the version agree.
 
 Merges to `main` that are not a release publish the image as `:edge` and `:sha-<commit>` only.
+
+## What a release publishes
+
+| Artifact | Where | For |
+| --- | --- | --- |
+| Container image | `ghcr.io/discmitter/verdict-agent:<version>`, `:<major>.<minor>`, `:latest` | running the server |
+| Python package | [`verdict-agent` on PyPI](https://pypi.org/project/verdict-agent/), plus the wheel and sdist on the GitHub Release | the `verdict` command: `verdict evaluate` in CI, the MCP server, `verdict hook`; it can also run a server (`verdict serve`) |
+| Plugins, APM package, Agent Skill | this repository at the tag `v<version>` | coding agents |
+| Release notes | [GitHub Releases](https://github.com/discmitter/verdict-agent/releases) and `CHANGELOG.md` | upgrade notes |
+
+The package is published through PyPI trusted publishing: the release workflow proves its identity to PyPI
+with a short-lived OIDC token, and no PyPI token is stored in the repository.
+
+{/* x-release-please-start-version */}
+```bash
+uv tool install verdict-agent==0.2.0
+pipx install verdict-agent==0.2.0                 # the same without uv
+uvx --from verdict-agent==0.2.0 verdict version   # a one-off run, nothing installed
+```
+{/* x-release-please-end */}
 
 ## Notice a new release
 
@@ -63,7 +83,7 @@ docker compose pull && docker compose up -d     # e.g. ghcr.io/discmitter/verdic
 # From source: check out the release tag and rebuild
 git fetch --tags && git checkout v0.2.0 && docker compose up -d --build
 # The CLI (MCP server, hook, verdict evaluate) on a developer machine or in CI
-uv tool install --force git+https://github.com/discmitter/verdict-agent@v0.2.0
+uv tool install --force verdict-agent==0.2.0
 ```
 {/* x-release-please-end */}
 

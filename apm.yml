@@ -16,7 +16,7 @@ dependencies:
       command: uvx
       args:
         - --from
-        - git+https://github.com/discmitter/verdict-agent@v0.2.0  # x-release-please-version
+        - verdict-agent==0.2.0  # x-release-please-version
         - verdict
         - mcp
         - --url
