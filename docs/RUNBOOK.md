@@ -222,9 +222,10 @@ verdicts. Verdicts recorded before this feature have no stored `options`, so fee
 
 Versions are released by `release.yml` (ADR-A35); nobody edits a version by hand.
 1. **Merge the open release PR**, `chore(main): release <version>`, when the release should go out. Its
-   checks were started by the release workflow (CI and the docs build run as `workflow_dispatch` on the
-   release branch; the PR title check is reported by the workflow). If they are missing, run
-   **Actions → Release → Run workflow** on `main`: it refreshes the branch and starts them again.
+   checks run as ordinary `pull_request` runs, which GitHub holds for a PR opened by `GITHUB_TOKEN`; the
+   release workflow approves them. If the PR shows "Approve workflows to run" or its checks are missing,
+   press that button, or run **Actions → Release → Run workflow** on `main`: it refreshes the branch and
+   approves them again.
 2. **What runs on merge:** release-please tags `v<version>` and creates the GitHub Release with the
    changelog; then `verify` (`scripts/check_versions.py --expect <tag>`), `image` (`:<version>`,
    `:<major>.<minor>`, `:latest`), `dist` (wheel and sdist attached to the release) and `pypi` (trusted

@@ -5,9 +5,9 @@ name: Release
 #     1. release-please keeps one PR open, "chore(main): release <version>": it bumps the version in every
 #        file listed in release-please-config.json and writes CHANGELOG.md from the merged feat:/fix: titles;
 #     2. the sync job refreshes what release-please cannot (uv.lock, the generated reference pages), checks
-#        that every copy of the version agrees, and starts CI and the docs build on the release branch. A PR
-#        that GITHUB_TOKEN creates or pushes triggers no workflow; workflow_dispatch is the exception GitHub
-#        allows, so the sync job dispatches the runs and the PR gets its required checks without a PAT.
+#        that every copy of the version agrees, and approves the PR's own workflow runs. GitHub creates the
+#        pull_request runs for a PR that GITHUB_TOKEN opened or pushed to, but holds them as
+#        "action_required" until someone approves them; the PR's required checks come only from those runs.
 #   When a maintainer merges the release PR, release-please tags v<version> and creates the GitHub Release.
 #   Workflows do not start on that event either (GITHUB_TOKEN again), so the publishing jobs below run in
 #   this same workflow: verify the tag against every copy of the version, then push the image
@@ -55,8 +55,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write # push the refreshed files to the release branch
-      actions: write # dispatch CI and the docs build on that branch
-      checks: write # report the PR title check, which cannot run for a PR that GITHUB_TOKEN opened
+      actions: write # approve the release PR's held workflow runs
     env:
       BRANCH: ${{ fromJSON(needs.release-please.outputs.pr).headBranchName }}
       TITLE: ${{ fromJSON(needs.release-please.outputs.pr).title }}
@@ -90,26 +89,34 @@ jobs:
               commit -m "chore: refresh uv.lock and generated docs for the release"
           git push origin "HEAD:$BRANCH"
 
-      - name: Start CI and the docs build on the release branch
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh workflow run ci.yml --ref "$BRANCH"
-          gh workflow run docs.yml --ref "$BRANCH"
-
-      - name: Report the PR title check
+      - name: Approve the release PR's workflow runs
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          # The same rule pr-title.yml enforces; release-please writes "chore(main): release <version>".
-          if [[ ! "$TITLE" =~ ^chore\(main\):\ release\ [0-9]+\.[0-9]+\.[0-9]+ ]]; then
-            echo "::error::unexpected release PR title: $TITLE"; exit 1
+          # The runs appear a few seconds after the push. Wait until the ones behind the required checks
+          # (CI and PR title) are there, then approve every held run for the head commit.
+          sha="$(git rev-parse HEAD)"
+          query="repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&event=pull_request&status=action_required"
+          for _ in $(seq 1 36); do
+            names="$(gh api "$query" --jq '[.workflow_runs[].name] | sort | join(",")')"
+            if [[ ",$names," == *",CI,"* && ",$names," == *",PR title,"* ]]; then break; fi
+            sleep 5
+          done
+          ids="$(gh api "$query" --jq '.workflow_runs[].id')"
+          if [ -z "$ids" ]; then
+            all="repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&event=pull_request"
+            if [ "$(gh api "$all" --jq '.total_count')" -gt 0 ]; then echo "nothing held for $sha"; exit 0; fi
+            echo "::error::no pull_request runs for $sha; approve them on the release PR (Approve workflows to run)"
+            exit 1
           fi
-          gh api "repos/$GITHUB_REPOSITORY/check-runs" -X POST \
-            -f name="Conventional PR title" -f head_sha="$(git rev-parse HEAD)" \
-            -f status=completed -f conclusion=success \
-            -f "output[title]=Release PR" -f "output[summary]=Title written by release-please: $TITLE"
+          for id in $ids; do
+            if ! gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/approve"; then
+              echo "::error::could not approve run $id; approve the runs on the release PR"
+              exit 1
+            fi
+          done
+          echo "approved: $names"
 
   verify:
     needs: release-please
