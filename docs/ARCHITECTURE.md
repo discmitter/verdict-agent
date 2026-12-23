@@ -1245,9 +1245,10 @@ flowchart LR
     version-like string on a marked line is not ours (release-please replaces the first match, so
     `127.0.0.1` before the pin would be rewritten); and when a git install names no ref.
   - **PR titles are Conventional Commits**, checked by `pr-title.yml` (squash merging makes the title the
-    commit release-please reads). The release PR is opened by `GITHUB_TOKEN`, which starts no workflow, so
-    the release workflow dispatches CI and the docs build on its branch (`workflow_dispatch` is the one
-    event `GITHUB_TOKEN` may start) and reports the title check for it.
+    commit release-please reads). The release PR is opened by `GITHUB_TOKEN`; GitHub creates its
+    `pull_request` runs but holds them as "action_required", so the release workflow approves them for the
+    head commit (`actions: write`, no PAT or GitHub App). Runs started any other way (`workflow_dispatch`)
+    do not count as the PR's required checks.
   - **Merging the release PR publishes**, in the same workflow (a release created by `GITHUB_TOKEN` starts
     no other): verify the tag against every copy, push `ghcr.io/discmitter/verdict-agent:<version>`,
     `:<major>.<minor>` and `:latest`, attach the wheel and sdist to the GitHub Release and upload them to
