@@ -57,9 +57,9 @@ with a short-lived OIDC token, and no PyPI token is stored in the repository.
 
 {/* x-release-please-start-version */}
 ```bash
-uv tool install verdict-agent==0.2.0
-pipx install verdict-agent==0.2.0                 # the same without uv
-uvx --from verdict-agent==0.2.0 verdict version   # a one-off run, nothing installed
+uv tool install verdict-agent==0.3.0
+pipx install verdict-agent==0.3.0                 # the same without uv
+uvx --from verdict-agent==0.3.0 verdict version   # a one-off run, nothing installed
 ```
 {/* x-release-please-end */}
 
@@ -79,11 +79,11 @@ once on the first start, such as a re-index.
 {/* x-release-please-start-version */}
 ```bash
 # Published image: change the tag in your compose file (or deployment), then
-docker compose pull && docker compose up -d     # e.g. ghcr.io/discmitter/verdict-agent:0.2.0
+docker compose pull && docker compose up -d     # e.g. ghcr.io/discmitter/verdict-agent:0.3.0
 # From source: check out the release tag and rebuild
-git fetch --tags && git checkout v0.2.0 && docker compose up -d --build
+git fetch --tags && git checkout v0.3.0 && docker compose up -d --build
 # The CLI (MCP server, hook, verdict evaluate) on a developer machine or in CI
-uv tool install --force verdict-agent==0.2.0
+uv tool install --force verdict-agent==0.3.0
 ```
 {/* x-release-please-end */}
 

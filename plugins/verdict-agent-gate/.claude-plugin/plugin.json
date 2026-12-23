@@ -1,6 +1,6 @@
 {
   "name": "verdict-agent-gate",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Opt-in gate: before `gh pr create`, ask verdict-agent about the branch's diff. REJECTED blocks the call with the reasoning, ESCALATED asks you, a failure lets the call through.",
   "author": {
     "name": "discmitter",

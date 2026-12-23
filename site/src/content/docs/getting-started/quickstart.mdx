@@ -68,7 +68,7 @@ import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
    <TabItem label="Docker (published image)">
    {/* x-release-please-start-version */}
    ```bash
-   IMAGE=ghcr.io/discmitter/verdict-agent:0.2.0
+   IMAGE=ghcr.io/discmitter/verdict-agent:0.3.0
    ```
    {/* x-release-please-end */}
    ```bash
@@ -120,14 +120,14 @@ import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
    Exit codes: `0` APPROVED, `1` REJECTED, `2` ESCALATED, `3` error. Without a clone, install the CLI from
    PyPI and drop the `uv run` prefix:
    {/* x-release-please-start-version */}
-   `uv tool install verdict-agent==0.2.0`.
+   `uv tool install verdict-agent==0.3.0`.
    {/* x-release-please-end */}
    </TabItem>
    <TabItem label="MCP (Claude Code)">
    {/* x-release-please-start-version */}
    ```bash
    claude mcp add verdict-agent -e VERDICT_API_KEY="$VERDICT_API_KEY" \
-     -- uvx --from verdict-agent==0.2.0 verdict mcp --url http://127.0.0.1:7860
+     -- uvx --from verdict-agent==0.3.0 verdict mcp --url http://127.0.0.1:7860
    ```
    {/* x-release-please-end */}
    Then ask Claude Code something like *"Should the webhook client use tenacity for retries? Ask

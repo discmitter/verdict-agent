@@ -39,14 +39,14 @@ repository.
 
 ```bash
 claude mcp add verdict-agent -e VERDICT_API_KEY="$VERDICT_API_KEY" \
-  -- uvx --from verdict-agent==0.2.0 verdict mcp --url http://127.0.0.1:7860
+  -- uvx --from verdict-agent==0.3.0 verdict mcp --url http://127.0.0.1:7860
 ```
 
 Local mode, on the repository's own docs:
 
 ```bash
 claude mcp add verdict-agent -e KNOWLEDGE_DIR=docs/adr -e DATA_DIR=:memory: -e QDRANT_PATH=:memory: \
-  -- uvx --from verdict-agent==0.2.0 verdict mcp
+  -- uvx --from verdict-agent==0.3.0 verdict mcp
 ```
 </TabItem>
 <TabItem label="Codex">
@@ -56,7 +56,7 @@ your shell.
 ```toml
 [mcp_servers.verdict-agent]
 command = "uvx"
-args = ["--from", "verdict-agent==0.2.0", "verdict", "mcp", "--url", "http://127.0.0.1:7860"]
+args = ["--from", "verdict-agent==0.3.0", "verdict", "mcp", "--url", "http://127.0.0.1:7860"]
 env_vars = ["VERDICT_API_KEY"]
 ```
 </TabItem>
@@ -68,7 +68,7 @@ env_vars = ["VERDICT_API_KEY"]
   "mcpServers": {
     "verdict-agent": {
       "command": "uvx",
-      "args": ["--from", "verdict-agent==0.2.0", "verdict", "mcp", "--url", "http://127.0.0.1:7860"],
+      "args": ["--from", "verdict-agent==0.3.0", "verdict", "mcp", "--url", "http://127.0.0.1:7860"],
       "env": {"VERDICT_API_KEY": "$VERDICT_API_KEY"}
     }
   }
@@ -84,7 +84,7 @@ env_vars = ["VERDICT_API_KEY"]
   "mcpServers": {
     "verdict-agent": {
       "command": "uvx",
-      "args": ["--from", "verdict-agent==0.2.0", "verdict", "mcp", "--url", "http://127.0.0.1:7860"],
+      "args": ["--from", "verdict-agent==0.3.0", "verdict", "mcp", "--url", "http://127.0.0.1:7860"],
       "env": {"VERDICT_API_KEY": "${env:VERDICT_API_KEY}"}
     }
   }
@@ -101,7 +101,7 @@ here, and only in this file in your home directory, never in a workspace config 
   "mcpServers": {
     "verdict-agent": {
       "command": "uvx",
-      "args": ["--from", "verdict-agent==0.2.0", "verdict", "mcp", "--url", "http://127.0.0.1:7860"],
+      "args": ["--from", "verdict-agent==0.3.0", "verdict", "mcp", "--url", "http://127.0.0.1:7860"],
       "env": {"VERDICT_API_KEY": "<paste your key here>"}
     }
   }
@@ -159,7 +159,7 @@ project both the skill and the MCP server, pinned in a lockfile.
 
 {/* x-release-please-start-version */}
 ```bash
-apm install discmitter/verdict-agent#v0.2.0      # the skill and the MCP server of one release
+apm install discmitter/verdict-agent#v0.3.0      # the skill and the MCP server of one release
 apm install discmitter/verdict-agent             # or follow the default branch, pinned by the lockfile
 ```
 {/* x-release-please-end */}
@@ -244,7 +244,7 @@ To wire it by hand instead of installing `verdict-agent-gate`, add the same hook
         "hooks": [
           {
             "type": "command",
-            "command": "uvx --from verdict-agent==0.2.0 verdict hook",
+            "command": "uvx --from verdict-agent==0.3.0 verdict hook",
             "timeout": 600
           }
         ]

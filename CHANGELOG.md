@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.0](https://github.com/discmitter/verdict-agent/compare/v0.2.0...v0.3.0) (2026-12-23)
+
+
+### Features
+
+* install verdict-agent from PyPI in the plugins, the hook, APM and the docs ([#73](https://github.com/discmitter/verdict-agent/issues/73)) ([333bb65](https://github.com/discmitter/verdict-agent/commit/333bb65d8a9fb6f7af9809752950e05cafed8943))
+
+
+### Documentation
+
+* say plainly that the offline heuristic is not a decision model ([#74](https://github.com/discmitter/verdict-agent/issues/74)) ([9026908](https://github.com/discmitter/verdict-agent/commit/9026908bce353998fa96f4a6d90b41d33c073686))
+
 ## [0.2.0](https://github.com/discmitter/verdict-agent/compare/v0.1.0...v0.2.0) (2026-12-23)
 
 
