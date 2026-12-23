@@ -59,11 +59,11 @@ once on the first start, such as a re-index.
 {/* x-release-please-start-version */}
 ```bash
 # Published image: change the tag in your compose file (or deployment), then
-docker compose pull && docker compose up -d     # e.g. ghcr.io/discmitter/verdict-agent:0.1.0
+docker compose pull && docker compose up -d     # e.g. ghcr.io/discmitter/verdict-agent:0.2.0
 # From source: check out the release tag and rebuild
-git fetch --tags && git checkout v0.1.0 && docker compose up -d --build
+git fetch --tags && git checkout v0.2.0 && docker compose up -d --build
 # The CLI (MCP server, hook, verdict evaluate) on a developer machine or in CI
-uv tool install --force git+https://github.com/discmitter/verdict-agent@v0.1.0
+uv tool install --force git+https://github.com/discmitter/verdict-agent@v0.2.0
 ```
 {/* x-release-please-end */}
 

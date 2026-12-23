@@ -103,7 +103,7 @@ else:  # ESCALATED
     PR_NUMBER: ${{ github.event.pull_request.number }}
     GH_TOKEN: ${{ github.token }}
   run: |
-    uvx --from git+https://github.com/discmitter/verdict-agent@v0.1.0 verdict evaluate question.json \
+    uvx --from git+https://github.com/discmitter/verdict-agent@v0.2.0 verdict evaluate question.json \
       --url "$VERDICT_URL" --idempotency-key "pr-$PR_NUMBER-${{ github.sha }}" --json > verdict.json
 ```
 {/* x-release-please-end */}

@@ -90,10 +90,10 @@ threshold ([guide](https://discmitter.github.io/verdict-agent/guides/calibrate-r
 ```bash
 # a verdict-agent server; the key comes from your environment, never from a file in the repo
 claude mcp add verdict-agent -e VERDICT_API_KEY="$VERDICT_API_KEY" \
-  -- uvx --from git+https://github.com/discmitter/verdict-agent@v0.1.0 verdict mcp --url "$VERDICT_URL"
+  -- uvx --from git+https://github.com/discmitter/verdict-agent@v0.2.0 verdict mcp --url "$VERDICT_URL"
 # or fully local: the engine runs inside the MCP server on the repo's own docs
 claude mcp add verdict-agent -e KNOWLEDGE_DIR=docs/adr -e DATA_DIR=:memory: -e QDRANT_PATH=:memory: \
-  -- uvx --from git+https://github.com/discmitter/verdict-agent@v0.1.0 verdict mcp
+  -- uvx --from git+https://github.com/discmitter/verdict-agent@v0.2.0 verdict mcp
 ```
 <!-- x-release-please-end -->
 
