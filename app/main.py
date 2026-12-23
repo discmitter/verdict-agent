@@ -6,7 +6,6 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from fastapi import Depends, FastAPI, Request
@@ -17,14 +16,11 @@ from app.api import router as api_router
 from app.api.deps import get_engine_dep, get_settings_dep
 from app.core.config import get_settings
 from app.core.telemetry import disable_library_telemetry, telemetry_status
-from app.core.versions import get_update_checker, update_check_enabled, update_status
+from app.core.versions import current_version, get_update_checker, update_check_enabled, update_status
 
 logger = logging.getLogger("verdict.main")
 
-try:
-    __version__ = version("verdict-agent")
-except PackageNotFoundError:  # pragma: no cover - running from a source tree without install
-    __version__ = "0+unknown"  # the version lives only in the package metadata (pyproject.toml)
+__version__ = current_version()  # the version lives only in the package metadata (pyproject.toml)
 
 
 async def _warm_engine(app: FastAPI) -> None:
