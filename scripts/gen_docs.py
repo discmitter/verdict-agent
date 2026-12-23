@@ -296,9 +296,10 @@ def cli_page() -> str:
             "The verdict command: evaluate, ingest, reindex, feedback, mcp and serve.",
             "app/cli/main.py",
         ),
-        f"Install a release with `uv tool install git+{REPO_URL}@v{_release_version()}` (or run it once with "
-        f"`uvx --from git+{REPO_URL}@v{_release_version()} verdict ...`); upgrade by installing the next "
-        "tag. In a clone, prefix commands with `uv run`.\n\n"
+        f"Install a release from PyPI with `uv tool install verdict-agent=={_release_version()}` (or "
+        f"`pipx install verdict-agent=={_release_version()}`; run it once with "
+        f"`uvx --from verdict-agent=={_release_version()} verdict ...`); upgrade by installing the next "
+        "release. In a clone, prefix commands with `uv run`.\n\n"
         "**Exit codes are the contract** for `verdict evaluate`: `0` APPROVED, `1` REJECTED, `2` ESCALATED, "
         "`3` error (bad input, auth, network, server; fail closed). Every other command exits `0` or `3`.\n",
     ]

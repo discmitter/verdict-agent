@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uvx --from git+https://github.com/discmitter/verdict-agent@v0.2.0 verdict hook",
+            "command": "uvx --from verdict-agent==0.2.0 verdict hook",
             "timeout": 600
           }
         ]
