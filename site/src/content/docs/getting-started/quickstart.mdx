@@ -63,8 +63,12 @@ import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
    ```
    </TabItem>
    <TabItem label="Docker (published image)">
+   {/* x-release-please-start-version */}
    ```bash
-   IMAGE=ghcr.io/discmitter/verdict-agent:0.1.0   # x-release-please-version
+   IMAGE=ghcr.io/discmitter/verdict-agent:0.1.0
+   ```
+   {/* x-release-please-end */}
+   ```bash
    docker run --rm -p 127.0.0.1:7860:7860 --env-file .env "$IMAGE"
    ```
    The tag is the release; `:latest` follows the newest one. See [Releases and upgrades](/verdict-agent/guides/releases/).
