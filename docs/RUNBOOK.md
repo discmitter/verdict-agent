@@ -233,9 +233,13 @@ Versions are released by `release.yml` (ADR-A35); nobody edits a version by hand
    publishing job is idempotent for one version except PyPI, which refuses a file it already has, so a
    rerun after a partial upload needs `skip-existing` or the next patch release. **PyPI says the publisher
    is not trusted:** the trusted publisher on pypi.org must name owner `discmitter`, repository
-   `verdict-agent`, workflow `release.yml` and environment `pypi` exactly.
+   `verdict-agent`, workflow `release.yml` and environment `pypi` exactly. The `pypi` environment allows
+   deployments from the branch `main` only: the publishing jobs run in the workflow started by the merge to
+   `main`, so their ref is `main`, not the tag (a `v*` tag rule would block them).
 4. **The release PR is not opened or updated:** the workflow log shows why; the usual cause is the
-   repository setting "Allow GitHub Actions to create and approve pull requests" being off
+   setting "Allow GitHub Actions to create and approve pull requests" being off. It exists for the
+   organization (Settings → Actions → General, needs an org admin) and for the repository; the repository
+   one can be turned on only after the organization allows it
    (`gh api -X PUT repos/discmitter/verdict-agent/actions/permissions/workflow -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true`).
 5. **A PR fails `test_version_sync.py`:** a version copy differs from `.release-please-manifest.json`, or a file
    pins verdict-agent where release-please will not rewrite it. The message names the line; register the
