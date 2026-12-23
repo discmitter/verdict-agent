@@ -299,7 +299,7 @@ class CliDecisionModel:
         # An empty working directory: no project files, CLAUDE.md or settings for the CLI to pick up.
         cwd = await asyncio.to_thread(tempfile.mkdtemp, prefix="verdict-cli-")
         try:
-            result = await self._runner(argv, prompt, self._timeout_s, cwd, env)
+            result = await self._runner(argv, engine.stdin(prompt), self._timeout_s, cwd, env)
         except TimeoutError:
             raise CliRunError(f"timed out after {self._timeout_s:g}s; the process was killed") from None
         except OSError as exc:

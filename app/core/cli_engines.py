@@ -24,8 +24,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.config import CliEngineSettings, Settings
 from app.core.llm_retry import retry_hint_in_text
+from app.core.logging import get_logger
 from app.core.recursion import ENGINE_CALL_ENV
 from app.schemas import LimitHit
+
+log = get_logger(__name__)
 
 # verdict-agent's own secrets never reach a CLI process.
 SERVICE_SECRETS = (
@@ -283,6 +286,10 @@ class CliEngine:
     def trailing_args(self) -> list[str]:
         return []
 
+    def stdin(self, prompt: str) -> str:
+        """What goes to the CLI's standard input: the whole request, never argv."""
+        return prompt
+
     def env(self, base: Mapping[str, str]) -> dict[str, str]:
         """The parent's environment without secrets, plus the recursion marker its children inherit."""
         hidden = {*SERVICE_SECRETS, *self.drop_env}
@@ -373,12 +380,16 @@ class GeminiCliEngine(CliEngine):
 
 
 class CopilotCliEngine(CliEngine):
-    """GitHub Copilot CLI (`copilot`). Flags verified with `copilot --help` (1.0.x); plain-text reply."""
+    """GitHub Copilot CLI (`copilot`). Flags verified with `copilot --help` (1.0.x); plain-text reply.
+
+    No `-p/--prompt`: with it, Copilot runs the agent loop on that text and drops piped stdin, so the model
+    never sees the request. Without it, piped stdin is the prompt and the process exits after the answer.
+    The instruction goes first on stdin instead.
+    """
 
     name = "copilot"
     default_command = "copilot"
     default_args = (
-        "--prompt", INSTRUCTION,
         "--silent",
         "--no-color",
         "--no-custom-instructions",
@@ -386,8 +397,17 @@ class CopilotCliEngine(CliEngine):
         "--no-ask-user",
         "--no-auto-update",
         "--deny-tool=shell",
-        "--deny-tool=write",  # prompt mode denies anything else that would ask for approval
+        "--deny-tool=write",  # non-interactive mode denies anything else that would ask for approval
     )  # fmt: skip
+
+    def __init__(self, settings: CliEngineSettings | None = None) -> None:
+        super().__init__(settings)
+        # An `args` override written for older versions may still carry `--prompt <text>`. It would drop the
+        # request on stdin and escalate every verdict as malformed, so it is removed with a warning.
+        self.args, dropped = _without_prompt_flag(self.args)
+        if dropped:
+            flags = [arg.split("=")[0] for arg in dropped[::2]]
+            log.warning("cli_engine_args_dropped", engine=self.name, flags=flags)
 
     def guard_args(self) -> list[str]:
         # The user's own MCP servers still load (there is no flag against that); verdict-agent's is turned
@@ -396,6 +416,24 @@ class CopilotCliEngine(CliEngine):
 
     def model_args(self) -> list[str]:
         return [*super().model_args(), *(["--reasoning-effort", self.effort] if self.effort else [])]
+
+    def stdin(self, prompt: str) -> str:
+        return f"{INSTRUCTION}\n\n{prompt}"
+
+
+def _without_prompt_flag(args: list[str]) -> tuple[list[str], list[str]]:
+    """`args` without `-p/--prompt <text>` (or `--prompt=<text>`), and what was removed."""
+    kept: list[str] = []
+    dropped: list[str] = []  # flag, value pairs
+    it = iter(args)
+    for arg in it:
+        if arg in ("-p", "--prompt"):
+            dropped.extend([arg, next(it, "")])
+        elif arg.startswith("--prompt="):
+            dropped.extend(arg.split("=", 1))
+        else:
+            kept.append(arg)
+    return kept, dropped
 
 
 class CodexCliEngine(CliEngine):

@@ -49,7 +49,10 @@ packages = ["app"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-markers = ["live: calls a real LLM provider (needs API keys); skipped by default"]
+markers = [
+    "live: calls a real LLM provider (needs API keys); skipped by default",
+    "real_cli: runs an installed coding-agent CLI on your plan; skipped unless VERDICT_REAL_CLI_TESTS is set",
+]
 
 [tool.ruff]
 line-length = 110
