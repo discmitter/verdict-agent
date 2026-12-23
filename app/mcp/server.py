@@ -23,7 +23,7 @@ from app.core.client_timeout import DEFAULT_CLIENT_TIMEOUT_S, client_timeout
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.recursion import REFUSAL, inside_engine
-from app.core.server_config import CONFIG_TIMEOUT_S, allowed_engines_error, check_client
+from app.core.server_config import CONFIG_TIMEOUT_S, allowed_engines_error, check_client, version_warning
 from app.engine import VerdictEngine
 from app.schemas import (
     Citation,
@@ -214,6 +214,8 @@ class RemoteBackend:
                 self._config = None
             if self._config and (warning := check_client(self._config, [], self._timeout_s)[0]):
                 log.warning("client_timeout_below_recommended", detail=warning)  # stderr: stdout is MCP's
+            if self._config and (mismatch := version_warning(self._config)):
+                log.warning("client_server_version_mismatch", detail=mismatch)
         return self._config
 
     async def _check(self, ctx: WorkItemContext) -> None:

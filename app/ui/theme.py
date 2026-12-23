@@ -60,6 +60,9 @@ UI_CSS = """
          font:.78rem/1.6 var(--font-mono);color:var(--va-muted)!important;background:var(--va-card)}
 .va-chip.strong{color:var(--va-ink)!important;border-color:var(--va-muted)}
 .va-foot{font-size:.8rem;color:var(--va-muted)!important;margin:2px 0 0}
+.va-update{font-size:.85rem;color:var(--va-ink)!important;margin:2px 0 0;padding:4px 10px;
+           border-left:3px solid var(--va-accent);background:var(--va-card)}
+.va-update a{color:var(--va-accent)!important}
 .sample-card{border:1px solid var(--va-line)!important;border-radius:8px!important;
              padding:8px 10px 8px 14px!important;background:var(--va-card)!important;
              align-items:center!important;gap:10px!important;flex-wrap:nowrap!important}

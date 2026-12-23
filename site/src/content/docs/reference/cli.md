@@ -120,6 +120,19 @@ verdict calibrate [OPTIONS]
 | `--min-hit-at-1` |  | Exit 1 when hit@1 is below this (CI gate). |
 | `--json` |  | Print the full report as JSON. |
 
+## `verdict version`
+
+Print this client's version; with --url also the server's and the latest release (3: unreachable).
+
+```bash
+verdict version [OPTIONS]
+```
+
+| Argument / option | Default | Description |
+| --- | --- | --- |
+| `--url` |  | Also show the server's version and the latest release it knows of. |
+| `--api-key` |  | X-API-Key for --url. Env: `VERDICT_API_KEY`. |
+
 ## `verdict mcp`
 
 Run the MCP server over stdio for Claude Code, Copilot, Cursor, Codex and other agents.

@@ -20,6 +20,7 @@ from app.api.deps import client_ip, is_valid_api_key
 from app.api.ratelimit import SlidingWindowLimiter
 from app.api.routes import MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, is_safe_markdown_name
 from app.core.scopes import normalize_scope
+from app.core.versions import UpdateStatus
 from app.engine import VerdictEngine
 from app.schemas import DocumentStats, EscalationResolution, Mode, WorkItemContext
 from app.ui.render import (
@@ -73,6 +74,7 @@ EngineFactory = Callable[[], VerdictEngine]
 KeysFactory = Callable[[], list[str]]
 ModelFactory = Callable[[], tuple[str, str]]  # (configured provider, configured model id)
 WritebackFactory = Callable[[], bool]  # ADR_WRITEBACK: does resolve write the ruling into the knowledge base?
+UpdateFactory = Callable[[], UpdateStatus]  # the latest release, when UPDATE_CHECK knows of one (ADR-A34)
 WRITE_KEY_LABEL = "Admin key (required to write to the knowledge base)"
 
 
@@ -104,6 +106,13 @@ def _default_writeback() -> bool:
     from app.core.config import get_settings
 
     return get_settings().adr_writeback
+
+
+def _default_update() -> UpdateStatus:
+    from app.core.config import get_settings
+    from app.core.versions import update_status
+
+    return update_status(get_settings())
 
 
 def resolve_copy(writeback: bool) -> tuple[str, str, str]:
@@ -171,6 +180,7 @@ def build_ui(
     keys_factory: KeysFactory = _default_api_keys,
     model_factory: ModelFactory = _default_model,
     writeback_factory: WritebackFactory = _default_writeback,
+    update_factory: UpdateFactory = _default_update,
 ) -> gr.Blocks:
     limiter = SlidingWindowLimiter()
     provider, model = model_factory()
@@ -196,7 +206,8 @@ def build_ui(
         def load_page() -> tuple[Any, ...]:
             stats = engine_factory().document_stats()  # one scroll feeds the hero chip, scopes and KB tab
             scopes = gr.update(choices=scope_choices(stats))
-            return render_hero(model_label, kb_summary(stats)), scopes, *kb_outputs(stats)
+            hero_html = render_hero(model_label, kb_summary(stats), update_factory())
+            return hero_html, scopes, *kb_outputs(stats)
 
         demo.load(load_page, outputs=[hero, scope_pick, *kb_view], show_progress="hidden", **PRIVATE)
         kb_tab.select(load_kb, outputs=kb_view, **PRIVATE)

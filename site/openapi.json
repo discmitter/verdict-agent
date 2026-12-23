@@ -1844,6 +1844,30 @@
             "type": "number",
             "title": "Recommended Client Timeout S",
             "description": "Set the client's HTTP timeout at least this high, or a slow verdict is cut off."
+          },
+          "latest_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Version",
+            "description": "The latest release on GitHub (UPDATE_CHECK); null while the check is off or unanswered."
+          },
+          "update_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Update Available",
+            "description": "True when `latest_version` is newer than `version`; null when unknown."
           }
         },
         "type": "object",

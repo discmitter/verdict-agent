@@ -15,7 +15,9 @@ from fastapi.responses import JSONResponse
 
 from app.api import router as api_router
 from app.api.deps import get_engine_dep, get_settings_dep
+from app.core.config import get_settings
 from app.core.telemetry import disable_library_telemetry, telemetry_status
+from app.core.versions import get_update_checker, update_check_enabled, update_status
 
 logger = logging.getLogger("verdict.main")
 
@@ -39,12 +41,19 @@ async def _warm_engine(app: FastAPI) -> None:
 
 
 def _lifespan(warm_engine: bool):  # type: ignore[no-untyped-def]
+    """`warm_engine` is the real server: build the engine and start the daily update check (ADR-A34)."""
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        update_task: asyncio.Task[None] | None = None
         if warm_engine:
             app.state.engine_status = "starting"
             app.state.warmup_task = asyncio.create_task(_warm_engine(app))
+            if update_check_enabled(get_settings()):
+                update_task = asyncio.create_task(get_update_checker().run())
         yield
+        if update_task:
+            update_task.cancel()
 
     return lifespan
 
@@ -66,6 +75,9 @@ def _health_route(app: FastAPI) -> None:
                 settings
             ),  # "blocked" lists exporters TELEMETRY_ALLOWED=false stops
         }
+        update = update_status(settings)  # null while UPDATE_CHECK is off or has no answer yet
+        body["latest_version"] = update.latest_version
+        body["update_available"] = update.update_available
         engine_status = getattr(request.app.state, "engine_status", "ready")
         if engine_status == "starting":
             body["status"] = "starting"

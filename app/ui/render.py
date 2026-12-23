@@ -11,6 +11,7 @@ from typing import Any
 import gradio as gr
 
 from app.core.scopes import scope_tree
+from app.core.versions import RELEASES_URL, UpdateStatus
 from app.schemas import (
     BASIS_LABELS,
     AgreementStats,
@@ -77,7 +78,18 @@ def gate_summary(reason: str) -> str:
 # ---------------------------------------------------------------- hero
 
 
-def render_hero(model_label: str, kb_summary: str = "") -> str:
+def update_banner(update: UpdateStatus | None) -> str:
+    """One line under the hero when a newer release exists (UPDATE_CHECK, ADR-A34); empty otherwise."""
+    if update is None or not update.update_available or not update.latest_version:
+        return ""
+    url = html.escape(update.release_url or RELEASES_URL, quote=True)
+    return (
+        f'<p class="va-update">verdict-agent {html.escape(update.latest_version)} is available · '
+        f'<a href="{url}" target="_blank" rel="noopener">release notes</a></p>'
+    )
+
+
+def render_hero(model_label: str, kb_summary: str = "", update: UpdateStatus | None = None) -> str:
     kb_chip = f'<span class="va-chip strong">{html.escape(kb_summary)}</span>' if kb_summary else ""
     return (
         '<div class="va-hero"><div class="top">'
@@ -94,7 +106,7 @@ def render_hero(model_label: str, kb_summary: str = "") -> str:
         f'<span class="va-chip strong">model: {html.escape(model_label)}</span>{kb_chip}</div>'
         '<p class="va-foot">Public demo: daily LLM budget cap and per-visitor cooldown; when the model is '
         "busy or over budget the offline model answers. Knowledge-base writes need an admin key. "
-        "Don't paste secrets.</p></div>"
+        f"Don't paste secrets.</p>{update_banner(update)}</div>"
     )
 
 

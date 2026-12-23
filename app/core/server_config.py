@@ -10,6 +10,7 @@ import math
 from collections.abc import Sequence
 from typing import Any
 
+from app.core.versions import compatibility_warning, current_version
 from app.schemas import ServerConfig
 
 CONFIG_PATH = "/api/v1/config"
@@ -85,3 +86,8 @@ def client_timeout_warning(timeout_s: float, recommended_s: float) -> str | None
         f"the client timeout ({timeout_s:g} s) is below the server's recommended {recommended_s:g} s: a slow "
         "verdict may be cut off (raise --timeout or VERDICT_CLIENT_TIMEOUT_S)"
     )
+
+
+def version_warning(config: ServerConfig, client_version: str | None = None) -> str | None:
+    """A client-side warning when this client and the server are releases that may not match (ADR-A34)."""
+    return compatibility_warning(client_version or current_version(), config.version)

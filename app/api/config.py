@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends
 from app.api.deps import SettingsDep, require_api_key
 from app.core.server_config import recommended_client_timeout_s, worst_case_verdict_s
 from app.core.telemetry import telemetry_status
+from app.core.versions import update_status
 from app.rag.embeddings import KNOWN_MODELS, HashingEmbedder
 from app.schemas import MAX_CONTEXT_CHARS, CliEngineInfo, ServerConfig
 
@@ -58,6 +59,7 @@ def build_server_config(settings: Any) -> ServerConfig:
         for name in settings.cli_engines
     ]
     active = telemetry_status(settings)["active"]
+    update = update_status(settings)
     return ServerConfig(
         version=_version(),
         provider=provider,
@@ -88,6 +90,8 @@ def build_server_config(settings: Any) -> ServerConfig:
         telemetry_backend=", ".join(active) or "none",
         worst_case_verdict_s=worst_case_verdict_s(settings),
         recommended_client_timeout_s=recommended_client_timeout_s(settings),
+        latest_version=update.latest_version,
+        update_available=update.update_available,
     )
 
 
