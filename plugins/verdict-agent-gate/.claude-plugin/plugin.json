@@ -1,10 +1,17 @@
 {
   "name": "verdict-agent-gate",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Opt-in gate: before `gh pr create`, ask verdict-agent about the branch's diff. REJECTED blocks the call with the reasoning, ESCALATED asks you, a failure lets the call through.",
-  "author": { "name": "discmitter", "url": "https://github.com/discmitter" },
+  "author": {
+    "name": "discmitter",
+    "url": "https://github.com/discmitter"
+  },
   "homepage": "https://discmitter.github.io/verdict-agent/guides/coding-agents/",
   "repository": "https://github.com/discmitter/verdict-agent",
   "license": "MIT",
-  "keywords": ["hook", "pull-request", "gate"]
+  "keywords": [
+    "hook",
+    "pull-request",
+    "gate"
+  ]
 }

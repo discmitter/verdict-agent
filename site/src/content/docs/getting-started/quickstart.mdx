@@ -65,7 +65,7 @@ import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
    <TabItem label="Docker (published image)">
    {/* x-release-please-start-version */}
    ```bash
-   IMAGE=ghcr.io/discmitter/verdict-agent:0.1.0
+   IMAGE=ghcr.io/discmitter/verdict-agent:0.2.0
    ```
    {/* x-release-please-end */}
    ```bash
@@ -120,7 +120,7 @@ import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
    {/* x-release-please-start-version */}
    ```bash
    claude mcp add verdict-agent -e VERDICT_API_KEY="$VERDICT_API_KEY" \
-     -- uvx --from git+https://github.com/discmitter/verdict-agent@v0.1.0 verdict mcp --url http://127.0.0.1:7860
+     -- uvx --from git+https://github.com/discmitter/verdict-agent@v0.2.0 verdict mcp --url http://127.0.0.1:7860
    ```
    {/* x-release-please-end */}
    Then ask Claude Code something like *"Should the webhook client use tenacity for retries? Ask

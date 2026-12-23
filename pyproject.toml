@@ -1,6 +1,6 @@
 [project]
 name = "verdict-agent"
-version = "0.1.0"
+version = "0.2.0"
 description = "Model-agnostic engineering verdict agent: resolves PR decisions and incident triage from a Markdown knowledge base, escalating risky calls to a human."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

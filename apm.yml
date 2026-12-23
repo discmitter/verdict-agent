@@ -2,7 +2,7 @@
 # the Agent Skill in skills/verdict-agent and registers the MCP server for each harness the project targets.
 # The Python service itself is packaged by pyproject.toml; this file only describes the agent integration.
 name: verdict-agent
-version: 0.1.0  # x-release-please-version
+version: 0.2.0  # x-release-please-version
 description: Ask verdict-agent before engineering decisions (skill + MCP server)
 author: discmitter
 license: MIT
@@ -16,7 +16,7 @@ dependencies:
       command: uvx
       args:
         - --from
-        - git+https://github.com/discmitter/verdict-agent@v0.1.0  # x-release-please-version
+        - git+https://github.com/discmitter/verdict-agent@v0.2.0  # x-release-please-version
         - verdict
         - mcp
         - --url
