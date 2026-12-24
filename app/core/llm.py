@@ -53,7 +53,12 @@ class VerdictDraft(BaseModel):
         "chosen_option_index. null on APPROVED and ESCALATED, or when you reject the proposal as a whole.",
     )
     confidence: float = Field(ge=0.0, le=1.0, description="Calibrated confidence in the decision, 0..1.")
-    risk_level: RiskLevel = Field(description="LOW, MEDIUM or HIGH according to the knowledge base rules.")
+    risk_level: RiskLevel = Field(
+        description=(
+            "LOW, MEDIUM or HIGH: the risk of the situation the question is about, as the knowledge base "
+            "rules classify it, not the risk of the option you recommend."
+        )
+    )
     reasoning: str = Field(description="Concise justification grounded in the cited knowledge base sources.")
     recommended_actions: list[str] = Field(default_factory=list, description="Concrete next steps.")
     cited_sources: list[str] = Field(
