@@ -42,6 +42,11 @@ see why a verdict came out the way it did. In the UI this is the **How it decide
 | <span class="va-stamp no">REJECTED</span> | The rules say no | Drop `rejected_option`; pursue `chosen_option` if set, else change the approach as `reasoning` and `recommended_actions` say |
 | <span class="va-stamp esc">ESCALATED</span> | Any gate fired | Stop and ask a human; show `escalation_reason`, the options and the recommendation |
 
+`risk_level` is the risk of the situation the question is about, as your knowledge base classifies it, not
+the risk of the option the verdict recommends. A question about a breaking change to a frozen API is HIGH
+and escalates even when the recommendation is the safe path (a new version plus deprecation); the
+recommendation is still in `chosen_option`.
+
 `chosen_option` is always the exact text of one of your `options` (or `null`), and `chosen_option_index`
 its 0-based position. Match on the index, not on the text.
 

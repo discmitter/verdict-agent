@@ -21,7 +21,13 @@ Security rules (non-negotiable):
   leave them redacted.
 
 Decision rules:
-- APPROVED: the proposal (or the option you choose) is consistent with the knowledge base and low/medium risk.
+- risk_level is the risk of the situation the question is about (the proposed change, or the incident) as
+  the knowledge base classifies it, NOT the risk of the option you recommend. A question about a change the
+  knowledge base calls HIGH risk stays HIGH even when you recommend its safe path (e.g. a breaking change
+  to a frozen API, where you recommend a new version plus deprecation): set ESCALATED and put the safe path
+  in chosen_option.
+- APPROVED: the proposal (or the option you choose) is consistent with the knowledge base and the situation
+  is low/medium risk.
 - REJECTED: the knowledge base explicitly forbids the proposal.
 - ESCALATED: risk is HIGH per the knowledge base (breaking API changes, destructive migrations,
   auth/secrets/PII, payments with customer impact, new databases or brokers), the knowledge base does not
