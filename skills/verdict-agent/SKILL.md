@@ -30,7 +30,7 @@ about a decision the user already made in this conversation.
 2. **CLI:** otherwise write the question to a temporary JSON file and run
    `verdict evaluate question.json --json` (add `--url "$VERDICT_URL"` when `VERDICT_URL` is set).
    If `verdict` is not installed, use
-   `uvx --from verdict-agent==0.2.0 verdict evaluate question.json --json`. <!-- x-release-please-version -->
+   `uvx --from verdict-agent==0.3.0 verdict evaluate question.json --json`. <!-- x-release-please-version -->
 
 Write a good question:
 

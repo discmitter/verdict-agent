@@ -1,6 +1,6 @@
 {
   "name": "verdict-agent",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Ask verdict-agent before engineering decisions: the Agent Skill and the verdict-agent MCP server (remote mode, VERDICT_URL and VERDICT_API_KEY from the environment).",
   "author": {
     "name": "discmitter",
@@ -22,7 +22,7 @@
       "command": "uvx",
       "args": [
         "--from",
-        "verdict-agent==0.2.0",
+        "verdict-agent==0.3.0",
         "verdict",
         "mcp",
         "--url",
