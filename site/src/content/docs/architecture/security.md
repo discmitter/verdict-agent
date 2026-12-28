@@ -25,7 +25,7 @@ flowchart LR
 ## API
 
 - `X-API-Key` on every `/api/v1` call, compared in constant time against `VERDICT_API_KEYS`. No keys
-  configured: everything except `/healthz` returns 401.
+  configured: everything except `/healthz` and `/readyz` returns 401.
 - Size and type limits on every field at the boundary (60,000 context characters, 6 options, bounded
   lists), and a per-key (or per-IP) rate limit.
 - Secrets come only from the environment and are never logged; the redactor masks token-like strings in

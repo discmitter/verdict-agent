@@ -145,8 +145,8 @@ engines that failed even when the verdict was answered, so a CLI that keeps fail
 ### Cold start after scale to zero
 The app scales to zero replicas a few minutes after the last request (that is what keeps it free). The next
 request starts a replica: image pull, start, KB seeding (the embedding model is baked into the image), about
-20-60 s. `/healthz` returns `starting` until warm-up finishes, and every `/api/v1/*` call returns `503` at
-once with `Retry-After: 10` (it does not wait for the engine). The UI waits instead.
+20-60 s. `/healthz` returns `starting` (HTTP 200, liveness) until warm-up finishes, while `/readyz` and every
+`/api/v1/*` call return `503` at once with `Retry-After: 10` (they do not wait for the engine). The UI waits instead.
 Callers should retry after `Retry-After`, and the CLI exit code 3 means "do not proceed". For a pilot with SLAs,
 set `--min-replicas 1` (billed at the idle rate, leaves the free grant).
 
@@ -262,7 +262,7 @@ Versions are released by `release.yml` (ADR-A35); nobody edits a version by hand
 
 GitHub is the source of truth; every deploy is an immutable `ghcr.io/<owner>/verdict-agent:sha-<commit>` image.
 Deploys are blue/green: production traffic is pinned to a named revision, a new revision is smoke-tested on its
-own URL before traffic moves, and the previous revision stays active.
+own URL (`/readyz` must answer `ok`) before traffic moves, and the previous revision stays active.
 1. **Fast path (seconds, no build):** move traffic back to the previous revision (the deploy summary prints it):
    `az containerapp ingress traffic set -n verdict-agent -g verdict-agent-rg --revision-weight <previous>=100`.
 2. **Then fix forward:** `git revert <bad-sha>` in a PR; on merge `deploy-azure` builds the reverted image and

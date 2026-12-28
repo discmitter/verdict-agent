@@ -117,8 +117,8 @@ resource group and re-run the script with another `LOCATION` (polandcentral, swe
 
 ### How deploys work
 
-- **Blue/green:** a new revision gets 0% traffic, is smoke-tested on its own URL, then takes 100%. The
-  previous revision stays active, so a rollback moves traffic back in seconds:
+- **Blue/green:** a new revision gets 0% traffic, is smoke-tested on its own URL (`/readyz` must answer
+  `ok`), then takes 100%. The previous revision stays active, so a rollback moves traffic back in seconds:
   `az containerapp ingress traffic set -n <app> -g <rg> --revision-weight <previous>=100`.
 - **PR previews:** every same-repo PR is deployed as a labelled revision with 0% production traffic, and
   its URL is commented on the PR.
@@ -148,7 +148,7 @@ set, a missing key blocks the deploy instead of silently skipping the evals.
 
 <Aside type="caution" title="Ephemeral disk and scale to zero">
 After a few idle minutes the app scales to zero; the next request takes 20-60 s while the knowledge base
-is indexed (`/healthz` says `starting`, the API answers `503` with `Retry-After`). Each new replica starts
+is indexed (`/healthz` says `starting`, `/readyz` and the API answer `503` with `Retry-After`). Each new replica starts
 from the image: runtime uploads, verdict history and written ADRs are lost. For persistence point
 `QDRANT_URL` at a Qdrant Cloud free cluster and commit important ADRs to the knowledge base.
 `--min-replicas 1` removes the cold start but is billed.
@@ -161,7 +161,8 @@ from the image: runtime uploads, verdict history and written ADRs are lost. For 
 - **Render (free web service):** 512 MB RAM and sleep after 15 minutes idle, tight for the embedding model
   and the UI. Set `PORT=7860`.
 - **Kubernetes:** one Deployment with one replica per data volume (idempotency and rate limiting are per
-  process), a readiness probe on `/healthz`, and the settings from
+  process), a liveness probe on `/healthz`, a readiness probe on `/readyz` (`503` until the knowledge base
+  is indexed), and the settings from
   [Configuration](/verdict-agent/reference/configuration/).
 
 For a deployment that holds private knowledge, read [Private instance](/verdict-agent/guides/private-instance/).

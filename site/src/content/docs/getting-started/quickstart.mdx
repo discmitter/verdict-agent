@@ -79,7 +79,7 @@ import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
    </Tabs>
 
    The first start indexes `knowledge/` (the demo knowledge base) and takes 20-60 s. Until then
-   `/healthz` says `starting` and the API answers `503` with `Retry-After`.
+   `/healthz` says `starting`, while `/readyz` and the API answer `503` with `Retry-After`.
 
    ```bash
    curl -s http://127.0.0.1:7860/healthz

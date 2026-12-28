@@ -14,8 +14,11 @@ curl -s "$VERDICT_URL/healthz"
 ```
 
 `status` is `ok`, `starting` (indexing after a start; the API answers 503 with `Retry-After`) or `degraded`
-(the engine is unavailable; HTTP 503). Logs are structured JSON on stderr, one line per event, correlated by
-`verdict_id`.
+(the engine is unavailable; HTTP 503). `/healthz` is the liveness check and stays `200` while starting.
+To know whether a replica can take traffic, ask `/readyz`: `200` with `{"status": "ok"}` once the engine is
+ready, `503` while it starts or is degraded. The deploy workflows smoke-test a new revision on `/readyz`.
+
+Logs are structured JSON on stderr, one line per event, correlated by `verdict_id`.
 
 ## What to watch
 

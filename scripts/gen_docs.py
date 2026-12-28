@@ -162,7 +162,8 @@ DESCRIPTIONS = {
     "data_dir": "Verdicts database, idempotency keys, budget ledger and written ADRs. `:memory:` keeps "
     "nothing on disk.",
     "knowledge_dir": "Markdown knowledge base indexed on startup and by `verdict reindex`.",
-    "verdict_api_keys": "Accepted `X-API-Key` values. Empty: every API call except `/healthz` returns 401.",
+    "verdict_api_keys": "Accepted `X-API-Key` values. Empty: every API call except `/healthz` and `/readyz` "
+    "returns 401.",
     "idempotency_ttl_s": "How long an `Idempotency-Key` is remembered, in seconds.",
     "rate_limit_per_minute": "Requests per minute per API key (per client IP without a valid key).",
     "langfuse_public_key": "Langfuse project public key (`pk-lf-...`).",

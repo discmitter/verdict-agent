@@ -162,7 +162,7 @@ jobs:
           done
           REV_FQDN="$(az containerapp revision show "${A[@]}" --revision "$NEW" --query properties.fqdn -o tsv)"
           for i in $(seq 1 30); do
-            body="$(curl -fsS --max-time 20 "https://$REV_FQDN/healthz" || true)"
+            body="$(curl -fsS --max-time 20 "https://$REV_FQDN/readyz" || true)"
             echo "$body" | grep -q '"status":"ok"' && break
             if [ "$i" = 30 ]; then
               retry az containerapp revision deactivate "${A[@]}" --revision "$NEW" -o none
@@ -182,7 +182,7 @@ jobs:
               || retry az containerapp revision deactivate "${A[@]}" --revision "$r" -o none
           done
           FQDN="$(az containerapp show "${A[@]}" --query properties.configuration.ingress.fqdn -o tsv)"
-          body="$(curl -fsS --max-time 60 "https://$FQDN/healthz" || true)"
+          body="$(curl -fsS --max-time 60 "https://$FQDN/readyz" || true)"
           echo "$body" | grep -q '"status":"ok"' || { echo "::error::public URL unhealthy: $body"; exit 1; }
           echo "url=https://$FQDN" >> "$GITHUB_OUTPUT"
           {

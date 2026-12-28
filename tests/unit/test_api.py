@@ -419,6 +419,52 @@ def test_api_fails_fast_with_503_while_the_engine_is_starting(engine: FakeEngine
     assert engine.evaluate_calls == 1
 
 
+def test_readyz_is_503_while_starting_but_healthz_stays_200(engine: FakeEngine) -> None:
+    factory_calls: list[int] = []
+
+    def factory() -> FakeEngine:
+        factory_calls.append(1)
+        return engine
+
+    app = _app(engine)
+    app.dependency_overrides[get_engine_dep] = factory
+    with TestClient(app) as c:
+        app.state.engine_status = "starting"
+        ready = c.get("/readyz")
+        health = c.get("/healthz")
+    assert ready.status_code == 503
+    assert ready.json() == {"status": "starting"}
+    assert int(ready.headers["Retry-After"]) >= 1
+    assert health.status_code == 200  # liveness: a slow seed must not get the container restarted
+    assert health.json()["status"] == "starting"
+    assert factory_calls == []  # neither probe waits on the engine build
+
+
+def test_readyz_is_200_when_the_engine_is_ready(client: TestClient) -> None:
+    r = client.get("/readyz")
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok"}
+    assert client.get("/healthz").json()["status"] == "ok"
+
+
+def test_readyz_and_healthz_are_503_when_the_engine_fails(engine: FakeEngine) -> None:
+    def broken() -> FakeEngine:
+        raise RuntimeError("vector store unreachable")
+
+    app = _app(engine)
+    app.dependency_overrides[get_engine_dep] = broken
+    with TestClient(app) as c:
+        app.state.engine_status = "error"  # a failed warm-up; both probes retry the build lazily
+        ready, health = c.get("/readyz"), c.get("/healthz")
+        assert (ready.status_code, ready.json()) == (503, {"status": "degraded"})
+        assert "Retry-After" not in ready.headers
+        assert (health.status_code, health.json()["status"]) == (503, "degraded")
+
+        app.dependency_overrides[get_engine_dep] = lambda: engine  # the lazy retry succeeds
+        assert c.get("/readyz").status_code == 200
+        assert app.state.engine_status == "ready"
+
+
 async def test_knowledge_scopes_match_mcp_list_scopes(engine: FakeEngine) -> None:
     engine.documents.update(
         {
