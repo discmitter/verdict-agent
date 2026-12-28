@@ -74,7 +74,7 @@ services:
   # project and API keys, so LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY serve both Langfuse and verdict-agent.
   langfuse-worker:
     profiles: [langfuse]
-    image: docker.io/langfuse/langfuse-worker:4.101.0
+    image: docker.io/langfuse/langfuse-worker:4.105.0
     depends_on: &langfuse-depends-on
       postgres:
         condition: service_healthy
@@ -118,7 +118,7 @@ services:
 
   langfuse-web:
     profiles: [langfuse]
-    image: docker.io/langfuse/langfuse:4.101.0
+    image: docker.io/langfuse/langfuse:4.105.0
     depends_on: *langfuse-depends-on
     environment:
       <<: *langfuse-env
@@ -139,7 +139,7 @@ services:
 
   clickhouse:
     profiles: [langfuse]
-    image: docker.io/clickhouse/clickhouse-server:26.11.23.9
+    image: docker.io/clickhouse/clickhouse-server:26.12.6.9
     user: "101:101"
     environment:
       CLICKHOUSE_DB: default
@@ -159,7 +159,7 @@ services:
   minio:
     profiles: [langfuse]
     # Chainguard publishes only `latest`: pinned as tag + digest; Dependabot refreshes the digest.
-    image: cgr.dev/chainguard/minio:latest@sha256:c20251e189233dc49ed79646784d8ffa01ce5571f9a77754d2a53af0447ab904
+    image: cgr.dev/chainguard/minio:latest@sha256:a983f12acfd924339915814eac52147034055aaf58d3f1374f1f51dd4a1bc8e9
     entrypoint: sh
     command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
     environment:
@@ -179,7 +179,7 @@ services:
 
   redis:
     profiles: [langfuse]
-    image: docker.io/redis:7.4.11
+    image: docker.io/redis:7.4.12
     command: --requirepass ${LANGFUSE_REDIS_PASSWORD:-myredissecret} --maxmemory-policy noeviction
     volumes:
       - langfuse_redis_data:/data
@@ -192,7 +192,7 @@ services:
 
   postgres:
     profiles: [langfuse]
-    image: docker.io/postgres:17.11
+    image: docker.io/postgres:17.12
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${LANGFUSE_POSTGRES_PASSWORD:-postgres} # CHANGEME
