@@ -26,6 +26,17 @@ def _fake(prefix: str, length: int, alphabet: str = string.ascii_lowercase + str
     return prefix + "".join(secrets.choice(alphabet) for _ in range(length))
 
 
+_TOKEN_CHARS = string.ascii_letters + string.digits + "_-"
+_PEM_DASHES = "-" * 5  # PEM armour is assembled at run time, like the key-shaped samples
+
+
+def _pem(label: str, *, newline: str = "\n", headers: str = "") -> str:
+    """A PEM block with a random base64 body."""
+    body = newline.join(_fake("", 64, string.ascii_letters + string.digits + "+/") for _ in range(3))
+    begin, end = (f"{_PEM_DASHES}{edge} {label}{_PEM_DASHES}" for edge in ("BEGIN", "END"))
+    return f"{begin}{newline}{headers}{body}=={newline}{end}"
+
+
 @pytest.mark.parametrize(
     ("raw", "kind"),
     [
@@ -38,6 +49,12 @@ def _fake(prefix: str, length: int, alphabet: str = string.ascii_lowercase + str
         (f"aws {_fake('AKIA', 16, string.ascii_uppercase)} key", "aws_key"),
         (f"key {_fake('sk-ant-', 22)}", "api_key"),
         (f"gh {_fake('ghp_', 36)}", "api_key"),
+        (f"maps {_fake('AIza', 35, _TOKEN_CHARS)} key", "api_key"),
+        (f"ci {_fake('glpat-', 20, _TOKEN_CHARS)} token", "api_key"),
+        (f"deploy {_fake('gldt-', 24, _TOKEN_CHARS)} token", "api_key"),
+        (f"runner {_fake('glrt-', 26, _TOKEN_CHARS)} token", "api_key"),
+        (f"dsn postgres://app:{_fake('', 12)}@db.example.com:5432/orders", "secret"),
+        (f"key {_pem('RSA PRIVATE KEY')} end", "private_key"),
         (f"DB password={_fake('', 10)} in config", "secret"),
         ("card 4111 1111 1111 1111 charged", "credit_card"),
     ],
@@ -94,6 +111,71 @@ def test_redactor_does_not_leak_secret_values() -> None:
     result = PIIRedactor().redact("api_key=supersecretvalue123 and email bob@corp.io")
     assert "supersecretvalue123" not in result.text
     assert "bob@corp.io" not in result.text
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        _pem("PRIVATE KEY"),
+        _pem("RSA PRIVATE KEY"),
+        _pem("EC PRIVATE KEY"),
+        _pem("OPENSSH PRIVATE KEY"),
+        _pem("ENCRYPTED PRIVATE KEY"),
+        _pem("RSA PRIVATE KEY", headers="Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\n"),
+        _pem("PRIVATE KEY", newline="\\n"),  # a service-account JSON with escaped newlines
+        _pem("PRIVATE KEY", newline="\n+"),  # inside a diff hunk
+    ],
+)
+def test_redactor_removes_whole_private_key_blocks(block: str) -> None:
+    result = PIIRedactor().redact(f'key = "{block}" # rotated')
+    assert result.text == 'key = "[REDACTED_PRIVATE_KEY]" # rotated'
+    assert result.counts == {"private_key": 1}
+
+
+@pytest.mark.parametrize(
+    ("url", "kept"),
+    [
+        (
+            "postgres://app:{pw}@db.example.com:5432/orders",
+            "postgres://app:[REDACTED_SECRET]@db.example.com:5432/orders",
+        ),
+        ("redis://:{pw}@cache:6379/0", "redis://:[REDACTED_SECRET]@cache:6379/0"),
+        (
+            "amqp://svc:{pw}@{pw}@mq.internal/vhost",
+            "amqp://svc:[REDACTED_SECRET]@mq.internal/vhost",
+        ),  # raw "@"
+    ],
+)
+def test_redactor_masks_only_the_password_in_a_url(url: str, kept: str) -> None:
+    pw = _fake("", 12)
+    result = PIIRedactor().redact(f"connect {url.format(pw=pw)} failed")
+    assert result.text == f"connect {kept} failed"
+    assert result.counts == {"secret": 1}
+
+
+def test_a_token_used_as_url_password_is_counted_once() -> None:
+    result = PIIRedactor().redact(
+        f"git clone https://oauth2:{_fake('glpat-', 20)}@gitlab.example.com/g/r.git"
+    )
+    assert result.text == "git clone https://oauth2:[REDACTED_API_KEY]@gitlab.example.com/g/r.git"
+    assert result.counts == {"api_key": 1}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"maps {_fake('AIza', 34, _TOKEN_CHARS)} short",  # one character short of a Google API key
+        f"ci {_fake('glpat-', 19, _TOKEN_CHARS)} short",  # GitLab tokens have at least 20
+        "the glpat- prefix marks gitlab-tokens",
+        _pem("PUBLIC KEY"),  # public halves and certificates are not secrets
+        _pem("CERTIFICATE"),
+        "pull https://deploy@registry:5000/v2/ ok",  # a user, no password
+        "GET http://localhost:8080/health?owner=ops",  # a port, no credentials
+    ],
+)
+def test_redactor_leaves_near_miss_keys_and_urls_alone(text: str) -> None:
+    result = PIIRedactor().redact(text)
+    assert result.text == text and result.counts == {}
 
 
 def test_injection_markers_detected_case_insensitively() -> None:
@@ -228,7 +310,10 @@ def test_idempotency_records_first_writer_wins_until_expiry(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     "unit",
-    ["a.", "a@a.", "1.", "a%", "a-", "a:", "1 ", "eyJaaaaa.", "password ", "bearer "],
+    [
+        *("a.", "a@a.", "1.", "a%", "a-", "a:", "1 ", "eyJaaaaa.", "password ", "bearer "),
+        *("-----BEGIN PRIVATE KEY-----A", "a.a://u:", "a+b://u:p@", "AIza", "glpat-"),
+    ],
 )
 def test_redactor_and_injection_scan_are_linear_on_pathological_input(unit: str) -> None:
     """ReDoS guard: a max-size field (60k chars) of near-miss tokens must not stall the event loop."""
