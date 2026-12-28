@@ -45,6 +45,22 @@ jobs:
       - name: Unit tests
         run: uv run pytest tests/unit -q
 
+      - name: The built wheel starts on its own (no repository around it)
+        shell: bash
+        run: |
+          uv build --wheel -o "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP"
+          uv run --isolated --no-project --with dist/*.whl python - <<'PY'
+          import app, pathlib
+          assert "site-packages" in pathlib.Path(app.__file__).as_posix(), app.__file__
+          from fastapi.testclient import TestClient
+          from app.main import app as asgi
+          with TestClient(asgi) as client:
+              assert client.get("/healthz").status_code == 200
+              assert client.get("/").status_code == 200
+          print("wheel ok:", app.__file__)
+          PY
+
       - name: compose.yaml parses with every profile (no containers are started)
         shell: bash
         run: |

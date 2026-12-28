@@ -45,6 +45,14 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
 
+# The UI's samples are examples/*.json, shared with the docs. An installed package has no repository
+# around it, so the wheel carries a copy inside the package (app/ui/samples.py looks there first).
+[tool.hatch.build.targets.wheel.force-include]
+"examples/pr_decision.json" = "app/ui/examples/pr_decision.json"
+"examples/pr_breaking_change.json" = "app/ui/examples/pr_breaking_change.json"
+"examples/injection.json" = "app/ui/examples/injection.json"
+"examples/incident.json" = "app/ui/examples/incident.json"
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
