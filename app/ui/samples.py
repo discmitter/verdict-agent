@@ -12,7 +12,9 @@ from typing import NamedTuple
 
 from app.schemas import WorkItemContext
 
-EXAMPLES_DIR = Path(__file__).resolve().parents[2] / "examples"
+# The wheel carries the files in app/ui/examples (pyproject.toml, force-include); a checkout has examples/.
+_PACKAGED = Path(__file__).resolve().parent / "examples"
+EXAMPLES_DIR = _PACKAGED if _PACKAGED.is_dir() else Path(__file__).resolve().parents[2] / "examples"
 DEMO_URL = "https://verdict-agent.livelyground-64eb0210.polandcentral.azurecontainerapps.io"
 
 
