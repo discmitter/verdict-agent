@@ -226,6 +226,11 @@ class Usage(BaseModel):
         description="Metered per-token API spend in USD. Calls billed to a subscription (`billing: "
         "subscription`) add nothing here: their price is the plan, not $0.",
     )
+    cost_estimated: bool = Field(
+        default=False,
+        description="True when a model of this verdict is missing from the price database, so `cost_usd` "
+        "used a default price of $3 / $15 per million input / output tokens. Treat the cost as approximate.",
+    )
     fallback_reason: str | None = None  # set when the configured model failed and the offline model answered
     billing: Billing = Field(
         default="none",

@@ -65,6 +65,12 @@ for evals and keyless demos, never where a verdict is acted on.
 answered by the offline heuristic, which escalates, until midnight UTC. Calls billed to a subscription
 (`billing: subscription`) add nothing to it: `cost_usd` is 0 and the plan pays.
 
+`cost_usd` is computed from the token counts the provider returns and the prices in
+[`genai-prices`](https://github.com/pydantic/genai-prices), including long-prompt tiers. The price data ships
+with the installed version; no price lookup leaves the host. A model that version does not know yet is
+priced at $3 / $15 per million input / output tokens, and the verdict carries `usage.cost_estimated: true`.
+Upgrading verdict-agent brings newer prices.
+
 ## Coding-agent CLIs on a subscription
 
 No API key, but a Claude, Copilot, Gemini or ChatGPT plan? `LLM_PROVIDER=cli` runs the decision through

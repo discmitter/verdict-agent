@@ -2046,6 +2046,12 @@
             "description": "Metered per-token API spend in USD. Calls billed to a subscription (`billing: subscription`) add nothing here: their price is the plan, not $0.",
             "default": 0.0
           },
+          "cost_estimated": {
+            "type": "boolean",
+            "title": "Cost Estimated",
+            "description": "True when a model of this verdict is missing from the price database, so `cost_usd` used a default price of $3 / $15 per million input / output tokens. Treat the cost as approximate.",
+            "default": false
+          },
           "fallback_reason": {
             "anyOf": [
               {

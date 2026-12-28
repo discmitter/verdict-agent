@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.core.config import Settings
 from app.core.llm_retry import MIN_CALL_S, failure_label, rate_limit_hit, with_retries
 from app.core.logging import get_logger
-from app.core.pricing import cost_usd
+from app.core.pricing import call_cost
 from app.core.telemetry import langfuse_callbacks
 from app.schemas import Basis, Citation, Decision, LimitHit, Mode, RiskLevel, Usage, merge_limits, parse_basis
 
@@ -164,6 +164,7 @@ def add_usage(a: Usage, b: Usage) -> Usage:
         input_tokens=a.input_tokens + b.input_tokens,
         output_tokens=a.output_tokens + b.output_tokens,
         cost_usd=round(a.cost_usd + b.cost_usd, 6),
+        cost_estimated=a.cost_estimated or b.cost_estimated,
         fallback_reason=b.fallback_reason or a.fallback_reason,
         billing=max(a.billing, b.billing, key=_BILLING_RANK.__getitem__),
         engine=b.engine or a.engine,
@@ -201,12 +202,14 @@ def _usage_from_message(message: Any, provider: str, default_model: str) -> Usag
     response_meta = getattr(message, "response_metadata", None) or {}
     model = str(response_meta.get("model_name") or response_meta.get("model") or default_model)
     tokens_in, tokens_out = int(meta.get("input_tokens", 0)), int(meta.get("output_tokens", 0))
+    cost = call_cost(provider, model, tokens_in, tokens_out)
     return Usage(
         provider=provider,
         model=model,
         input_tokens=tokens_in,
         output_tokens=tokens_out,
-        cost_usd=cost_usd(model, tokens_in, tokens_out),
+        cost_usd=cost.usd,
+        cost_estimated=cost.estimated,
         billing="api",
     )
 
