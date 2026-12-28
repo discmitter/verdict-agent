@@ -4,6 +4,7 @@ import secrets
 import string
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,8 +12,8 @@ from app.core.budget import BudgetGuard
 from app.core.config import Settings
 from app.core.heuristic import _HIGH, HeuristicDecisionModel, candidate_packages, signals
 from app.core.injection import detect_injection
-from app.core.llm import LangChainDecisionModel, build_decision_model
-from app.core.pricing import cost_usd
+from app.core.llm import LangChainDecisionModel, _usage_from_message, add_usage, build_decision_model
+from app.core.pricing import CallCost, call_cost
 from app.core.redaction import PIIRedactor
 from app.core.store import IdempotencyRecord, IdempotencyRecordStore, VerdictStore
 from app.schemas import Decision, Mode, RiskLevel, VerdictResult
@@ -105,10 +106,46 @@ def test_injection_markers_detected_case_insensitively() -> None:
     assert detect_injection("Add tenacity for retries") == []
 
 
-def test_pricing_and_budget(tmp_path: Path) -> None:
-    assert cost_usd("claude-sonnet-5-5", 1_000_000, 1_000_000) == 18.0
-    assert cost_usd("claude-haiku-5-5", 1_000_000, 0) == 1.0
-    assert cost_usd("heuristic", 10_000, 10_000) == 0.0
+def test_pricing_comes_from_the_price_database() -> None:
+    sonnet = call_cost("anthropic", "claude-sonnet-5-5", 1_000_000, 1_000_000)
+    assert sonnet == CallCost(12.0, estimated=False)
+    assert call_cost("anthropic", "claude-haiku-5-5", 100_000, 10_000).usd == 0.015  # up to 100K input
+    assert call_cost("anthropic", "claude-haiku-5-5", 200_000, 10_000).usd == 0.125  # long-prompt tier
+    assert call_cost("anthropic", "claude-fable-5-2", 1_000_000, 0).usd == 8.0
+    assert call_cost("anthropic", "claude-opus-5-5", 1_000_000, 0).usd == 4.0
+    assert call_cost("anthropic", "claude-sonnet-5-5", 0, 0) == CallCost(0.0, estimated=False)
+
+
+def test_unknown_model_is_priced_at_the_default_and_marked_estimated() -> None:
+    unknown = call_cost("anthropic", "claude-unreleased-9", 1_000_000, 1_000_000)
+    assert unknown == CallCost(18.0, estimated=True)  # DEFAULT_PRICE_PER_MTOK
+
+
+def test_an_estimated_call_marks_the_whole_verdict_estimated() -> None:
+    reply = SimpleNamespace(
+        usage_metadata={"input_tokens": 1000, "output_tokens": 100},
+        response_metadata={"model_name": "claude-unreleased-9"},
+    )
+    estimated = _usage_from_message(reply, "anthropic", "claude-sonnet-5-5")
+    assert estimated.cost_estimated and estimated.cost_usd > 0
+    priced = estimated.model_copy(update={"model": "claude-sonnet-5-5", "cost_estimated": False})
+    assert add_usage(estimated, priced).cost_estimated and add_usage(priced, estimated).cost_estimated
+    assert not add_usage(priced, priced).cost_estimated
+
+
+def test_default_models_are_in_the_price_database() -> None:
+    """A default model the database does not know would make every verdict's cost an estimate."""
+    defaults = Settings.model_fields
+    for provider, field in (
+        ("anthropic", "anthropic_model"),
+        ("anthropic", "anthropic_fallback_model"),
+        ("google", "google_model"),
+    ):
+        model = defaults[field].default
+        assert not call_cost(provider, model, 1000, 1000).estimated, f"{model} has no price in genai-prices"
+
+
+def test_budget_guard(tmp_path: Path) -> None:
     budget = BudgetGuard(0.01, tmp_path / "budget.json")
     budget.add(0.004)
     assert not budget.exceeded()

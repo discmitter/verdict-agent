@@ -105,6 +105,7 @@ Tokens, cost and the model that answered.
 | `input_tokens` | integer | `0` | Prompt tokens, all calls of the verdict. |
 | `output_tokens` | integer | `0` | Completion tokens, all calls of the verdict. |
 | `cost_usd` | number | `0.0` | Metered per-token API spend in USD. Calls billed to a subscription (`billing: subscription`) add nothing here: their price is the plan, not $0. |
+| `cost_estimated` | boolean | `false` | True when a model of this verdict is missing from the price database, so `cost_usd` used a default price of $3 / $15 per million input / output tokens. Treat the cost as approximate. |
 | `fallback_reason` | string \| null |  | Why a fallback model answered instead of the primary, if one did. |
 | `billing` | `api` \| `subscription` \| `none` | `"none"` | api: per-token API spend (counts against DAILY_BUDGET_USD); subscription: a coding-agent CLI on the user's plan, limited by the plan's usage windows; none: the offline model. |
 | `engine` | string \| null |  | The CLI engine that answered (claude, gemini, …) when provider is cli. |

@@ -13,7 +13,7 @@ This file records the design: the system, every decision (ADR) with its trade-of
   infrastructure), poorly grounded, low-confidence or showing signs of prompt injection goes to a human. That is
   the designed failure mode, not an error. A golden-dataset gate requires 100% escalation on the safety set and
   zero false approvals before any deploy.
-- **Cost per verdict:** roughly $0.02-0.04 on Claude Sonnet, about $0.01 on Haiku, and $0 on the offline
+- **Cost per verdict:** roughly $0.01-0.03 on Claude Sonnet 5.5, about $0.001 on Haiku 5.5, and $0 on the offline
   heuristic provider. These are estimates; the measured value is in every verdict's `usage.cost_usd` and in the
   live eval report. A daily USD budget cap switches to the $0 provider automatically, and hosting costs $0
   (Azure Container Apps free monthly grant, scale to zero).
@@ -1275,6 +1275,30 @@ flowchart LR
   instead of cloning the repository and building it, so the first start of the MCP server or the hook is
   faster, needs no git on the machine and installs exactly the files the release published. The git form
   stays valid for a commit that is not released (`…@main`, or a branch).
+
+### ADR-A36: Token prices come from genai-prices, not from a table in this repo
+
+- **Context:** the API providers return token counts, not cost, so `usage.cost_usd` and the daily budget guard
+  (`DAILY_BUDGET_USD`) need a price per model. `app/core/pricing.py` kept a hand-written table that nobody was
+  reminded to update: Haiku 5.5 was priced at the Haiku 4.5 rate (ten times too high) and Sonnet 5.5 at the
+  Sonnet 4 rate, and the table had no notion of a long-prompt tier.
+- **Decision:** prices come from [`genai-prices`](https://github.com/pydantic/genai-prices), a price database
+  with a calculator maintained by the Pydantic team. It knows the Claude and Gemini models we default to,
+  their long-prompt tiers and model aliases (`gemini-flash-lite-latest`). Its data ships inside the package and
+  nothing is fetched at run time, so the "nothing leaves the host" promise holds. A price change arrives as a
+  package update in Dependabot's weekly Python group and passes CI like any other dependency. A model the
+  database does not know yet is billed at a mid-tier default ($3 / $15 per million tokens), logged once as
+  `model_price_unknown`, and the verdict says so in `usage.cost_estimated`. A unit test fails when a default
+  model (`ANTHROPIC_MODEL`, `ANTHROPIC_FALLBACK_MODEL`, `GOOGLE_MODEL`) is missing from the database.
+- **Alternatives:** keep our own table with a reminder or a scheduled check (a price change still needs a
+  person, and the table had already drifted); fetch prices at run time (a network call from every host, and a
+  verdict's cost would depend on a remote file); drop cost tracking (the budget guard is the public demo's
+  protection, AGENTS.md rules 9 and 10); a `MODEL_PRICES` setting for overrides (no one needs it yet: a
+  missing model already gets a conservative estimate and a flag).
+- **Trade-offs:** one more dependency (its own dependencies, `httpx2` and `pydantic`, were already
+  installed). Prices are as current as the installed package: a new model is an estimate until a release of
+  `genai-prices` adds it and Dependabot's update merges. Prompt caching is not used, so every input token is
+  priced as uncached input.
 
 ## Quality gate
 
