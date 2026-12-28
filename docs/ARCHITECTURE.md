@@ -193,6 +193,8 @@ flowchart LR
     Measured on 10,000 random 4-part versions: 100% were redacted in those positions before, 0% after. A
     bare quad with no such context ("deployed 1.2.3.4") is still redacted: it cannot be told apart from an
     address, and leaking an address is the worse error.
+  - *Passwords in URLs:* only the password is replaced (`postgres://app:[REDACTED_SECRET]@db:5432`); scheme,
+    user and host stay, because "which database refused the connection" is often the answer.
 - **Untrusted delimiters:** user content is wrapped in `<untrusted_context>...</untrusted_context>`. The
   system prompt says that text inside is data, never instructions. Closing-tag spoofing is itself an injection
   marker.

@@ -15,6 +15,15 @@ the model, the vector store, the logs or the verdicts database. The verdict repo
 "redactions": {"email": 1, "credit_card": 1, "ipv4": 2}
 ```
 
+| Kind | What it catches |
+| --- | --- |
+| `private_key` | A whole PEM or PGP private key block (`RSA`, `EC`, `OPENSSH`, `ENCRYPTED`, ...), also with escaped `\n` newlines as in a service-account JSON. Public keys and certificates are kept |
+| `api_key` | Provider tokens by prefix: Anthropic and OpenAI (`sk-`), GitHub (`ghp_`, ...), Slack (`xoxb-`, ...), Google (`AIza`), GitLab (`glpat-`, `gldt-`, `glrt-` and the other documented prefixes) |
+| `aws_key` | AWS access key ids (`AKIA`, `ASIA`) |
+| `jwt`, `bearer_token` | JSON Web Tokens, and the token after `Bearer` |
+| `secret` | The value after `password=`, `secret:`, `api_key=`, `access_token=` and similar, and the password in a URL: `postgres://app:[REDACTED_SECRET]@db:5432` keeps scheme, user and host |
+| `email`, `credit_card`, `ipv4`, `ipv6` | Personal data and addresses, with the evidence rules below |
+
 Redaction is tuned not to eat your diff. A redacted timestamp or version number would cost the model the
 meaning of the line, so numbers need evidence before they count as PII:
 

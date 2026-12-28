@@ -82,7 +82,18 @@ def _keep_key(placeholder: str) -> Callable[[re.Match[str]], str]:
     return lambda m: f"{m.group(1)}{placeholder}"
 
 
+# PEM and PGP private key blocks (RSA, EC, DSA, OPENSSH, ENCRYPTED, ...), also with literal "\n" escapes as
+# in a service-account JSON pasted into a log. The body cannot contain "-----", so a header without its footer
+# scans only up to the next run of dashes: linear on any input, and bounded (an 8192-bit RSA key is ~6.5k).
+_PEM_LABEL = r"(?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----"
+_PRIVATE_KEY = rf"-----BEGIN {_PEM_LABEL}(?:[A-Za-z0-9+/=\\\s:,.]|-(?!----)){{1,16384}}-----END {_PEM_LABEL}"
+
+# Documented GitLab token prefixes (docs.gitlab.com/security/tokens/#token-prefixes).
+_GITLAB_PREFIX = r"gl(?:pat|oas|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat)-"
+
+
 _RULES: tuple[_Rule, ...] = (
+    _Rule("private_key", re.compile(_PRIVATE_KEY)),
     _Rule("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}")),
     _Rule(
         "bearer_token",
@@ -93,8 +104,19 @@ _RULES: tuple[_Rule, ...] = (
     _Rule(
         "api_key",
         re.compile(
-            r"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abposr]-[A-Za-z0-9-]{10,})"
+            r"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}"
+            rf"|AIza[0-9A-Za-z_-]{{35}}(?![0-9A-Za-z_-])|{_GITLAB_PREFIX}[A-Za-z0-9_-]{{20,}})"
         ),
+    ),
+    # A password in a URL ("postgres://app:s3cret@db:5432"): only the password goes; scheme, user and host
+    # stay so the log line keeps its meaning. Runs before "email", which would eat "s3cret@db.example.com"
+    # whole. The password runs to the last "@" before a delimiter, so a raw "@" in it does not leak the rest.
+    _Rule(
+        "secret",
+        re.compile(
+            r"(\b[A-Za-z][A-Za-z0-9+.-]{1,31}://[^\s:/?#@\"'<>]{0,256}:)(?!\[REDACTED)[^\s/?#\"'<>]{1,256}(?=@)"
+        ),
+        replace=_keep_key("[REDACTED_SECRET]"),
     ),
     _Rule(
         "secret",

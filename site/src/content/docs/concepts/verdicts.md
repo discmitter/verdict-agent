@@ -25,8 +25,8 @@ flowchart TD
 Every step appears in the verdict's `trace` with its status, duration and a one-line detail, so you can
 see why a verdict came out the way it did. In the UI this is the **How it decided** panel.
 
-- **redact_input** replaces emails, tokens, keys, card numbers and IP addresses before anything reaches
-  the model, the index or a log. See [Redaction and injection](/verdict-agent/concepts/safety/).
+- **redact_input** replaces emails, tokens, keys, passwords, card numbers and IP addresses before anything
+  reaches the model, the index or a log. See [Redaction and injection](/verdict-agent/concepts/safety/).
 - **retrieve_context** searches the knowledge base for rule passages above the score threshold, plus
   background from `context_scopes` if you asked for it. See [Retrieval and citations](/verdict-agent/concepts/retrieval/).
 - **investigate** lets the model call tools (search the knowledge base, check the dependency policy, diff
