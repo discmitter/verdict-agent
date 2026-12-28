@@ -23,13 +23,14 @@ the generated [API reference](/verdict-agent/reference/api/); a running instance
 | `GET /api/v1/knowledge/scopes` | Scopes with document counts |
 | `GET /api/v1/knowledge/search?q=...&scope=...` | What a query retrieves (retrieval inspector) |
 | `GET /api/v1/config` | Provider, CLI engines, deadlines, limits and the client timeout this server needs. Served while the engine starts |
-| `GET /healthz` | Liveness, provider, document count, telemetry status. No key needed |
+| `GET /healthz` | Liveness, provider, document count, telemetry status. `200` while the engine starts. No key needed |
+| `GET /readyz` | Readiness: `200` only once the engine is ready, `503` while it starts or after it failed. No key needed |
 
 ## Authentication
 
 Send `X-API-Key: <key>` with every `/api/v1` call. Keys are listed on the server in `VERDICT_API_KEYS`
 (comma-separated) and compared in constant time. With no keys configured, every call except `/healthz`
-returns `401`: the API fails closed.
+and `/readyz` returns `401`: the API fails closed.
 
 ## Idempotency
 
@@ -50,8 +51,22 @@ plus a hash of the question.
 
 Right after a start (or a scale-from-zero) the service indexes its knowledge base for about 20-60 s.
 Meanwhile every `/api/v1` call except `GET /api/v1/config` returns `503` at once with a `Retry-After` header and
-`{"detail": "Engine is starting ..."}`, and `/healthz` reports `"status": "starting"`. Wait `Retry-After`
-seconds and retry (a `503` never claims an `Idempotency-Key`).
+`{"detail": "Engine is starting ..."}`, `/healthz` reports `"status": "starting"` with `200`, and `/readyz`
+answers `503` with `{"status": "starting"}` and `Retry-After`. Wait `Retry-After` seconds and retry (a `503`
+never claims an `Idempotency-Key`).
+
+## Liveness and readiness
+
+Point a load balancer or orchestrator at both probes, for different questions:
+
+| Probe | Answers | `200` | `503` |
+| --- | --- | --- | --- |
+| `GET /healthz` | Is the process up? (liveness) | `ok`, `starting` | `degraded`: the engine failed to build |
+| `GET /readyz` | Can it take traffic? (readiness) | `ok` | `starting` (with `Retry-After`), `degraded` |
+
+Both are public and cheap: `starting` answers at once, otherwise the engine is asked for its document list.
+A liveness probe on `/readyz` would restart a replica whose knowledge base is still being indexed, so keep
+liveness on `/healthz`. `/readyz` returns only `{"status": ...}`; the details are in `/healthz`.
 
 ## Rate limits
 

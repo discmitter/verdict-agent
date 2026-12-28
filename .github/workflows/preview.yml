@@ -82,7 +82,7 @@ jobs:
           done
           REV_FQDN="$(az containerapp revision show "${A[@]}" --revision "$NEW" --query properties.fqdn -o tsv)"
           for i in $(seq 1 30); do
-            curl -fsS --max-time 20 "https://$REV_FQDN/healthz" | grep -q '"status":"ok"' && break
+            curl -fsS --max-time 20 "https://$REV_FQDN/readyz" | grep -q '"status":"ok"' && break
             [ "$i" = 30 ] && { echo "::error::preview revision $NEW is not healthy"; exit 1; }
             sleep 10
           done

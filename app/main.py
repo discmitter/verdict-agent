@@ -1,4 +1,4 @@
-"""ASGI entrypoint: FastAPI (/api/v1, /docs, /healthz) + Gradio control plane mounted at "/". Port 7860."""
+"""ASGI entrypoint: FastAPI (/api/v1, /docs, /healthz, /readyz) + Gradio UI mounted at "/". Port 7860."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from app.api import router as api_router
-from app.api.deps import get_engine_dep, get_settings_dep
+from app.api.deps import STARTING_RETRY_AFTER_S, engine_is_starting, get_engine_dep, get_settings_dep
 from app.core.config import get_settings
 from app.core.telemetry import disable_library_telemetry, telemetry_status
 from app.core.versions import current_version, get_update_checker, update_check_enabled, update_status
@@ -59,9 +59,29 @@ async def _unhandled_error(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
+async def _engine_state(request: Request) -> tuple[str, int | None]:
+    """The engine's state for both probes: (`ok`, document count), (`starting`, None) or (`degraded`, None).
+
+    `starting` answers at once and never waits on the warm-up. Otherwise the engine is asked for its
+    documents, which also retries a failed warm-up lazily; a success marks the engine ready.
+    """
+    if engine_is_starting(request):
+        return "starting", None
+    engine_factory = request.app.dependency_overrides.get(get_engine_dep, get_engine_dep)
+    try:
+        engine = await run_in_threadpool(engine_factory)
+        documents = len(await run_in_threadpool(engine.list_documents))
+    except Exception as exc:
+        logger.warning("health: engine unavailable (%s)", type(exc).__name__)
+        return "degraded", None
+    request.app.state.engine_status = "ready"
+    return "ok", documents
+
+
 def _health_route(app: FastAPI) -> None:
     @app.get("/healthz", tags=["ops"])
     async def healthz(request: Request, settings: Any = Depends(get_settings_dep)) -> JSONResponse:  # noqa: B008
+        """Liveness: 200 while the process is up, also while the engine starts. 503 only when it failed."""
         body: dict[str, Any] = {
             "status": "ok",
             "version": __version__,
@@ -74,20 +94,17 @@ def _health_route(app: FastAPI) -> None:
         update = update_status(settings)  # null while UPDATE_CHECK is off or has no answer yet
         body["latest_version"] = update.latest_version
         body["update_available"] = update.update_available
-        engine_status = getattr(request.app.state, "engine_status", "ready")
-        if engine_status == "starting":
-            body["status"] = "starting"
-            return JSONResponse(body)
-        engine_factory = request.app.dependency_overrides.get(get_engine_dep, get_engine_dep)
-        try:
-            engine = await run_in_threadpool(engine_factory)
-            body["documents"] = len(await run_in_threadpool(engine.list_documents))
-            request.app.state.engine_status = "ready"
-        except Exception as exc:
-            logger.warning("healthz: engine unavailable (%s)", type(exc).__name__)
-            body["status"] = "degraded"
-            return JSONResponse(body, status_code=503)
-        return JSONResponse(body)
+        body["status"], body["documents"] = await _engine_state(request)
+        return JSONResponse(body, status_code=503 if body["status"] == "degraded" else 200)
+
+    @app.get("/readyz", tags=["ops"])
+    async def readyz(request: Request) -> JSONResponse:
+        """Readiness: 200 only once the engine is built and answers; 503 while it starts or failed."""
+        state, _ = await _engine_state(request)
+        if state == "ok":
+            return JSONResponse({"status": state})
+        headers = {"Retry-After": str(STARTING_RETRY_AFTER_S)} if state == "starting" else None
+        return JSONResponse({"status": state}, status_code=503, headers=headers)
 
 
 def create_app(*, with_ui: bool = True, warm_engine: bool = True) -> FastAPI:

@@ -83,7 +83,7 @@ flowchart LR
     DEP -- docker push sha-tag --> GHCR[GHCR image<br/>public, free]
     APPR -- OIDC login, az containerapp update --> ACA[Azure Container Apps<br/>Consumption, 0.5 vCPU / 1 GiB, scale 0..1]
     GHCR --> ACA
-    DEP -- smoke test --> HZ[/healthz/]
+    DEP -- smoke test --> HZ[/readyz/]
     SCHED[weekly / manual] --> LIVE
     ACA --> SEC[Container App secrets<br/>LLM keys, VERDICT_API_KEYS,<br/>DAILY_BUDGET_USD, LANGFUSE_*]
 ```
@@ -228,8 +228,8 @@ flowchart LR
   still runs and its recommendation is kept for the human; `injection_detected` stays `false`. Only paths in
   diff headers count, not a file name mentioned in prose.
 - **API keys:** `X-API-Key`, compared in constant time against `VERDICT_API_KEYS`. With no keys configured,
-  every API call except `/healthz` returns 401 (fail closed). Secrets only come from the environment or Space
-  secrets and are never logged.
+  every API call except `/healthz` and `/readyz` returns 401 (fail closed). Secrets only come from the
+  environment or Space secrets and are never logged.
 - **Boundary validation:** pydantic limits on every field (60k context chars, 6 options) and per-client rate
   limiting.
 - **Telemetry has a hard switch:** a trace holds the (redacted) question, context and diff, so sending it to

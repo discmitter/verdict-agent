@@ -38,13 +38,18 @@ def get_engine_dep() -> VerdictEngine:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Engine unavailable, retry later") from exc
 
 
+def engine_is_starting(request: Request) -> bool:
+    """True while the startup warm-up still builds the engine (embedder, vector store, KB seed)."""
+    return getattr(request.app.state, "engine_status", "ready") == "starting"
+
+
 def require_engine_ready(request: Request) -> None:
     """Fail fast while the engine warms up: 503 + Retry-After instead of blocking on the engine build.
 
     Without this, a request during warm-up waits on the engine singleton for as long as seeding takes.
     Only the `starting` state is rejected; after a failed warm-up (`error`) requests retry the build lazily.
     """
-    if getattr(request.app.state, "engine_status", "ready") == "starting":
+    if engine_is_starting(request):
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             f"Engine is starting (indexing the knowledge base); retry in {STARTING_RETRY_AFTER_S} s",

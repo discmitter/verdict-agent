@@ -271,7 +271,7 @@ Human rulings (resolve). false: record the ruling on the verdict only, write no 
 
 ### `VERDICT_API_KEYS`
 
-Accepted `X-API-Key` values. Empty: every API call except `/healthz` returns 401.
+Accepted `X-API-Key` values. Empty: every API call except `/healthz` and `/readyz` returns 401.
 
 **Type:** comma-separated list · **Default:** unset
 
