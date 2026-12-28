@@ -385,6 +385,16 @@ class IngestedDocument(BaseModel):
     authority: Authority = "rule"
     status: IngestStatus = "added"
     redactions: dict[str, int] = Field(default_factory=dict)
+    injection_markers: list[str] = Field(
+        default_factory=list,
+        description="Prompt-injection markers found in the document. A flagged document is stored as "
+        "`context` and never retrieved, so it cannot ground or reach a verdict (ADR-A38).",
+    )
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="Why the stored layer differs from what the document asked for: injection markers, "
+        "or `authority: rule` ignored in an upload inside KNOWLEDGE_CONTEXT_SCOPES (ADR-A38).",
+    )
 
 
 class DocumentStats(BaseModel):
@@ -398,6 +408,10 @@ class DocumentStats(BaseModel):
     sections: int
     chunks: int
     words: int
+    injection_markers: list[str] = Field(
+        default_factory=list,
+        description="Prompt-injection markers found at ingest; non-empty: stored as context, never retrieved",
+    )
 
 
 class ScopeInfo(BaseModel):
@@ -449,6 +463,12 @@ class IngestReport(BaseModel):
     @property
     def unchanged(self) -> int:
         return self._count("unchanged")
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def flagged(self) -> int:
+        """Documents with prompt-injection markers: stored as context and never retrieved (ADR-A38)."""
+        return sum(1 for d in self.documents if d.injection_markers)
 
 
 class EscalationResolution(BaseModel):

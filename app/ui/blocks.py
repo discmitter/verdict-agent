@@ -421,6 +421,7 @@ def _knowledge_tab(
                 f"- `{d.source}` → {d.chunks} chunks"
                 + (" (unchanged, not re-embedded)" if d.status == "unchanged" else "")
                 + (f" (redacted: {sum(d.redactions.values())})" if d.redactions else "")
+                + "".join(f"\n  - ⚠ {w}" for w in d.warnings)
                 for d in report.documents
             )
             rejected += report.skipped

@@ -349,6 +349,7 @@ class VerdictNodes:
             )
             scopes = known
         excluded = await asyncio.to_thread(self.store.matching_sources, state["ctx"].exclude_sources)
+        warnings += await self._flagged_warning(queries[0][1], scopes, context_scopes, excluded)
         # Two searches with their own limits: a large context layer cannot push the rules out of the top-k.
         rules = [
             tag(
@@ -408,6 +409,24 @@ class VerdictNodes:
             + "".join(f"; warning: {w}" for w in warnings[1 if unknown else 0 :])
             + (f"; upfront: {_tool_names(tools['tool_results'])}" if upfront else ""),
         }
+
+    async def _flagged_warning(
+        self, query: str, scopes: list[str], context_scopes: list[str], excluded: list[str]
+    ) -> list[str]:
+        """Documents flagged for injection markers at ingest that match the question (ADR-A38).
+
+        They are never retrieved, so they neither ground the verdict nor reach the model; the warning tells
+        the caller that the knowledge base holds such a document. A signal, not an escalation.
+        """
+        visible = [*scopes, *context_scopes] if scopes else []  # no scopes: the whole knowledge base
+        found = await asyncio.to_thread(self.store.flagged_matches, query, scopes=visible, exclude=excluded)
+        if not found:
+            return []
+        log.warning("flagged_documents_matched", sources=found)
+        return [
+            f"knowledge-base document(s) with prompt-injection markers matched and were left out: "
+            f"{_shorten_list(found)} (flagged at ingest, never a basis; fix or remove them)"
+        ]
 
     async def _context_scope_warnings(self, context_scopes: list[str]) -> list[str]:
         """Context scopes that cannot give background: a typo would otherwise leave it silently empty."""

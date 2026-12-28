@@ -1299,6 +1299,14 @@
           "words": {
             "type": "integer",
             "title": "Words"
+          },
+          "injection_markers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Injection Markers",
+            "description": "Prompt-injection markers found at ingest; non-empty: stored as context, never retrieved"
           }
         },
         "type": "object",
@@ -1439,13 +1447,20 @@
             "type": "integer",
             "title": "Unchanged",
             "readOnly": true
+          },
+          "flagged": {
+            "type": "integer",
+            "title": "Flagged",
+            "description": "Documents with prompt-injection markers: stored as context and never retrieved (ADR-A38).",
+            "readOnly": true
           }
         },
         "type": "object",
         "required": [
           "added",
           "updated",
-          "unchanged"
+          "unchanged",
+          "flagged"
         ],
         "title": "IngestReport"
       },
@@ -1484,6 +1499,22 @@
             },
             "type": "object",
             "title": "Redactions"
+          },
+          "injection_markers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Injection Markers",
+            "description": "Prompt-injection markers found in the document. A flagged document is stored as `context` and never retrieved, so it cannot ground or reach a verdict (ADR-A38)."
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "description": "Why the stored layer differs from what the document asked for: injection markers, or `authority: rule` ignored in an upload inside KNOWLEDGE_CONTEXT_SCOPES (ADR-A38)."
           }
         },
         "type": "object",

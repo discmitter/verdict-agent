@@ -312,6 +312,8 @@ def kb_rows(stats: list[DocumentStats]) -> list[list[Any]]:
 
 
 def _kind(s: DocumentStats) -> str:
+    if s.injection_markers:
+        return f"{s.kind} (⚠ injection markers: never retrieved)"
     return f"{s.kind} (context)" if s.authority == "context" else s.kind
 
 

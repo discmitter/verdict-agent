@@ -18,6 +18,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
 
 from app.core.config import Settings
+from app.core.injection import detect_injection
 from app.core.logging import get_logger
 from app.core.redaction import PIIRedactor
 from app.core.scopes import is_excluded, scope_of, scope_tree
@@ -40,6 +41,15 @@ INGEST_FORMAT = "1"
 ORIGIN_UPLOAD = "upload"  # API, UI and `verdict ingest`
 ORIGIN_KNOWLEDGE = "knowledge"  # KNOWLEDGE_DIR (seed on startup, `verdict reindex`)
 ORIGIN_RULING = "ruling"  # human rulings written by `resolve` (DATA_DIR/decisions)
+# Writers the operator controls: their `authority: rule` front matter may promote a document inside a
+# context scope. Uploads (and any origin not listed) cannot (ADR-A38).
+TRUSTED_ORIGINS = frozenset({ORIGIN_KNOWLEDGE, ORIGIN_RULING})
+# Chunk payload key: the injection markers found at ingest. Non-empty: never retrieved (ADR-A38).
+INJECTION_MARKERS = "injection_markers"
+PROMOTION_IGNORED = (
+    "`authority: rule` ignored: an upload inside KNOWLEDGE_CONTEXT_SCOPES stays context; "
+    "put the document in KNOWLEDGE_DIR to make it a rule"
+)
 # Collection layout. v2 (ADR-A25): a named dense vector plus a sparse BM25 vector for hybrid retrieval.
 # An index in the old layout (one unnamed dense vector) is copied into the new collection on start,
 # vectors reused and sparse vectors computed from the stored text, so uploads and rulings survive.
@@ -81,21 +91,36 @@ def document_kind(source: str) -> str:
     return "Doc"
 
 
-def document_authority(source: str, meta: dict[str, str], context_scopes: Sequence[str] = ()) -> Authority:
+def declared_authority(meta: dict[str, str]) -> str:
+    """The `authority:` front matter value, normalised ("" when absent)."""
+    return meta.get("authority", "").strip().lower()
+
+
+def in_context_scope(source: str, context_scopes: Sequence[str]) -> bool:
+    tree = scope_tree(scope_of(source))
+    return any(s in tree for s in context_scopes)
+
+
+def document_authority(
+    source: str, meta: dict[str, str], context_scopes: Sequence[str] = (), *, trusted: bool = False
+) -> Authority:
     """`authority:` front matter, else `context` inside KNOWLEDGE_CONTEXT_SCOPES, else `rule`.
 
-    An unrecognised value counts as `context`: a typo must not turn background into a basis for decisions.
+    `authority: context` demotes everywhere. `authority: rule` promotes a document inside a context scope
+    only when it is `trusted` (KNOWLEDGE_DIR or a human ruling, see TRUSTED_ORIGINS): an upload there stays
+    `context`, so a PR description or review cannot make itself a basis for decisions (ADR-A38). An
+    unrecognised value counts as `context`: a typo must not turn background into a basis for decisions.
     """
-    declared = meta.get("authority", "").strip().lower()
-    if declared == "rule":
-        return "rule"
+    declared = declared_authority(meta)
+    background = in_context_scope(source, context_scopes)
     if declared == "context":
         return "context"
-    if declared:
+    if declared and declared != "rule":
         log.warning("unknown_document_authority", source=source, authority=declared[:40])
         return "context"
-    tree = scope_tree(scope_of(source))
-    return "context" if any(s in tree for s in context_scopes) else "rule"
+    if declared == "rule" and (trusted or not background):
+        return "rule"
+    return "context" if background else "rule"
 
 
 def document_title(source: str, first_heading: str) -> str:
@@ -105,15 +130,20 @@ def document_title(source: str, first_heading: str) -> str:
     return title or PurePosixPath(source).stem
 
 
-def content_hash(redacted_text: str, authority: Authority, collection: str) -> str:
+def content_hash(
+    redacted_text: str, authority: Authority, collection: str, markers: Sequence[str] = ()
+) -> str:
     """Everything that shapes a document's chunks and vectors; a different value means re-embed it.
 
     The text is the redacted one, so no raw PII is fingerprinted. The authority is included because it comes
-    from KNOWLEDGE_CONTEXT_SCOPES as well as from the text: changing that setting must re-index the documents
-    it moves between layers. The collection names the embedding model and dimension.
+    from KNOWLEDGE_CONTEXT_SCOPES and the document's origin as well as from the text: changing that setting,
+    or uploading a KNOWLEDGE_DIR file, must re-index the documents it moves between layers. Injection
+    markers are included (only when there are any, so unflagged hashes stay as they were) because a new
+    marker pattern can flag a stored document without changing its text or layer. The collection names
+    the embedding model and dimension.
     """
     digest = hashlib.sha256()
-    for part in (INGEST_FORMAT, collection, authority, redacted_text):
+    for part in (INGEST_FORMAT, collection, authority, redacted_text, *markers):
         digest.update(part.encode("utf-8"))
         digest.update(b"\0")
     return digest.hexdigest()
@@ -323,21 +353,48 @@ class KnowledgeStore:
         chunks = chunk_markdown(source, redacted.text)
         if not chunks:
             return None
-        authority = document_authority(source, front_matter(content), self._context_scopes)
-        digest = content_hash(redacted.text, authority, self.collection)
+        authority, warnings = self._authority(source, front_matter(content), origin)
+        markers = detect_injection(redacted.text)  # the redacted text is what the chunks store
+        if markers:
+            authority = "context"  # never a basis, and search never returns it (ADR-A38)
+            warnings.append(
+                f"prompt-injection markers ({', '.join(markers)}): stored as context, never retrieved"
+            )
+            log.warning("knowledge_injection_flagged", source=source, origin=origin, markers=markers)
+        digest = content_hash(redacted.text, authority, self.collection, markers)
         status: IngestStatus = "added" if stored is None else "updated"
         if stored is not None and stored.is_current(digest):
             if stored.origins != {origin}:
                 self._set_origin(source, origin)  # the latest writer owns the document (ADR-A13)
             status = "unchanged"
         else:
-            self._write_chunks(source, chunks, authority, digest, origin)
+            self._write_chunks(source, chunks, authority, digest, origin, markers)
         return IngestedDocument(
-            source=source, chunks=len(chunks), redactions=redacted.counts, authority=authority, status=status
+            source=source,
+            chunks=len(chunks),
+            redactions=redacted.counts,
+            authority=authority,
+            status=status,
+            injection_markers=markers,
+            warnings=warnings,
         )
 
+    def _authority(self, source: str, meta: dict[str, str], origin: str) -> tuple[Authority, list[str]]:
+        """The layer from front matter and KNOWLEDGE_CONTEXT_SCOPES; a warning when a promotion is ignored."""
+        authority = document_authority(source, meta, self._context_scopes, trusted=origin in TRUSTED_ORIGINS)
+        if authority == "context" and declared_authority(meta) == "rule":
+            log.warning("authority_promotion_ignored", source=source, origin=origin)
+            return authority, [PROMOTION_IGNORED]
+        return authority, []
+
     def _write_chunks(
-        self, source: str, chunks: Sequence[Chunk], authority: Authority, digest: str, origin: str
+        self,
+        source: str,
+        chunks: Sequence[Chunk],
+        authority: Authority,
+        digest: str,
+        origin: str,
+        markers: Sequence[str] = (),
     ) -> None:
         vectors = self._embedder.embed_documents([c.embedding_text for c in chunks])
         scope = scope_of(source)
@@ -355,6 +412,7 @@ class KnowledgeStore:
                     "index": c.index,
                     "content_hash": digest,
                     "origin": origin,
+                    INJECTION_MARKERS: list(markers),
                 },
             )
             for c, vec in zip(chunks, vectors, strict=True)
@@ -456,6 +514,7 @@ class KnowledgeStore:
         exclude: Sequence[str] = (),
         layer: Authority | None = None,
         per_source: int | None = None,
+        flagged: bool = False,
     ) -> list[Citation]:
         """Top-k citations; `scopes` limits them to what those scopes see (see app.rag.scopes).
 
@@ -463,6 +522,8 @@ class KnowledgeStore:
         `layer` restricts the search to rules or to background; None searches both (retrieval inspector).
         `per_source` caps the hits from one document. When documents at their cap fill the whole page of
         results, the search runs again without them, so a long document cannot hide the others.
+        Documents flagged with prompt-injection markers at ingest are never returned (ADR-A38); `flagged`
+        searches only them instead, for `flagged_matches`.
         """
         if not query.strip():
             return []
@@ -473,7 +534,7 @@ class KnowledgeStore:
         found: list[Citation] = []
         skip = list(exclude)
         for _ in range(SEARCH_ROUNDS):
-            flt = self._filter(source, scopes, skip, layer)
+            flt = _by_flag(self._filter(source, scopes, skip, layer), flagged)
             scored = (
                 self._hybrid_candidates(vector, terms, flt, k * 3)
                 if terms
@@ -488,6 +549,20 @@ class KnowledgeStore:
             counts = Counter(c.source for c in kept)
             skip += sorted(s for s, n in counts.items() if n >= per_source and s not in skip)
         return self._whole_short_rules(cap_per_source(found, per_source)[:k])
+
+    def flagged_matches(
+        self, query: str, k: int = 3, *, scopes: Sequence[str] = (), exclude: Sequence[str] = ()
+    ) -> list[str]:
+        """Sources of flagged documents that match `query` above the threshold (they are never retrieved).
+
+        A verdict reports them as a warning, so a poisoned document that would have matched is visible to
+        the caller, not only in the ingest result. One count when nothing is flagged, the usual case.
+        """
+        with self._lock:
+            if not self._client.count(self.collection, count_filter=_by_flag(None, flagged=True)).count:
+                return []
+        hits = self.search(query, k, scopes=scopes, exclude=exclude, flagged=True)
+        return list(dict.fromkeys(c.source for c in hits))
 
     def _dense_candidates(
         self, vector: list[float], flt: qm.Filter | None, limit: int, threshold: float
@@ -650,6 +725,7 @@ class KnowledgeStore:
                     sections=len(set(headings)),
                     chunks=len(payloads),
                     words=sum(len(str(p.get("text", "")).split()) for p in payloads),
+                    injection_markers=[str(m) for m in payloads[0].get(INJECTION_MARKERS) or []],
                 )
             )
         return stats
@@ -671,6 +747,23 @@ class KnowledgeStore:
 def _payload_text(payload: dict[str, Any]) -> str:
     """What the lexical side matches: the same file name, heading path and text the dense vector embeds."""
     return f"{payload.get('source', '')}\n{payload.get('heading', '')}\n{payload.get('text', '')}"
+
+
+def _by_flag(flt: qm.Filter | None, flagged: bool = False) -> qm.Filter:
+    """`flt` without documents flagged at ingest, so no search hands their text to a model (ADR-A38);
+    with `flagged`, only those documents. Chunks stored before the flag existed have no field: clean.
+    """
+    clean = qm.IsEmptyCondition(is_empty=qm.PayloadField(key=INJECTION_MARKERS))
+    must = _conditions(flt.must if flt else None)
+    must_not = _conditions(flt.must_not if flt else None)
+    (must_not if flagged else must).append(clean)
+    return qm.Filter(must=must or None, should=flt.should if flt else None, must_not=must_not or None)
+
+
+def _conditions(value: list[qm.Condition] | qm.Condition | None) -> list[qm.Condition]:
+    if value is None:
+        return []
+    return list(value) if isinstance(value, list) else [value]
 
 
 def _with_ids(flt: qm.Filter | None, ids: Sequence[Any]) -> qm.Filter:
