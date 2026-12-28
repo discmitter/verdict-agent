@@ -26,6 +26,7 @@ from app.schemas import Basis, Citation, Decision, LimitHit, Mode, RiskLevel, Us
 
 log = get_logger(__name__)
 
+ANTHROPIC_MAX_TOKENS = 16_000  # thinking plus the structured verdict; a non-streaming call stays well inside
 MALFORMED_RETRIES = 1  # decide calls repeated after a reply with no valid structured verdict (ADR-A31)
 MALFORMED_NOTE = (
     "Your previous reply was not a valid structured verdict. Answer again with the required structured "
@@ -197,6 +198,14 @@ class UnavailableModel:
         raise ModelUnavailableError(self.reason)
 
 
+def _structured_verdict(chat_model: Any) -> Any:
+    """`VerdictDraft` as structured output. Claude gets JSON-schema output (`output_config.format`): the
+    current Claude models reject a forced `tool_choice`, and LangChain's default for Anthropic forces one."""
+    if type(chat_model).__name__ == "ChatAnthropic":
+        return chat_model.with_structured_output(VerdictDraft, include_raw=True, method="json_schema")
+    return chat_model.with_structured_output(VerdictDraft, include_raw=True)
+
+
 def _usage_from_message(message: Any, provider: str, default_model: str) -> Usage:
     meta = getattr(message, "usage_metadata", None) or {}
     response_meta = getattr(message, "response_metadata", None) or {}
@@ -328,9 +337,7 @@ class LangChainDecisionModel:
     async def decide(self, req: DecisionRequest) -> tuple[VerdictDraft, Usage]:
         from langchain_core.messages import HumanMessage, SystemMessage
 
-        runnable = self._with_fallbacks(
-            lambda m: m.with_structured_output(VerdictDraft, include_raw=True), req.allow_fallback
-        )
+        runnable = self._with_fallbacks(_structured_verdict, req.allow_fallback)
         messages: list[Any] = [SystemMessage(req.system_prompt), HumanMessage(req.decide_prompt)]
         deadline_at = time.monotonic() + self._deadline_s
         try:
@@ -390,13 +397,16 @@ def _chat_model(provider: str, settings: Settings, model: str | None = None) -> 
     if provider == "anthropic" and settings.anthropic_api_key:
         from langchain_anthropic import ChatAnthropic
 
+        # No sampling parameters: Claude Sonnet 5.5 and Haiku 5.5 reject non-default `temperature`/`top_p`/
+        # `top_k` (langchain-anthropic raises before sending). Thinking is adaptive and on by default and
+        # counts toward `max_tokens`, so the cap leaves room for it; ANTHROPIC_EFFORT sets how much it thinks.
         return ChatAnthropic(  # type: ignore[call-arg]
             model=model or settings.anthropic_model,
             api_key=settings.anthropic_api_key,
             timeout=settings.llm_timeout_s,
             max_retries=0,
-            max_tokens=2048,
-            temperature=0,
+            max_tokens=ANTHROPIC_MAX_TOKENS,
+            effort=settings.anthropic_effort,
         )
     if provider == "google" and settings.google_api_key:
         from langchain_google_genai import ChatGoogleGenerativeAI

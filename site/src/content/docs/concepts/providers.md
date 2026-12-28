@@ -8,7 +8,7 @@ verdict says who answered in `usage.provider`, `usage.model`, `usage.billing` an
 
 | `LLM_PROVIDER` | Billing | Notes |
 | --- | --- | --- |
-| `anthropic` | `api` | Claude Sonnet, with Haiku as the fallback model. Counts against `DAILY_BUDGET_USD` |
+| `anthropic` | `api` | Claude Sonnet 5.5, with Haiku 5.5 as the fallback model. Thinks before it answers at `ANTHROPIC_EFFORT` (default `low`). Counts against `DAILY_BUDGET_USD` |
 | `google` | `api` | Gemini; a free tier is available |
 | `cli` | `subscription` | A coding-agent CLI on your plan: `claude`, `gemini`, `copilot`, `codex` |
 | `heuristic` (default) | `none` | Offline and deterministic; may only escalate unless `HEURISTIC_MAY_RESOLVE=true` |

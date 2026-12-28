@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     anthropic_api_key: SecretStr | None = None
     anthropic_model: str = "claude-sonnet-5-5"
     anthropic_fallback_model: str = "claude-haiku-5-5"
+    # How much Claude thinks before it answers (`output_config.effort`). Thinking is on by default on the
+    # current models and adds latency: `low` keeps a verdict's stages inside LLM_DEADLINE_S. Raise it together
+    # with LLM_TIMEOUT_S and LLM_DEADLINE_S.
+    anthropic_effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
     google_api_key: SecretStr | None = None
     google_model: str = "gemini-flash-lite-latest"  # alias: survives model retirements
     llm_timeout_s: float = 20
