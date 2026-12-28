@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.1](https://github.com/discmitter/verdict-agent/compare/v0.3.0...v0.3.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **graph:** risk_level rates the situation, not the recommended option ([#76](https://github.com/discmitter/verdict-agent/issues/76)) ([d1d4319](https://github.com/discmitter/verdict-agent/commit/d1d4319f591d785e70654dae3524826f38802ac7))
+* **package:** the wheel carries the UI samples, so verdict serve starts from PyPI ([#81](https://github.com/discmitter/verdict-agent/issues/81)) ([203c8de](https://github.com/discmitter/verdict-agent/commit/203c8dea7c5b250c61bb0d03ac2c91f82c19cfff))
+* **pricing:** price model calls with genai-prices instead of a hand-kept table ([#82](https://github.com/discmitter/verdict-agent/issues/82)) ([3560c61](https://github.com/discmitter/verdict-agent/commit/3560c6101b2d9f3610a15ca7c9885472bc239c35))
+
 ## [0.3.0](https://github.com/discmitter/verdict-agent/compare/v0.2.0...v0.3.0) (2026-12-23)
 
 
