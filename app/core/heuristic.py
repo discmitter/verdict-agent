@@ -48,7 +48,7 @@ MEDIUM_RISK_SIGNALS: dict[str, str] = {
 _HIGH = {k: re.compile(v, re.IGNORECASE) for k, v in HIGH_RISK_SIGNALS.items()}
 _MEDIUM = {k: re.compile(v, re.IGNORECASE) for k, v in MEDIUM_RISK_SIGNALS.items()}
 
-# Explicitly framed as adding a package: an unknown one of these needs an ADR (ADR-001).
+# Explicitly framed as adding a package: an unknown one of these needs an ADR (the dependency policy).
 _STRONG_PKG = (
     re.compile(r"\b(?:uv add|pip install|poetry add)\s+([A-Za-z][\w.\-\[\]=<>~!]*)"),
     re.compile(
@@ -305,8 +305,8 @@ class HeuristicDecisionModel:
         ]
         if unknown and _DEP_INTENT.search(f"{req.title} {req.question}"):
             return self._escalate(
-                f"{', '.join(unknown)} is not on the approved dependency list; "
-                "ADR-001 requires a new ADR first.",
+                f"{', '.join(unknown)} is not on the approved list of the dependency policy; "
+                "a new dependency needs an ADR first.",
                 RiskLevel.MEDIUM,
                 0.6,
                 cited,

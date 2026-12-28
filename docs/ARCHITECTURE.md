@@ -1353,6 +1353,27 @@ flowchart LR
   `---` could still declare `authority: rule`. Uploads are not re-read by a re-index, so a document uploaded
   before this change keeps its stored layer until it is uploaded again or the index is rebuilt.
 
+### ADR-A40: The dependency policy is named by a setting, not discovered
+
+- **Context:** `check_dependency_policy` reads the approved and forbidden library lists from one document.
+  It looked for a file name starting with `ADR-001`, the seed knowledge base's policy, so in a repository
+  whose policy is `ADR-014-dependencies.md` or `docs/adr/0003-dependencies.md` it found nothing and every
+  dependency question was left to retrieval. The prefix match also took `ADR-0010-caching.md` for `ADR-001`.
+- **Decision:** `DEPENDENCY_POLICY_SOURCE` (default `ADR-001`) names the document: the start of its file
+  name, optionally led by its last folders (`adr/0003`), case-insensitive, ending where a word ends (before
+  `-`, `_`, `.` or the end). Scope precedence is unchanged: of the visible documents that match, the one
+  nearest the request's scope wins, so a team keeps its own copy under the same name. A missing policy says
+  `no dependency policy (<name>) in the knowledge base`, naming what was looked for. The tool description and
+  the offline heuristic speak of "the dependency policy", not of ADR-001.
+- **Alternatives:** discovery through front matter (`policy: dependencies`): no setting to know about, but the
+  flag must be stored on every chunk at ingest (a new payload field and a re-index), two documents can claim
+  it in one scope, and a knowledge base exported from a repository rarely has front matter to add; it can
+  come later as a fallback when the setting matches nothing. A full path only: exact, but it would lose the
+  per-team copy, which lives in another folder. Several policies merged: no one has asked for it.
+- **Trade-offs:** one more setting, and an operator with a differently named policy has to find it; the
+  knowledge-base guide says how. The match is by name only, so a document named like the policy but not one
+  (an `ADR-014` about caching) is read as the policy and yields "unknown" for everything.
+
 ### ADR-A41: Requests to Claude carry no sampling parameters, ask for JSON-schema output and set the effort
 
 - **Context:** with `LLM_PROVIDER=anthropic` and the defaults, no verdict reached Claude.

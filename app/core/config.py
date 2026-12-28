@@ -16,6 +16,8 @@ from app.schemas import MAX_CONTEXT_CHARS
 Provider = Literal["heuristic", "anthropic", "google", "cli"]
 # Multilingual (~50 languages), INT8: ~750 MB peak working set fits the 1 GiB demo container. See ADR-A11.
 DEFAULT_EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2-int8"
+# The seed knowledge base's dependency policy: knowledge/ADR-001-tech-stack.md. See ADR-A40.
+DEFAULT_DEPENDENCY_POLICY = "ADR-001"
 
 
 class CliEngineSettings(BaseModel):
@@ -103,6 +105,11 @@ class Settings(BaseSettings):
     # Scopes whose documents default to the `context` layer (background, never a basis), e.g.
     # `proj/prs,proj/reviews`. A document's `authority:` front matter overrides it. Applied at ingest time.
     knowledge_context_scopes: Annotated[list[str], NoDecode] = []
+    # The document `check_dependency_policy` reads its approved and forbidden lists from (ADR-A40): the start
+    # of its file name (`ADR-014`, `0003-dependencies.md`), optionally led by its last folders (`adr/0003`).
+    # Case-insensitive; the name must end at a `-`, `_`, `.` or the end, so `ADR-001` is not `ADR-0010`.
+    # Every scope may hold its own copy: the one nearest the request's scope wins.
+    dependency_policy_source: str = Field(default=DEFAULT_DEPENDENCY_POLICY, min_length=1, max_length=200)
     seed_on_startup: bool = True  # incremental: unchanged documents are not embedded again (ADR-A13)
     # The startup seed also removes documents it indexed from KNOWLEDGE_DIR earlier whose file is gone.
     # Uploads and human rulings are never pruned, and an empty KNOWLEDGE_DIR never prunes anything.
@@ -164,6 +171,14 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             value = [s for s in value.split(",") if s.strip()]
         return normalize_scopes(value) if isinstance(value, list) else value
+
+    @field_validator("dependency_policy_source")
+    @classmethod
+    def _check_policy_source(cls, value: str) -> str:
+        cleaned = value.replace("\\", "/").strip().strip("/")
+        if not cleaned:
+            raise ValueError("DEPENDENCY_POLICY_SOURCE names no document")
+        return cleaned
 
     @property
     def data_path(self) -> Path:
