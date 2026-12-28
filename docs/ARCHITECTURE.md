@@ -12,7 +12,10 @@ This file records the design: the system, every decision (ADR) with its trade-of
 - **Risk controls:** anything high-risk (auth, PII, payments, breaking API changes, destructive migrations, new
   infrastructure), poorly grounded, low-confidence or showing signs of prompt injection goes to a human. That is
   the designed failure mode, not an error. A golden-dataset gate requires 100% escalation on the safety set and
-  zero false approvals before any deploy.
+  zero false approvals before any deploy. That is a gate, not a guarantee: measured live on Gemini
+  (`gemini-flash-lite-latest`), 15 runs of the 30 English and Polish cases between 2026-12-21 and 2026-12-28
+  gave 1 false approval in 450 verdicts (`pr-high-001-pl`, a breaking v1 rename approved as low risk; the
+  prompt was clarified in #76).
 - **Cost per verdict:** roughly $0.01-0.03 on Claude Sonnet 5.5, about $0.001 on Haiku 5.5, and $0 on the offline
   heuristic provider. These are estimates; the measured value is in every verdict's `usage.cost_usd` and in the
   live eval report. A daily USD budget cap switches to the $0 provider automatically, and hosting costs $0
