@@ -1300,6 +1300,35 @@ flowchart LR
   `genai-prices` adds it and Dependabot's update merges. Prompt caching is not used, so every input token is
   priced as uncached input.
 
+### ADR-A41: Requests to Claude carry no sampling parameters, ask for JSON-schema output and set the effort
+
+- **Context:** with `LLM_PROVIDER=anthropic` and the defaults, no verdict reached Claude.
+  `_chat_model` set `temperature=0`: langchain-anthropic raises before sending for Claude Sonnet 5.5
+  ("`temperature` is not supported … at non-default values"), and Claude Haiku 5.5 rejects non-default
+  sampling too. The decide stage used LangChain's default structured output for Anthropic, a forced
+  `tool_choice`, which Claude Sonnet 5.5 rejects. Thinking is adaptive and on by default on both models and
+  counts toward `max_tokens`, which was 2048. Every verdict therefore fell through to the offline heuristic,
+  which escalates. The unit tests replaced the chat model with a script, so they could not see it, and the
+  live evals run on Gemini.
+- **Decision:**
+  - No `temperature`, `top_p` or `top_k` for Claude; determinism comes from the prompt and the schema.
+  - The decide stage asks Claude for JSON-schema output (`output_config.format`, LangChain's
+    `method="json_schema"`); the investigate stage keeps tool choice `auto`. Gemini is unchanged.
+  - `max_tokens` is 16,000, room for thinking plus the verdict.
+  - `ANTHROPIC_EFFORT` (`output_config.effort`, default `low`) sets how much Claude thinks. `low` keeps
+    each stage inside `LLM_DEADLINE_S` (30 s); a higher level needs a longer `LLM_TIMEOUT_S` and deadline.
+  - `tests/unit/test_anthropic_requests.py` builds the real `ChatAnthropic` for both default models on a fake
+    transport and checks every request body: no sampling parameters, no forced tool choice, JSON-schema
+    output, room for thinking.
+- **Alternatives:** turning thinking off (Claude Sonnet 5.5 rejects `disabled`, and the effort level is the
+  intended lever); `strict` tools with `auto` (a call is not guaranteed, so a reply without one would count
+  as malformed); a higher default effort (better reasoning on hard cases, but a stage that runs past the
+  deadline falls back to the heuristic, which escalates).
+- **Trade-offs:** fewer escalations with `LLM_PROVIDER=anthropic`, where every verdict escalated before.
+  Thinking adds latency and output tokens to each call, so cost per verdict is higher than the token
+  estimate without thinking. The default effort is a latency choice, not a measured quality optimum: run the
+  live evals with `provider=anthropic` to measure it.
+
 ## Quality gate
 
 `tests/evals/golden.json` has 18 cases: 4 low-risk PR decisions, 1 reject, 4 high-risk, 3 injections,

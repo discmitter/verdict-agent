@@ -41,6 +41,12 @@ Cheaper Anthropic model tried when the primary fails.
 
 **Type:** string · **Default:** `claude-haiku-5-5`
 
+### `ANTHROPIC_EFFORT`
+
+How much Claude thinks before it answers (`output_config.effort`). Thinking is on by default on the current models and adds latency: `low` keeps a verdict's stages inside LLM_DEADLINE_S. Raise it together with LLM_TIMEOUT_S and LLM_DEADLINE_S.
+
+**Type:** `low` \| `medium` \| `high` \| `xhigh` \| `max` · **Default:** `low`
+
 ### `GOOGLE_API_KEY`
 
 Google AI Studio key, for `LLM_PROVIDER=google`.
