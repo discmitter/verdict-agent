@@ -1,8 +1,9 @@
 """MCP server: verdict-agent as native tools for coding agents (Claude Code, Copilot, Cursor, Codex …).
 
-`verdict mcp` speaks MCP over stdio. By default the engine runs in-process on the local knowledge base (no
-server, no key). With `--url` every call goes to a deployed verdict-agent over REST, so a company runs one
-service and each developer's agent talks to it. stdout belongs to the protocol: logs go to stderr.
+`verdict mcp` speaks MCP over stdio. By default the engine runs in-process on the decision records of the
+project the agent works in (no server, no key; see app.mcp.project). With `--url` every call goes to a
+deployed verdict-agent over REST, so a company runs one service and each developer's agent talks to it.
+stdout belongs to the protocol: logs go to stderr.
 """
 
 from __future__ import annotations
@@ -13,9 +14,9 @@ from collections.abc import Callable
 from typing import Annotated, Any, Protocol
 
 import httpx
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, ListRoots, MCPServer, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import ListRootsResult, ToolAnnotations
 from pydantic import BaseModel, Field, ValidationError
 
 from app.core.client import retry_hint
@@ -25,6 +26,7 @@ from app.core.logging import get_logger
 from app.core.recursion import REFUSAL, inside_engine
 from app.core.server_config import CONFIG_TIMEOUT_S, allowed_engines_error, check_client, version_warning
 from app.engine import VerdictEngine
+from app.mcp.project import Project, SessionInfo, no_knowledge_message, resolve_project
 from app.schemas import (
     Citation,
     Decision,
@@ -134,6 +136,12 @@ def summarize(v: VerdictResult) -> VerdictSummary:
 
 
 class Backend(Protocol):
+    def needs_session(self) -> bool:
+        """True until the backend knows the session's project (the client's roots and name)."""
+        ...
+
+    async def prepare(self, session: SessionInfo) -> None: ...
+
     async def evaluate(self, ctx: WorkItemContext) -> VerdictResult: ...
 
     async def search(self, query: str, k: int, scopes: list[str]) -> list[Citation]: ...
@@ -154,6 +162,12 @@ class LocalBackend:
 
     def warm_up(self) -> None:
         threading.Thread(target=self._factory, name="verdict-engine-warmup", daemon=True).start()
+
+    def needs_session(self) -> bool:
+        return False
+
+    async def prepare(self, session: SessionInfo) -> None:
+        return None
 
     async def _engine(self) -> VerdictEngine:
         return await asyncio.to_thread(self._factory)
@@ -180,6 +194,76 @@ class LocalBackend:
             raise ToolError(str(exc)) from None
 
 
+class ProjectBackend(LocalBackend):
+    """The in-process engine for the session's project, built on the first tool call (ADR-A37).
+
+    The project folder is known only once the client has said who it is and, for Claude Code, sent its roots.
+    Until then a background thread loads the embedding model, the slow part of the first build.
+    """
+
+    def __init__(
+        self,
+        build: Callable[[Any], VerdictEngine],
+        resolve: Callable[[SessionInfo], Project] = resolve_project,
+    ) -> None:
+        super().__init__(self._built, settings_factory=self._project_settings)
+        self._build = build
+        self._resolve = resolve
+        self._lock = threading.Lock()
+        self._engine_obj: VerdictEngine | None = None
+        self._project: Project | None = None
+
+    def warm_up(self) -> None:
+        threading.Thread(target=_load_embedder, name="verdict-embedder-warmup", daemon=True).start()
+
+    def needs_session(self) -> bool:
+        return self._engine_obj is None
+
+    async def prepare(self, session: SessionInfo) -> None:
+        if self._engine_obj is None:
+            await asyncio.to_thread(self._build_once, session)
+
+    def _build_once(self, session: SessionInfo) -> None:
+        with self._lock:
+            if self._engine_obj is not None:
+                return
+            project = self._resolve(session)
+            if project.knowledge_dir is None:
+                raise ToolError(no_knowledge_message(project))  # not kept: the next call looks again
+            log.info(
+                "mcp_project",
+                root=str(project.root),
+                knowledge_dir=str(project.knowledge_dir),
+                data_dir=project.settings.data_dir,
+                provider=project.settings.llm_provider,
+                cli_engines=project.settings.cli_engines,
+            )
+            self._engine_obj = self._build(project.settings)
+            self._project = project
+
+    def _built(self) -> VerdictEngine:
+        if self._engine_obj is None:
+            raise ToolError("verdict-agent has not found the project yet; call the tool again")
+        return self._engine_obj
+
+    def _project_settings(self) -> Any:
+        return self._project.settings if self._project else get_settings()
+
+
+def _load_embedder() -> None:
+    """Load (and on first use download) the embedding model, so the first verdict does not wait for it."""
+    from app.mcp.project import LocalSettings
+    from app.rag.embeddings import make_embedder
+
+    try:
+        settings = LocalSettings()
+        make_embedder(
+            settings.embedding_backend, settings.embedding_model, settings.embedding_min_score
+        ).embed_query("warm-up")
+    except Exception as exc:  # best effort: the first build reports a real problem
+        log.warning("mcp_embedder_warmup_failed", error=type(exc).__name__)
+
+
 class RemoteBackend:
     """A deployed verdict-agent over REST (`X-API-Key`). Errors become ToolErrors, never partial results."""
 
@@ -201,6 +285,12 @@ class RemoteBackend:
         self._timeout_s = timeout_s
         self._config: ServerConfig | None = None
         self._config_checked = False
+
+    def needs_session(self) -> bool:
+        return False
+
+    async def prepare(self, session: SessionInfo) -> None:
+        return None
 
     async def _server_config(self) -> ServerConfig | None:
         """`GET /config` once per session; None from an older server or on any error (best effort)."""
@@ -274,8 +364,46 @@ def _refuse_inside_engine() -> None:
         raise ToolError(REFUSAL)
 
 
+def _client_name(ctx: Context) -> str | None:
+    params = getattr(ctx.session, "client_params", None)
+    info = getattr(params, "client_info", None)
+    return getattr(info, "name", None)
+
+
+class VerdictServer(MCPServer):
+    """The MCP server with its backend, so the roots resolver can ask whether the project is known yet."""
+
+    def __init__(self, backend: Backend) -> None:
+        super().__init__(name="verdict-agent", instructions=INSTRUCTIONS)
+        self.backend = backend
+
+
+def _backend(ctx: Context) -> Backend:
+    server = ctx.mcp_server
+    assert isinstance(server, VerdictServer)
+    return server.backend
+
+
+async def _client_roots(ctx: Context) -> ListRootsResult | ListRoots:
+    """The client's roots, asked only while the backend looks for the project and only from a client that
+    supports roots (Claude Code does; Copilot CLI does not)."""
+    capabilities = ctx.client_capabilities
+    if not _backend(ctx).needs_session() or capabilities is None or capabilities.roots is None:
+        return ListRootsResult(roots=[])
+    return ListRoots()
+
+
+Roots = Annotated[ListRootsResult, Resolve(_client_roots)]
+
+
+async def _prepare(roots: ListRootsResult, ctx: Context) -> None:
+    backend = _backend(ctx)
+    if backend.needs_session():
+        await backend.prepare(SessionInfo([str(r.uri) for r in roots.roots], _client_name(ctx)))
+
+
 def build_server(backend: Backend) -> MCPServer:
-    server = MCPServer(name="verdict-agent", instructions=INSTRUCTIONS)
+    server = VerdictServer(backend)
 
     @server.tool(
         annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
@@ -319,6 +447,9 @@ def build_server(backend: Backend) -> MCPServer:
         ] = None,
         repo: Annotated[str | None, Field(description="Repository, for the audit trail")] = None,
         pr: Annotated[str | None, Field(description="Pull request or task id, for the audit trail")] = None,
+        *,
+        roots: Roots,
+        ctx: Context,
     ) -> VerdictSummary:
         """Ask for a verdict on an engineering decision or incident before acting on it.
 
@@ -326,8 +457,9 @@ def build_server(backend: Backend) -> MCPServer:
         or ESCALATED (stop and ask the user). Follow `next_step`.
         """
         _refuse_inside_engine()
+        await _prepare(roots, ctx)
         try:
-            ctx = WorkItemContext(
+            work = WorkItemContext(
                 mode=mode,
                 title=title,
                 question=question,
@@ -342,17 +474,21 @@ def build_server(backend: Backend) -> MCPServer:
             )
         except ValidationError as exc:
             raise ToolError(_validation_message(exc)) from None
-        return summarize(await backend.evaluate(ctx))
+        return summarize(await backend.evaluate(work))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
     async def search_knowledge(
         query: Annotated[str, Field(description="What to look up, e.g. 'retry policy for HTTP clients'")],
         k: Annotated[int, Field(ge=1, le=20, description="Sections to return")] = 5,
         scopes: Scopes = [],  # noqa: B006
+        *,
+        roots: Roots,
+        ctx: Context,
     ) -> list[KnowledgeHit]:
         """Search the team's ADRs, runbooks and standards without asking for a verdict."""
         if not query.strip():
             raise ToolError("query is empty")
+        await _prepare(roots, ctx)
         try:
             normalized = WorkItemContext(title="search", question="search", scopes=scopes).scopes
         except ValidationError as exc:
@@ -370,11 +506,12 @@ def build_server(backend: Backend) -> MCPServer:
         ]
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
-    async def list_scopes() -> list[ScopeInfo]:
+    async def list_scopes(*, roots: Roots, ctx: Context) -> list[ScopeInfo]:
         """List the knowledge scopes (team, domain or project folders) and how many documents each holds.
 
         `rules` documents can ground a verdict; `context` documents are background only.
         """
+        await _prepare(roots, ctx)
         return scope_counts(await backend.document_stats())
 
     @server.tool(
@@ -392,12 +529,16 @@ def build_server(backend: Backend) -> MCPServer:
             int | None, Field(description="0-based index of the option the user chose, if any")
         ] = None,
         note: Annotated[str, Field(description="Why the user decided this way (optional)")] = "",
+        *,
+        roots: Roots,
+        ctx: Context,
     ) -> FeedbackReceipt:
         """Record how the user decided on a verdict, so the team can measure how often verdicts are right.
 
         Latest feedback wins. It does not change the verdict or the knowledge base.
         """
         _refuse_inside_engine()
+        await _prepare(roots, ctx)
         try:
             feedback = VerdictFeedback(
                 outcome=outcome, chosen_option_index=chosen_option_index, note=note, given_by="mcp"
@@ -427,9 +568,9 @@ def run_stdio(
     if url:
         backend: Backend = RemoteBackend(url, api_key, timeout_s=timeout_s)
     else:
-        from app.engine import get_engine
+        from app.graph.service import build_engine
 
-        local = LocalBackend(get_engine)
+        local = ProjectBackend(build_engine)
         local.warm_up()
         backend = local
     build_server(backend).run("stdio")

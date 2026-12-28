@@ -143,7 +143,7 @@ verdict mcp [OPTIONS]
 
 | Argument / option | Default | Description |
 | --- | --- | --- |
-| `--url` |  | Forward to a deployed verdict-agent; omit to run the engine locally. |
+| `--url` |  | Forward to a deployed verdict-agent. Omitted or empty: run the engine locally on the project's own decision records (VERDICT_PROJECT_DIR, KNOWLEDGE_DIR, LLM_PROVIDER override). |
 | `--api-key` |  | X-API-Key for --url. Env: `VERDICT_API_KEY`. |
 | `--timeout` | `400` | Seconds to wait for the server's response (--url only). Connecting still fails after 10 s. Env: `VERDICT_CLIENT_TIMEOUT_S`. |
 

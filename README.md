@@ -101,9 +101,8 @@ image. `uvx` in the snippets below downloads the package on first use, or instal
 # a verdict-agent server; the key comes from your environment, never from a file in the repo
 claude mcp add verdict-agent -e VERDICT_API_KEY="$VERDICT_API_KEY" \
   -- uvx --from verdict-agent==0.3.1 verdict mcp --url "$VERDICT_URL"
-# or fully local: the engine runs inside the MCP server on the repo's own docs
-claude mcp add verdict-agent -e KNOWLEDGE_DIR=docs/adr -e DATA_DIR=:memory: -e QDRANT_PATH=:memory: \
-  -- uvx --from verdict-agent==0.3.1 verdict mcp
+# or fully local: the repo's own ADRs (docs/adr, docs/decisions, …), answered by your coding-agent CLI
+claude mcp add verdict-agent -- uvx --from verdict-agent==0.3.1 verdict mcp
 ```
 <!-- x-release-please-end -->
 

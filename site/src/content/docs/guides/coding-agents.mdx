@@ -23,8 +23,9 @@ gate, in one step for Claude Code and GitHub Copilot CLI.
 
 - **Remote (recommended for teams):** `verdict mcp --url "$VERDICT_URL"` with `VERDICT_API_KEY` set. Every
   developer's agent talks to the one company service, its knowledge base and its escalation inbox.
-- **Local:** `verdict mcp` without `--url` runs the engine inside the MCP server on `KNOWLEDGE_DIR`. No
-  server, no key. Set `DATA_DIR=:memory:` and `QDRANT_PATH=:memory:` so it writes nothing into the repo.
+- **Local:** `verdict mcp` without `--url` runs the engine inside the MCP server, on the decision records
+  of the project the agent works in, answered by your coding-agent CLI on its subscription. No server, no
+  key. See [Local mode](#local-mode).
 
 Every client starts the same command and reads the key from the `VERDICT_API_KEY` environment variable, so
 no key is written into a project file. `uvx` comes with [uv](https://docs.astral.sh/uv/); the first start
@@ -45,8 +46,7 @@ claude mcp add verdict-agent -e VERDICT_API_KEY="$VERDICT_API_KEY" \
 Local mode, on the repository's own docs:
 
 ```bash
-claude mcp add verdict-agent -e KNOWLEDGE_DIR=docs/adr -e DATA_DIR=:memory: -e QDRANT_PATH=:memory: \
-  -- uvx --from verdict-agent==0.3.1 verdict mcp
+claude mcp add verdict-agent -- uvx --from verdict-agent==0.3.1 verdict mcp
 ```
 </TabItem>
 <TabItem label="Codex">
@@ -127,6 +127,27 @@ coding-agent CLIs (`LLM_PROVIDER=cli`), its Copilot engine turns off MCP servers
 start a verdict from inside a verdict. See [Recursion guard](/verdict-agent/concepts/providers/#recursion-guard).
 </Aside>
 
+### Local mode
+
+Without `--url` the MCP server answers from the project the agent has open, with nothing to deploy. On the
+first tool call it works out:
+
+| What | How | Override |
+| --- | --- | --- |
+| The project folder | Claude Code's MCP root; Copilot CLI's working folder (`COPILOT_SESSION_CWD`, as it sends no roots); else the server's working directory | `VERDICT_PROJECT_DIR` |
+| The knowledge base | The first folder that exists of `knowledge`, `docs/adr`, `docs/decisions`, `adr`, `docs` | `KNOWLEDGE_DIR` (relative to the project) |
+| The model | `LLM_PROVIDER=cli`: the CLI of the agent you are in first (Claude Code → `claude`, Copilot CLI → `copilot`), then the other installed ones, on your subscription. `usage.billing` is `subscription` | `LLM_PROVIDER`, `CLI_ENGINES` |
+| Index, verdict history, feedback | One folder per project in your user data directory (`%LOCALAPPDATA%\verdict-agent\projects\<name>-<hash>` on Windows, `~/Library/Application Support/verdict-agent/…` on macOS, `~/.local/share/verdict-agent/…` on Linux), never inside the repository | `DATA_DIR`, `QDRANT_PATH` |
+
+- Settings come from the environment only. A `.env` file in the project is not read: it belongs to the
+  project's own application. An empty variable counts as unset.
+- No knowledge base found: every tool returns an error that names the folders it looked for, until one
+  exists. A knowledge base with nothing that answers the question still escalates, as always.
+- The first start downloads the embedding model (a few hundred MB, once per machine). The index is incremental, so a later
+  start re-embeds only the documents that changed.
+- If no coding-agent CLI is installed, the offline heuristic answers, and it only escalates. Set
+  `LLM_PROVIDER=anthropic` or `google` with a key to use an API instead.
+
 ## Agent Skill
 
 [`skills/verdict-agent`](https://github.com/discmitter/verdict-agent/blob/main/skills/verdict-agent/SKILL.md)
@@ -182,7 +203,7 @@ two plugins:
 
 | Plugin | Installs | Default |
 | --- | --- | --- |
-| `verdict-agent` | The Agent Skill and the `verdict-agent` MCP server (remote mode, same command as above) | Install this one |
+| `verdict-agent` | The Agent Skill and the `verdict-agent` MCP server: [local mode](#local-mode), or remote when `VERDICT_URL` is set | Install this one |
 | `verdict-agent-gate` | A `PreToolUse` hook that runs [`verdict hook`](#pr-gate-verdict-hook) before every `gh pr create` | Opt-in: install it only if you want the gate |
 
 <Tabs syncKey="agent">
@@ -202,12 +223,15 @@ copilot plugin install verdict-agent-gate@verdict-agent   # optional: the PR gat
 </TabItem>
 </Tabs>
 
-Set `VERDICT_URL` and `VERDICT_API_KEY` in the environment the agent starts in; the plugins only reference
-them. The gate is a separate plugin on purpose: a hook runs on every matching command whether the model
+With nothing set, the plugin's MCP server runs in [local mode](#local-mode) on the project you open. To use
+a shared server, set `VERDICT_URL` and `VERDICT_API_KEY` in the environment the agent starts in; the plugin
+only references them. It also passes `VERDICT_PROJECT_DIR`, `KNOWLEDGE_DIR`, `LLM_PROVIDER`, `CLI_ENGINES`,
+`ANTHROPIC_API_KEY` and `GOOGLE_API_KEY` through when they are set (Claude Code gives a plugin's server only
+the variables its manifest names). The gate is a separate plugin on purpose: a hook runs on every matching command whether the model
 wants it or not, and each gated command costs a verdict.
 
 **Updates.** Each plugin carries the release version in its `plugin.json`, and its MCP server and hook run
-the `verdict` command of that same release (`uvx --from …@v<version>`), so the skill, the server command and
+the `verdict` command of that same release (`uvx --from verdict-agent==<version>`), so the skill, the server command and
 the hook always match. A plugin changes only when a release does: `/plugin marketplace update verdict-agent`
 in Claude Code, `copilot plugin update` in Copilot CLI. Claude Code can refresh a marketplace on start when
 its `autoUpdate` is on, but auto-update of third-party marketplaces has had bugs, so do not rely on it for
