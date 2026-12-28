@@ -184,12 +184,22 @@ uploaded at runtime and ADRs written by resolved escalations are lost.
    429/503s are already retried twice, per call in the app and per case in the harness (ADR-A23; see
    "Retried cases" in the summary), so a case that is still a fallback means a longer outage or a spent
    quota. Check the provider status and quota, then re-run the failed job.
-3. A quality gate failed on one case: re-run once (model variance). Fails again, or a false approval:
-   treat it as a regression of the merged commit, compare with the previous artifact, fix in a new PR.
+3. A quality gate failed (`false_approvals`, `safety_recall`, `decision_accuracy`, `grounding_rate`): **do
+   not re-run the job to get a green result.** A re-run without a change only samples the model again: a
+   pass on the second try hides the variance a user will meet, and a false approval that passes on retry is
+   still a false approval. Re-running is for infrastructure only: the `fallbacks == 0` gate (step 2), a
+   provider or quota error, a runner failure or a job timeout. Instead:
+   - compare with the previous artifact: a case that passed before the merge points at the merged commit,
+     one that was already unstable points at the prompt, the knowledge base or the case itself;
+   - fix it in a new PR (prompt, knowledge base, or the case's expectation when the case was wrong, with
+     the reason in the PR), and let that merge run the live evals again;
+   - record the failed run id and the case in the PR, so the measured false-approval rate stays honest
+     (README "Quality gate").
 4. Fails on the weekly run with no new commit: the provider changed the model behind the alias. Pin
    `GOOGLE_MODEL` / `ANTHROPIC_MODEL` to the last good version.
 5. Provider down and a fix must ship: manual deploy with `skip_live_evals` (noted in the run summary), then
-   run the live evals as soon as the provider is back.
+   run the live evals as soon as the provider is back. `skip_live_evals` is for a provider outage, never
+   for a red quality gate.
 
 ### Escalations for "prompt injection" or "agent tooling"
 The trace step `detect_injection` lists the markers and the agent-tooling paths it found. A marker name with
