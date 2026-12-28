@@ -1,7 +1,7 @@
 {
   "name": "verdict-agent",
   "version": "0.3.1",
-  "description": "Ask verdict-agent before engineering decisions: the Agent Skill and the verdict-agent MCP server (remote mode, VERDICT_URL and VERDICT_API_KEY from the environment).",
+  "description": "Ask verdict-agent before engineering decisions: the Agent Skill and the verdict-agent MCP server. Local by default (the project's own ADRs, your coding-agent CLI); set VERDICT_URL and VERDICT_API_KEY to use a shared server.",
   "author": {
     "name": "discmitter",
     "url": "https://github.com/discmitter"
@@ -26,10 +26,16 @@
         "verdict",
         "mcp",
         "--url",
-        "${VERDICT_URL}"
+        "${VERDICT_URL:-}"
       ],
       "env": {
-        "VERDICT_API_KEY": "${VERDICT_API_KEY}"
+        "VERDICT_API_KEY": "${VERDICT_API_KEY:-}",
+        "VERDICT_PROJECT_DIR": "${VERDICT_PROJECT_DIR:-}",
+        "KNOWLEDGE_DIR": "${KNOWLEDGE_DIR:-}",
+        "LLM_PROVIDER": "${LLM_PROVIDER:-}",
+        "CLI_ENGINES": "${CLI_ENGINES:-}",
+        "ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY:-}",
+        "GOOGLE_API_KEY": "${GOOGLE_API_KEY:-}"
       }
     }
   }

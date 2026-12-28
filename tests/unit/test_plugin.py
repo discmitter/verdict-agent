@@ -48,7 +48,12 @@ def test_main_plugin_ships_the_skill_and_the_same_mcp_server_as_apm() -> None:
     assert not (root / "hooks").exists()
     server = manifest["mcpServers"]["verdict-agent"]  # CLI engines disable a server by this name
     (apm,) = yaml.safe_load((ROOT / "apm.yml").read_text(encoding="utf-8"))["dependencies"]["mcp"]
-    assert (server["command"], server["args"], server["env"]) == (apm["command"], apm["args"], apm["env"])
+    # The same release and command. The plugin is local unless VERDICT_URL is set (`${VAR:-}`, verified in
+    # Claude Code and Copilot CLI); APM stays remote, as its other targets may not expand a default.
+    assert (server["command"], server["args"][:-1]) == (apm["command"], apm["args"][:-1])
+    assert server["args"][-2:] == ["--url", "${VERDICT_URL:-}"] and apm["args"][-1] == "${VERDICT_URL}"
+    assert all(value == f"${{{name}:-}}" for name, value in server["env"].items())
+    assert {"VERDICT_API_KEY", "VERDICT_PROJECT_DIR", "KNOWLEDGE_DIR", "LLM_PROVIDER"} <= set(server["env"])
 
 
 def test_gate_runs_verdict_hook_before_shell_tools() -> None:

@@ -710,7 +710,11 @@ def version_command(
 @app.command("mcp")
 def mcp_server(
     url: Annotated[
-        str | None, typer.Option(help="Forward to a deployed verdict-agent; omit to run the engine locally.")
+        str | None,
+        typer.Option(
+            help="Forward to a deployed verdict-agent. Omitted or empty: run the engine locally on the "
+            "project's own decision records (VERDICT_PROJECT_DIR, KNOWLEDGE_DIR, LLM_PROVIDER override)."
+        ),
     ] = None,
     api_key: Annotated[
         str | None, typer.Option(envvar="VERDICT_API_KEY", help="X-API-Key for --url.")

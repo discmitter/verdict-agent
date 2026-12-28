@@ -1332,6 +1332,45 @@ flowchart LR
   `genai-prices` adds it and Dependabot's update merges. Prompt caching is not used, so every input token is
   priced as uncached input.
 
+### ADR-A37: Local MCP mode finds the project, its decision records and the host's CLI
+
+- **Context:** the plugin (Claude Code, Copilot CLI) started `verdict mcp --url ${VERDICT_URL}`, so it only
+  worked with a deployed server: a developer who installed it with nothing set got a server that could not
+  answer. `verdict mcp` without `--url` already ran the engine in-process, but on `KNOWLEDGE_DIR` relative to
+  the working directory, with data in `./data` and the heuristic provider (which only escalates). Measured in
+  both CLIs: Claude Code starts a plugin's server in the project folder, passes only the variables its
+  manifest names, and sends the project as an MCP root; Copilot CLI starts it in the plugin's folder, passes
+  the whole environment, sends no roots and sets `COPILOT_SESSION_CWD`. Both expand `${VAR:-}` to an empty
+  string when the variable is unset.
+- **Decision:**
+  - The plugin passes `--url "${VERDICT_URL:-}"`: an empty URL means local mode, a set one remote mode as
+    before. Its `env` lists the variables a user may want to set (`VERDICT_API_KEY`, `VERDICT_PROJECT_DIR`,
+    `KNOWLEDGE_DIR`, `LLM_PROVIDER`, `CLI_ENGINES`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`), each as
+    `${NAME:-}`, so Claude Code forwards them too.
+  - Local mode resolves the project on the first tool call, once per process: `VERDICT_PROJECT_DIR`, the
+    client's first `file://` root, `COPILOT_SESSION_CWD`, the working directory. The knowledge base is
+    `KNOWLEDGE_DIR` or the first existing folder of `knowledge`, `docs/adr`, `docs/decisions`, `adr`, `docs`.
+    Without one, every tool returns an error naming those folders, and the next call looks again.
+  - Settings come from the process environment only (no `.env`: the project's file belongs to its own
+    application, and its `QDRANT_URL` or `DATA_DIR` would redirect ours), and an empty variable is unset.
+    What the environment leaves unset, local mode sets: `LLM_PROVIDER=cli` with the host's own CLI first
+    (MCP client name `claude-code` → `claude`, `copilot-cli` → `copilot`) and then every other engine, and
+    `DATA_DIR` in a folder per project under the user's data directory, named after the project and a hash
+    of its path.
+  - Until the project is known, a background thread loads the embedding model, the slow part of the first
+    build.
+- **Alternatives:** an in-memory index (re-embeds the whole knowledge base on every start and loses the
+  verdict history `record_feedback` writes to); data inside the repository (`./data`, a folder to ignore in
+  every project); the heuristic as the local default (only escalates, so the plugin would still give a user
+  nothing); the API providers as the default (need a key the user may not have); `PWD` for Copilot CLI (only
+  shells like bash set it, PowerShell does not); APM in local mode too (APM writes the same reference for
+  Cursor, Gemini CLI and OpenCode, and their handling of `${VAR:-}` is not verified, so `apm.yml` stays
+  remote).
+- **Trade-offs:** fewer escalations for a user without a server: the plugin now answers from the project's
+  ADRs with a real model where it escalated before. Each verdict uses the user's own CLI subscription and its
+  usage windows. The engine is built on the first call, so that call waits for the first index of the
+  knowledge base. One process serves one project: a client that changes its roots later keeps the first.
+
 ### ADR-A38: Knowledge-base ingest scans for injection, and uploads cannot promote themselves to rules
 
 - **Context:** the injection detector (`app/core/injection.py`) guarded the request only. A Markdown file
