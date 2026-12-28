@@ -457,6 +457,7 @@ class VerdictNodes:
             exclude=state.get("excluded_sources", []),
             per_source=self._per_source,
             k=self.settings.retrieval_k,
+            dependency_policy=self.settings.dependency_policy_source,
         )
 
     def _tool_citations(self, results: list[ToolResult]) -> list[Citation]:

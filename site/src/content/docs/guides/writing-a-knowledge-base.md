@@ -18,6 +18,41 @@ to find and cite.
 Keep the layers apart: a PR description that "decides" something is not a rule until someone writes the
 rule down. See [Rules and context](/verdict-agent/concepts/knowledge-base/#rules-and-context).
 
+## Point verdict-agent at your dependency policy
+
+The `check_dependency_policy` tool answers "is this package approved?" from one document: your dependency
+policy. By default that is the file whose name starts with `ADR-001` (the seed knowledge base's
+`ADR-001-tech-stack.md`). If yours is called something else, name it in `DEPENDENCY_POLICY_SOURCE`:
+
+```bash
+DEPENDENCY_POLICY_SOURCE=ADR-014                        # ADR-014-dependencies.md, in any folder
+DEPENDENCY_POLICY_SOURCE=docs/adr/0003-dependencies.md  # this path (or the same path inside a team folder)
+```
+
+The value is the start of the file name, optionally led by its last folders, case-insensitive. It must end
+where a word ends, so `ADR-001` does not pick up `ADR-0010-caching.md`.
+
+The tool reads list items under headings that contain **approved**, or **forbidden** / **discouraged**,
+and the package names in backticks before the dash:
+
+```markdown
+## Approved runtime libraries
+
+- `httpx` — HTTP client for sync and async code
+
+## Forbidden or discouraged libraries
+
+- `requests` — blocks the event loop. Use `httpx` instead.
+```
+
+A forbidden item that names another package in backticks offers it as the alternative. A package on
+neither list is reported as "unknown": adding it usually needs a new ADR, so say so in the policy.
+
+Each scope may keep its own copy under the same name (`payments/ADR-014-dependencies.md`): a request for
+`payments` reads that one, every other request reads the company-wide one. If no visible document
+matches, the tool says `no dependency policy (ADR-014) in the knowledge base` and the verdict has to rely
+on retrieval alone.
+
 ## Write documents that cite well
 
 - **One decision per heading.** Retrieval works on sections: a heading per rule (`## Retries`,

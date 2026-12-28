@@ -243,6 +243,12 @@ Scopes whose documents default to the `context` layer (background, never a basis
 
 **Type:** comma-separated list · **Default:** unset
 
+### `DEPENDENCY_POLICY_SOURCE`
+
+The document `check_dependency_policy` reads its approved and forbidden lists from (ADR-A40): the start of its file name (`ADR-014`, `0003-dependencies.md`), optionally led by its last folders (`adr/0003`). Case-insensitive; the name must end at a `-`, `_`, `.` or the end, so `ADR-001` is not `ADR-0010`. Every scope may hold its own copy: the one nearest the request's scope wins.
+
+**Type:** string · **Default:** `ADR-001`
+
 ### `SEED_ON_STARTUP`
 
 Incremental: unchanged documents are not embedded again (ADR-A13)

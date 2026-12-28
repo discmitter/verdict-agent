@@ -8,9 +8,10 @@ from typing import Any
 
 from langchain_core.tools import StructuredTool
 
+from app.core.config import DEFAULT_DEPENDENCY_POLICY
 from app.core.heuristic import normalize_package
 from app.core.llm import ToolResult
-from app.core.scopes import scope_of
+from app.core.scopes import fold, scope_of
 from app.rag.embeddings import tokenize
 from app.rag.store import KnowledgeStore
 from app.schemas import Citation
@@ -33,6 +34,21 @@ def diff_files(diff: str) -> list[str]:
     return files
 
 
+def names_source(name: str, source: str) -> bool:
+    """True when `name` (DEPENDENCY_POLICY_SOURCE) points at `source`, a path in the knowledge base.
+
+    `name` is the start of a file name (`ADR-014`, `0003-dependencies.md`), optionally led by the file's last
+    folders (`adr/0003`). Case-insensitive. The file-name part must end where a word ends (before `-`, `_`,
+    `.` or the end of the name), so `ADR-001` names `ADR-001-tech-stack.md` but not `ADR-0010-caching.md`.
+    """
+    want = fold(name).split("/")
+    have = fold(source).split("/")
+    if len(want) > len(have) or have[len(have) - len(want) : -1] != want[:-1]:
+        return False
+    file, prefix = have[-1], want[-1]
+    return file.startswith(prefix) and (len(file) == len(prefix) or not file[len(prefix)].isalnum())
+
+
 def path_query(path: str) -> str:
     """`app/payments/retry_client.py` -> `app payments retry client py`: a search query from a file path."""
     return " ".join(w for w in re.split(r"[/\\_.-]+", path) if w)
@@ -52,8 +68,10 @@ class KnowledgeToolKit:
         exclude: Sequence[str] = (),
         per_source: int | None = None,
         k: int = 4,
+        dependency_policy: str = DEFAULT_DEPENDENCY_POLICY,
     ) -> None:
         self._store = store
+        self._policy = dependency_policy  # DEPENDENCY_POLICY_SOURCE
         self._k = k  # passages per search_knowledge_base call (RETRIEVAL_K)
         self._context = context
         self._scopes = list(scopes)
@@ -66,7 +84,8 @@ class KnowledgeToolKit:
             ),
             "check_dependency_policy": (
                 self.check_dependency_policy,
-                "Check whether a Python package is approved, forbidden or unknown per ADR-001.",
+                "Check whether a Python package is approved, forbidden or unknown per the dependency "
+                f"policy ({dependency_policy}).",
             ),
             "get_runbook": (self.get_runbook, "Fetch the runbook best matching a service name or symptom."),
             "diff_stats": (
@@ -108,7 +127,7 @@ class KnowledgeToolKit:
         return ToolResult("search_knowledge_base", {"query": query}, text, {"hits": len(hits)}, hits)
 
     def _documents(self) -> list[str]:
-        """Visible documents, best match first: a team's own ADR-001 wins over the company-wide one."""
+        """Visible documents, best match first: a team's own policy wins over the company-wide one."""
         visible = self._store.list_documents(scopes=self._scopes, layer="rule")
         return sorted((d for d in visible if d not in self._exclude), key=self._rank)
 
@@ -123,18 +142,18 @@ class KnowledgeToolKit:
             return (1, -depth, source)  # a folder above the requested scope: nearest first
         return (2, depth, source)  # a sub-scope below it
 
-    def _find_source(self, prefix: str) -> str | None:
-        return next((d for d in self._documents() if d.split("/")[-1].upper().startswith(prefix)), None)
+    def _find_source(self, name: str) -> str | None:
+        return next((d for d in self._documents() if names_source(name, d)), None)
 
     def check_dependency_policy(self, package: str) -> ToolResult:
         name = normalize_package(package)
         args = {"package": package}
-        source = self._find_source("ADR-001")
+        source = self._find_source(self._policy)
         if source is None:
             return ToolResult(
                 "check_dependency_policy",
                 args,
-                "no dependency policy (ADR-001) in the knowledge base",
+                f"no dependency policy ({self._policy}) in the knowledge base",
                 {"package": name, "status": "unknown"},
             )
         for heading, text in self._store.get_sections(source):
