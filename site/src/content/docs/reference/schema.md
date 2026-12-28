@@ -225,6 +225,6 @@ One configured CLI engine, in the order engines are tried.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `name` | string | required | Engine name as used in `allowed_engines` (claude, gemini, copilot, codex). |
+| `name` | string | required | Engine name as used in `allowed_engines` (claude, antigravity, gemini, copilot, codex). |
 | `model` | string \| null |  | Model passed to the CLI; null: the CLI's default. |
 | `timeout_s` | number | required | Cap on one run of this CLI (CLI_TIMEOUT_S). |

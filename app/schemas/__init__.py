@@ -119,7 +119,7 @@ class WorkItemContext(BaseModel):
         description="CLI engines this verdict may use (LLM_PROVIDER=cli), e.g. the ones whose subscription "
         "window the caller still has room in. Empty: any configured engine. None of them available, or the "
         "engine reports an exhausted plan: ESCALATED, never a silent fallback. Ignored by API providers.",
-        examples=[["claude"], ["gemini", "copilot"]],
+        examples=[["claude"], ["antigravity", "copilot"]],
     )
 
     language: str | None = Field(
@@ -561,7 +561,7 @@ class FeedbackStats(BaseModel):
 
 class CliEngineInfo(BaseModel):
     name: str = Field(
-        description="Engine name as used in `allowed_engines` (claude, gemini, copilot, codex)."
+        description="Engine name as used in `allowed_engines` (claude, antigravity, gemini, copilot, codex)."
     )
     model: str | None = Field(default=None, description="Model passed to the CLI; null: the CLI's default.")
     timeout_s: float = Field(description="Cap on one run of this CLI (CLI_TIMEOUT_S).")

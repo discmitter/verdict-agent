@@ -443,15 +443,17 @@ flowchart LR
   Gemini, ChatGPT) instead of a per-token account, and without a key the only option was the heuristic,
   which by default may only escalate (ADR-A4).
 - **Decision:** `LLM_PROVIDER=cli` runs the decide step through a coding-agent CLI in print mode. Engines
-  are pluggable (`app/core/cli_engines.py`): Claude Code (`claude -p --output-format json`), Gemini CLI
-  (`gemini --output-format json`), GitHub Copilot CLI (`copilot -p --silent`) and Codex CLI (`codex exec -`).
+  are pluggable (`app/core/cli_engines.py`): Claude Code (`claude -p --output-format json`), Antigravity CLI
+  (`agy --input-format stream-json --output-format stream-json`), Gemini CLI (`gemini --output-format json`),
+  GitHub Copilot CLI (`copilot --silent`) and Codex CLI (`codex exec -`).
   An engine is a small class: argv, envelope parsing, the variables to keep from the child. `CLI_ENGINES`
   sets the preference order, `CLI_ENGINE_SETTINGS` the command, model, effort and flags per engine. A new
   engine is one class and one registry entry; the graph does not change.
 - **Decide contract:** a CLI returns text, not a validated object. The prompt is the same redacted,
   delimited prompt an API model gets, plus "reply with exactly one JSON object" and
   `VerdictDraft.model_json_schema()`. The reply is unwrapped from the envelope (Claude Code's `result` or
-  `structured_output`, Gemini's `response`, plain stdout otherwise) and must be one JSON object: whitespace
+  `structured_output`, the `response` of Antigravity's `result` event and Gemini's envelope, plain stdout
+  otherwise) and must be one JSON object: whitespace
   and a single code fence are allowed, prose before or after it is not, because a hedge next to the JSON
   can contradict it. It is validated with `VerdictDraft.model_validate_json`. A failure is retried once with
   the validation error; a second failure raises `MalformedOutputError` and the verdict escalates with a
@@ -468,8 +470,9 @@ flowchart LR
 - **Isolation:** the prompt goes over stdin, never argv, so request data never shows in process listings.
   Each run gets an empty temporary working directory, so the CLI picks up no project files, `CLAUDE.md` or
   settings. Engines run with tools off where the CLI allows it (Claude Code: `--tools ""`,
-  `--strict-mcp-config`, `--permission-mode dontAsk`, a replaced system prompt), otherwise read-only (Gemini
-  `--approval-mode plan`, Copilot `--deny-tool=shell --deny-tool=write`, Codex `--sandbox read-only`).
+  `--strict-mcp-config`, `--permission-mode dontAsk`, a replaced system prompt; Antigravity: a deny rule for
+  every tool action), otherwise read-only (Gemini `--approval-mode plan`, Copilot `--deny-tool=shell
+  --deny-tool=write`, Codex `--sandbox read-only`).
   verdict-agent's own secrets and the vendor's API-key variables are removed from the child environment, so
   a CLI cannot silently switch from the subscription to metered billing.
 - **Timeouts in minutes:** a CLI run starts a process and a session (13 s for one verdict in the end-to-end
@@ -515,6 +518,29 @@ flowchart LR
   could only ever produce malformed verdicts. Gemini CLI documents `--prompt` as appended to stdin and
   Codex reads `-` from stdin, so they stay as they are. An opt-in test (`VERDICT_REAL_CLI_TESTS=copilot`)
   runs the installed CLI end to end; Copilot 1.0.129 is now verified that way, not only against `--help`.
+- **Amendment (2026-12-28): Antigravity CLI for Google AI plans.** Google moved Gemini CLI's consumer users
+  to Antigravity CLI: since 2026-06-18 Gemini CLI no longer serves free, Google AI Pro and Ultra plans and
+  stays only for Gemini Code Assist Standard/Enterprise and paid API keys
+  ([announcement](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/),
+  [discussion #27274](https://github.com/google-gemini/gemini-cli/discussions/27274)). The `gemini` engine
+  therefore no longer serves the subscription this ADR is about, except on those business plans. A new
+  `antigravity` engine runs `agy` (flags from `agy --help` 1.6.1 and the
+  [headless docs](https://antigravity.google/docs/cli/headless)). `-p` takes the prompt in argv, so the
+  request goes over stdin as one stream-json `user` event (`--input-format stream-json --output-format
+  stream-json`; closing stdin ends the session after the turn) and the answer is the `response` of the
+  stream's `result` event; a status other than `SUCCESS` is a failure carrying the CLI's `error`. Tools are
+  off through `--settings`, added even when `ARGS` is overridden: a deny rule for every action
+  (`command(*)`, `read_file(*)`, `write_file(*)`, the URL actions, `mcp(*)`), which wins over allow and ask
+  rules in every execution mode, so verdict-agent's MCP server cannot be called either. No flag turns off
+  the user's global hooks, so as with Copilot the recursion marker (ADR-A32) covers them. `GEMINI_API_KEY`
+  is kept from the child and the same `--settings` sets `modelProvider` to `""`, so a settings file that
+  points Antigravity at the metered Gemini API still runs on the signed-in plan. The envelope has no model
+  name: `usage.model` is the configured model, else the CLI's default (null). `--json-schema` is not
+  passed: the docs advise a file path on Windows and open issues report duplicated structured output, so
+  parsing stays the only check. The `gemini` engine stays for Code Assist Standard/Enterprise accounts;
+  neither engine is in the default `CLI_ENGINES` (`claude`). The `antigravity` engine is covered by fixture
+  tests built from the documented events; it has not been run end to end yet
+  (`VERDICT_REAL_CLI_TESTS=antigravity` does that on the server's plan).
 
 ### ADR-A15: Durable idempotency in the verdicts SQLite database
 

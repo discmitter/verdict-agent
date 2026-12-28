@@ -134,8 +134,12 @@ engines that failed even when the verdict was answered, so a CLI that keeps fail
   `select_model` step and the log, which names the command): the CLI is not on the server's `PATH`. Install
   it or set `CLI_ENGINE_SETTINGS__<ENGINE>__COMMAND` to its full path.
 - **Exit code errors** (`cli/<engine>: exited with code 1`): often an expired login. Log in again as the
-  user the server runs as (`claude`, `gemini`, `copilot login`, `codex login`). The redacted CLI error is in
-  the `cli_engine_failed` log line, never in the verdict.
+  user the server runs as (`claude`, `agy login`, `gemini`, `copilot login`, `codex login`). The redacted CLI
+  error is in the `cli_engine_failed` log line, never in the verdict.
+- **The `gemini` engine fails on a Google AI plan** (free, Pro or Ultra): Gemini CLI stopped serving those
+  plans on 2026-06-18. Install Antigravity CLI, sign in once with `agy`, and replace `gemini` with
+  `antigravity` in `CLI_ENGINES` and in callers' `allowed_engines`. The `gemini` engine stays for Gemini
+  Code Assist Standard or Enterprise accounts.
 - **`refused: called from inside a verdict-agent CLI engine`** (exit 3 from `verdict`, or an MCP tool
   error): the recursion guard (ADR-A32) did its job. A hook, skill or MCP server in the engine user's own
   configuration tried to ask verdict-agent from inside a verdict. Nothing to fix on the server; to stop the
