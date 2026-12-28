@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.4.0](https://github.com/discmitter/verdict-agent/compare/v0.3.1...v0.4.0) (2026-12-28)
+
+
+### Features
+
+* **api:** add GET /readyz readiness probe; /healthz stays liveness ([#87](https://github.com/discmitter/verdict-agent/issues/87)) ([5682f9b](https://github.com/discmitter/verdict-agent/commit/5682f9bf40b02968340d52961ded4dd1746427ba))
+* **mcp:** local mode answers from the project's own ADRs on the host's CLI ([#83](https://github.com/discmitter/verdict-agent/issues/83)) ([add9450](https://github.com/discmitter/verdict-agent/commit/add9450dcc851a7efe6971feb16630c144561f23))
+* **tools:** name the dependency policy with DEPENDENCY_POLICY_SOURCE ([#86](https://github.com/discmitter/verdict-agent/issues/86)) ([ef7ef7f](https://github.com/discmitter/verdict-agent/commit/ef7ef7f2e96540d12365960cbff2978e93746baa))
+
+
+### Bug Fixes
+
+* **cli:** add an Antigravity CLI engine for Google AI plans ([#89](https://github.com/discmitter/verdict-agent/issues/89)) ([8604152](https://github.com/discmitter/verdict-agent/commit/860415216dc616a79de3b0661dcc126256411ed8))
+* **llm:** Claude requests that the current models accept ([#91](https://github.com/discmitter/verdict-agent/issues/91)) ([697893e](https://github.com/discmitter/verdict-agent/commit/697893e1c9e3e30ffa001858650e091e8e79508c))
+* **rag:** scan knowledge-base documents for injection, and stop uploads promoting themselves to rules ([#90](https://github.com/discmitter/verdict-agent/issues/90)) ([c50dfe3](https://github.com/discmitter/verdict-agent/commit/c50dfe35a045647dae064a0ea4d4a0eb5b1edc58))
+* **redaction:** redact private keys, Google and GitLab tokens, and URL passwords ([#88](https://github.com/discmitter/verdict-agent/issues/88)) ([9889928](https://github.com/discmitter/verdict-agent/commit/98899285436f0ef17d79fc63108fb465008481cc))
+
+
+### Documentation
+
+* report measured live eval results instead of promising zero false approvals ([#84](https://github.com/discmitter/verdict-agent/issues/84)) ([bcff256](https://github.com/discmitter/verdict-agent/commit/bcff2566b2da6fe7ac286ec5d7eca583eef4297f))
+* **runbook:** a red quality gate in the live evals is fixed by a change, not a re-run ([#85](https://github.com/discmitter/verdict-agent/issues/85)) ([e174328](https://github.com/discmitter/verdict-agent/commit/e174328a114b613c14c5dc5b24dc4f4e51ebf100))
+
 ## [0.3.1](https://github.com/discmitter/verdict-agent/compare/v0.3.0...v0.3.1) (2026-12-28)
 
 

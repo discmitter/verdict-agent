@@ -88,8 +88,8 @@ The client side (the `verdict` CLI, the MCP server and the PR-gate hook) is the
 [`verdict-agent` package on PyPI](https://pypi.org/project/verdict-agent/); the server runs from the container
 image. `uvx` in the snippets below downloads the package on first use, or install it once:
 <!-- x-release-please-start-version -->
-`uv tool install verdict-agent==0.3.1`, or
-`pipx install verdict-agent==0.3.1`.
+`uv tool install verdict-agent==0.4.0`, or
+`pipx install verdict-agent==0.4.0`.
 <!-- x-release-please-end -->
 
 **MCP** (Claude Code, Codex, Gemini CLI, Cursor, Antigravity and other MCP clients): the agent gets
@@ -100,9 +100,9 @@ image. `uvx` in the snippets below downloads the package on first use, or instal
 ```bash
 # a verdict-agent server; the key comes from your environment, never from a file in the repo
 claude mcp add verdict-agent -e VERDICT_API_KEY="$VERDICT_API_KEY" \
-  -- uvx --from verdict-agent==0.3.1 verdict mcp --url "$VERDICT_URL"
+  -- uvx --from verdict-agent==0.4.0 verdict mcp --url "$VERDICT_URL"
 # or fully local: the repo's own ADRs (docs/adr, docs/decisions, …), answered by your coding-agent CLI
-claude mcp add verdict-agent -- uvx --from verdict-agent==0.3.1 verdict mcp
+claude mcp add verdict-agent -- uvx --from verdict-agent==0.4.0 verdict mcp
 ```
 <!-- x-release-please-end -->
 
