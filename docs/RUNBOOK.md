@@ -195,6 +195,18 @@ positive (ordinary text matching a marker) is fixed in `app/core/injection.py` w
 design: a human reviews every change to `AGENTS.md`, prompts, skills or agent configs. To change which paths
 count, edit `AGENT_TOOLING_PATHS` in `app/core/diff.py`.
 
+### A knowledge-base document is flagged for prompt injection
+The ingest result (`injection_markers`, `warnings`, `flagged`), `GET /api/v1/knowledge` and the log line
+`knowledge_injection_flagged` name the document and its markers. It is stored as `context` and never
+retrieved (ADR-A38), and verdicts whose question matches it say so in `warnings`. Read the document: if it
+was planted, remove its source and find who could write it; if it is a real rule that quotes an injection
+phrase, reword the quote and ingest it again. Uploads are not re-read by `verdict reindex`: upload the
+fixed file again.
+
+### An uploaded document stays `context` despite `authority: rule`
+By design (ADR-A38): inside `KNOWLEDGE_CONTEXT_SCOPES` only `KNOWLEDGE_DIR` files and human rulings may
+promote themselves. Move the file into `KNOWLEDGE_DIR` and run `verdict reindex`.
+
 ### No background although `context_scopes` is set
 The verdict's `warnings` names the cause: an unknown context scope (a typo, or the folder was never
 indexed), or a scope whose documents are all rules (mark them `authority: context` or list the folder in

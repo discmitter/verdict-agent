@@ -450,6 +450,13 @@ def ingest(
     typer.echo(f"indexed {len(report['documents'])} documents ({chunks} chunks, {unchanged} unchanged)")
     if report["skipped"]:
         typer.echo("skipped: " + json.dumps(report["skipped"]))
+    for line in _document_warnings(report["documents"]):
+        typer.echo(line)
+
+
+def _document_warnings(documents: list[dict[str, Any]]) -> list[str]:
+    """One line per ingest warning (injection markers, an ignored `authority: rule`), ADR-A38."""
+    return [f"WARNING {d.get('source')}: {w}" for d in documents for w in d.get("warnings") or []]
 
 
 def _reindex_remote(url: str, api_key: str | None, prune: bool) -> IngestReport:
@@ -470,13 +477,14 @@ def _reindex_remote(url: str, api_key: str | None, prune: bool) -> IngestReport:
 def _reindex_summary(report: IngestReport) -> str:
     lines = [
         f"added {report.added}, updated {report.updated}, unchanged {report.unchanged}, "
-        f"pruned {len(report.pruned)}, skipped {len(report.skipped)} "
+        f"pruned {len(report.pruned)}, skipped {len(report.skipped)}, flagged {report.flagged} "
         f"({report.total_chunks} chunks) in {report.duration_ms / 1000:.1f}s"
     ]
     if report.pruned:
         lines.append("pruned: " + json.dumps(report.pruned))
     if report.skipped:
         lines.append("skipped: " + json.dumps(report.skipped))
+    lines += _document_warnings([d.model_dump() for d in report.documents])
     return "\n".join(lines)
 
 

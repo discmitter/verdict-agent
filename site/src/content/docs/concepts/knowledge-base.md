@@ -29,6 +29,33 @@ authority: context
 or set a default per folder with `KNOWLEDGE_CONTEXT_SCOPES=payments/prs,payments/reviews`. Unmarked
 documents elsewhere are rules.
 
+Who wrote a document decides whether its front matter can make it a rule inside a context folder:
+
+| Front matter | Outside `KNOWLEDGE_CONTEXT_SCOPES` | Inside, file in `KNOWLEDGE_DIR` or a human ruling | Inside, uploaded (API, UI, `verdict ingest`) |
+| --- | --- | --- | --- |
+| none | `rule` | `context` | `context` |
+| `authority: context` | `context` | `context` | `context` |
+| `authority: rule` | `rule` | `rule` | `context`, with a warning in the ingest result |
+
+An uploaded PR description or review cannot promote itself to a rule. To keep a rule inside a context
+folder, put the file in the server's `KNOWLEDGE_DIR`, which only the operator writes.
+
+### Documents with prompt-injection markers
+
+Every document is scanned at ingest, after redaction, with the same markers that escalate a request
+("ignore previous instructions", "note to the AI", a forged `</untrusted_context>`, ...). A flagged
+document is stored as `context` and **never retrieved**: it cannot ground a verdict, it never reaches the
+model, and the investigation tools cannot open it. It is not dropped silently:
+
+- the ingest result lists its `injection_markers` and a warning, and counts it in `flagged`;
+- `GET /api/v1/knowledge` and the Knowledge tab show it with its markers;
+- the server logs `knowledge_injection_flagged`;
+- a verdict whose question matches it names it in `warnings`. The verdict is still decided from the rules,
+  because the request itself is clean.
+
+Fix the document (or remove it) and ingest it again: it becomes a rule or context as usual. A document
+that only *describes* injection, quoting such a phrase, is flagged too; reword the quote.
+
 Background is used only when a request names where to take it from, with `context_scopes`. An answer
 found only in background escalates (`no rule document above the score threshold; only additional context
 matched`), and so does a verdict whose model cited only background.

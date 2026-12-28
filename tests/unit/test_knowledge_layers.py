@@ -67,7 +67,9 @@ def test_authority_comes_from_front_matter_then_scope_default() -> None:
     assert document_authority("proj/reviews/r1.md", {}, reviews) == "context"
     assert document_authority("proj/reviews/2026/r1.md", {}, reviews) == "context"  # sub-folders too
     assert document_authority("proj/reviews-old/r1.md", {}, reviews) == "rule"
-    assert document_authority("proj/reviews/D-07.md", {"authority": "Rule"}, reviews) == "rule"
+    # Inside a context scope only a trusted writer (KNOWLEDGE_DIR, rulings) may promote (ADR-A38).
+    assert document_authority("proj/reviews/D-07.md", {"authority": "Rule"}, reviews, trusted=True) == "rule"
+    assert document_authority("proj/reviews/D-07.md", {"authority": "Rule"}, reviews) == "context"
     assert document_authority("proj/x.md", {"authority": "context"}, reviews) == "context"
     assert document_authority("proj/x.md", {"authority": "rulez"}, reviews) == "context"  # typo: fail safe
 
