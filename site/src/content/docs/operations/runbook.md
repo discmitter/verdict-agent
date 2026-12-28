@@ -48,6 +48,7 @@ knowledge base. Near 0% is a safety smell: check the live eval report.
 | All verdicts escalate, `provider=heuristic` | Daily budget reached | Expected protection until 00:00 UTC. Raise `DAILY_BUDGET_USD` only if the spend is legitimate |
 | Escalations with "usage limit is reached" | A CLI provider's subscription window is spent | Wait for the reset, or list a second engine in `CLI_ENGINES` |
 | "malformed model output" spikes | A CLI or model update changed its output | Pin or roll back the CLI or model |
+| `cli/gemini: exited with code …` on a Google AI plan | Gemini CLI stopped serving free, Pro and Ultra plans on 2026-06-18 | Sign in once with `agy` and use the `antigravity` engine instead of `gemini` |
 | Calls take about 2 s longer than `latency_ms` (Windows) | Client uses `localhost` | Use `http://127.0.0.1:7860` |
 | Uploaded documents gone after a restart | Ephemeral disk | Re-ingest; use `QDRANT_URL` and commit ADRs to the knowledge base |
 | Unexpected approvals | Safety incident | Set `MIN_CONFIDENCE=0.95` or switch callers to shadow mode; add the case to the golden set |

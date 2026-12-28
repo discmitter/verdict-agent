@@ -1216,7 +1216,7 @@
           "name": {
             "type": "string",
             "title": "Name",
-            "description": "Engine name as used in `allowed_engines` (claude, gemini, copilot, codex)."
+            "description": "Engine name as used in `allowed_engines` (claude, antigravity, gemini, copilot, codex)."
           },
           "model": {
             "anyOf": [
@@ -2650,7 +2650,7 @@
                 "claude"
               ],
               [
-                "gemini",
+                "antigravity",
                 "copilot"
               ]
             ]

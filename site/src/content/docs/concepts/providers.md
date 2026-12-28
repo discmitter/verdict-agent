@@ -10,7 +10,7 @@ verdict says who answered in `usage.provider`, `usage.model`, `usage.billing` an
 | --- | --- | --- |
 | `anthropic` | `api` | Claude Sonnet 5.5, with Haiku 5.5 as the fallback model. Thinks before it answers at `ANTHROPIC_EFFORT` (default `low`). Counts against `DAILY_BUDGET_USD` |
 | `google` | `api` | Gemini; a free tier is available |
-| `cli` | `subscription` | A coding-agent CLI on your plan: `claude`, `gemini`, `copilot`, `codex` |
+| `cli` | `subscription` | A coding-agent CLI on your plan: `claude`, `antigravity`, `gemini`, `copilot`, `codex` |
 | `heuristic` (default) | `none` | Offline and deterministic; may only escalate unless `HEURISTIC_MAY_RESOLVE=true` |
 
 ## Reliability: retries, fallbacks, deadlines
@@ -73,12 +73,12 @@ Upgrading verdict-agent brings newer prices.
 
 ## Coding-agent CLIs on a subscription
 
-No API key, but a Claude, Copilot, Gemini or ChatGPT plan? `LLM_PROVIDER=cli` runs the decision through
+No API key, but a Claude, Copilot, Google AI or ChatGPT plan? `LLM_PROVIDER=cli` runs the decision through
 your logged-in coding-agent CLI:
 
 ```dotenv
 LLM_PROVIDER=cli
-CLI_ENGINES=claude,gemini            # preference order; the first one installed (and allowed) answers
+CLI_ENGINES=claude,antigravity       # preference order; the first one installed (and allowed) answers
 CLI_TIMEOUT_S=180                    # one CLI run; the process tree is killed when it expires
 CLI_DEADLINE_S=360                   # the decide stage, including one retry
 CLI_ENGINE_SETTINGS__CLAUDE__MODEL=sonnet
@@ -91,7 +91,12 @@ CLI_ENGINE_SETTINGS__CLAUDE__EFFORT=low
 - The request always goes over stdin, never the command line, so it does not show in process listings.
   Copilot CLI gets no `--prompt` at all: with it, Copilot ignores piped stdin and the model never sees the
   request. Overriding `CLI_ENGINE_SETTINGS__COPILOT__ARGS` with `--prompt` in the list has no effect; the
-  flag is removed with a warning.
+  flag is removed with a warning. Antigravity CLI (`agy`) gets the request as one stream-json `user` event
+  on stdin, with every tool denied for the session.
+- **Google AI plans (free, Pro, Ultra) use `antigravity`.** Google stopped serving those plans in Gemini
+  CLI on 2026-06-18 and moved them to Antigravity CLI. The `gemini` engine still works for Gemini Code
+  Assist Standard or Enterprise accounts. Sign in once with an interactive `agy` session: headless runs use
+  the cached credentials.
 - `VERDICT_REAL_CLI_TESTS=copilot,claude uv run pytest tests/unit/test_cli_engines_real.py` checks that the
   installed CLIs answer with a valid verdict on the server's account (one short request each).
 - **Keep client timeouts above `CLI_DEADLINE_S`.** The `verdict` CLI and the MCP server wait 400 s by

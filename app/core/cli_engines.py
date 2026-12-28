@@ -354,7 +354,11 @@ class ClaudeCodeEngine(CliEngine):
 
 
 class GeminiCliEngine(CliEngine):
-    """Gemini CLI (`gemini`). Flags verified with `gemini --help` (0.64): `--prompt` is appended to stdin."""
+    """Gemini CLI (`gemini`). Flags verified with `gemini --help` (0.64): `--prompt` is appended to stdin.
+
+    Since 2026-06-18 Gemini CLI serves only Gemini Code Assist Standard/Enterprise and paid API keys (kept
+    from the child); free, Google AI Pro and Ultra plans moved to Antigravity CLI (`AntigravityCliEngine`).
+    """
 
     name = "gemini"
     default_command = "gemini"
@@ -377,6 +381,78 @@ class GeminiCliEngine(CliEngine):
             input_tokens=sum(int(t.get("prompt") or 0) for t in tokens),
             output_tokens=sum(int(t.get("candidates") or 0) for t in tokens),
         )
+
+
+# Antigravity CLI tool rules for one session: every tool action is denied (deny beats allow and ask in every
+# execution mode), MCP tools included, so verdict-agent's own server cannot be called. `modelProvider: ""`
+# keeps a settings.json that points at the metered Gemini API on the signed-in plan.
+_AGY_GUARD = {
+    "permissions": {
+        "deny": [
+            f"{action}(*)"
+            for action in (
+                "command", "read_file", "write_file", "read_url", "execute_url", "download_url", "mcp",
+            )
+        ]
+    },
+    "modelProvider": "",
+}  # fmt: skip
+
+
+class AntigravityCliEngine(CliEngine):
+    """Antigravity CLI (`agy`), Gemini CLI's successor on Google AI plans. Flags from `agy --help` (1.6.1)
+    and https://antigravity.google/docs/cli/headless; not yet run end to end here.
+
+    `-p <text>` would put the request in argv, so the request goes over stdin as one stream-json `user`
+    event and the answer is the stream's `result` event. Closing stdin ends the session after that turn.
+    """
+
+    name = "antigravity"
+    default_command = "agy"
+    default_args = ("--input-format", "stream-json", "--output-format", "stream-json")
+    drop_env = ("GEMINI_API_KEY",)  # with `modelProvider: gemini` it bills the metered Gemini API
+
+    def guard_args(self) -> list[str]:
+        # No flag turns off the user's global hooks (~/.gemini/config/hooks.json): the recursion marker
+        # covers those. Tools, MCP tools included, are denied for the session.
+        return ["--settings", json.dumps(_AGY_GUARD, separators=(",", ":"))]
+
+    def model_args(self) -> list[str]:
+        return [*super().model_args(), *(["--effort", self.effort] if self.effort else [])]
+
+    def stdin(self, prompt: str) -> str:
+        event = {"event": "user", "message": {"content": f"{INSTRUCTION}\n\n{prompt}"}}
+        return json.dumps(event, ensure_ascii=False) + "\n"
+
+    def parse(self, result: ProcessResult) -> EngineReply:
+        events = [e for e in map(_json_object, result.stdout.splitlines()) if e is not None]
+        final = _agy_result(events)
+        if final is None:
+            return super().parse(result)
+        init = next((_dict(e.get("init")) for e in events if e.get("event") == "init"), {})
+        usage = _dict(final.get("usage"))
+        structured = final.get("structured_output")
+        text = json.dumps(structured) if isinstance(structured, dict) else str(final.get("response") or "")
+        status = str(final.get("status") or "")
+        failed = status != "SUCCESS" or result.returncode != 0
+        message = final.get("error") or (f"status {status}" if status not in ("", "SUCCESS") else "")
+        return EngineReply(
+            text=text,
+            error=(str(message)[-2000:] if message else _failure_text(result)) if failed else None,
+            model=self.model or init.get("model") or None,
+            input_tokens=int(usage.get("input_tokens") or 0),  # cache reads included: total = input + output
+            output_tokens=int(usage.get("output_tokens") or 0),  # thinking included
+        )
+
+
+def _agy_result(events: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The last `result` event of a stream-json run, or the envelope of `--output-format json`."""
+    for event in reversed(events):
+        if event.get("event") == "result":
+            return _dict(event.get("result"))
+        if "event" not in event and "status" in event:
+            return event
+    return None
 
 
 class CopilotCliEngine(CliEngine):
@@ -453,7 +529,8 @@ class CodexCliEngine(CliEngine):
 
 
 ENGINES: dict[str, type[CliEngine]] = {
-    e.name: e for e in (ClaudeCodeEngine, GeminiCliEngine, CopilotCliEngine, CodexCliEngine)
+    e.name: e
+    for e in (ClaudeCodeEngine, AntigravityCliEngine, GeminiCliEngine, CopilotCliEngine, CodexCliEngine)
 }
 
 
